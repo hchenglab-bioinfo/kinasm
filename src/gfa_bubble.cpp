@@ -2281,6 +2281,7 @@ bool HomologousPathEnumerator::initialize_states_()
     acc_bp_.assign(N, 0);
     active_.assign(N, PATH_ACTIVE);
     keep_.assign(N, 0);
+    reached_end_.assign(N, 0);
 
     visited_.clear();
     visited_seg_.clear();
@@ -2338,11 +2339,37 @@ bool HomologousPathEnumerator::bootstrap_()
     return true;
 }
 
+bool HomologousPathEnumerator::path_at_end_(size_t i) const
+{
+    if (use_p_paths_) {
+        const GfaPathWalker::Cursor& cursor = path_cursors_[i];
+        if (!cursor.valid() || cursor.path_id >= graph_.getPaths().size()) return false;
+
+        const size_t path_size = graph_.getPaths()[cursor.path_id].segments.size();
+        return cursor.reverse ? cursor.position == 0 : cursor.position + 1 >= path_size;
+    }
+
+    for (const GfaArc* arc : graph_.getArcsFromVertex(cur_[i].vertex_id())) {
+        if (!arc || arc->get_del() || (finder_.params_.skip_comp && arc->get_comp())) continue;
+
+        const uint32_t next = arc->get_target_vertex_id();
+        if (next >= graph_.getNumNodes() * 2) continue;
+        const uint32_t sid = Vertex::get_segment_id(next);
+        if (sid == cur_[i].segment_id() || graph_.getNodeDeleted(sid)) continue;
+
+        const uint32_t sample = required_samples_[i];
+        const auto& samples = graph_.getNodeSampleIds(sid);
+        if (sample == UINT32_MAX || std::binary_search(samples.begin(), samples.end(), sample)) return false;
+    }
+    return true;
+}
+
 bool HomologousPathEnumerator::extend_path_(size_t i, bool include_current)
 {
-    auto freeze = [&]() {
+    auto freeze = [&](bool reached_end = false) {
         active_[i] = PATH_FROZEN;
         ends_[i] = cur_[i];
+        reached_end_[i] = reached_end;
     };
 
     auto add_to_sketch = [&](std::string_view seq) {
@@ -2405,7 +2432,7 @@ bool HomologousPathEnumerator::extend_path_(size_t i, bool include_current)
             log_.sequence(std::to_string(current_seq.size()));
         }
 
-        freeze();
+        freeze(path_at_end_(i));
         return include_current;
     }
 
@@ -2893,7 +2920,7 @@ HomologousPath HomologousPathEnumerator::emit_result_()
         if (path.empty()) return;
 
         const uint64_t bp = path_bp(path);
-        if (bp < params_.min_path_bp) return;
+        if (bp < params_.min_path_bp && (params_.type != Type::SameSource || !reached_end_[state])) return;
 
         std::vector<Vertex> vertices;
         vertices.reserve(path.size() + (out_.type == Type::SameSource));

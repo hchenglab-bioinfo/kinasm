@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.1.3-r33 (2026-09-20)
+
+### Improved
+
+- Retained short same-source homologous paths that reach a true contig or P-line end.
+- Namespaced duplicate segment names with normalized sample prefixes and rejected sample-name collisions after normalization.
+
 ## v0.1.3-r32 (2026-09-01)
 
 ### Improved

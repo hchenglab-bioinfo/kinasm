@@ -175,18 +175,29 @@ void GfaGraph::load_from_GFA(
     const bool has_cross_input_duplicate = filenames.size() > 1 && input_segment_names_need_namespace_(filenames, duplicate_groups);
     const bool namespace_all = has_cross_input_duplicate;
     if (has_cross_input_duplicate) {
-        warning_stream() << "Duplicate segment names found across input " << (duplicate_groups.empty() ? "files" : "samples") << "; adding a namespace suffix to every segment name\n\n";
+        warning_stream() << "Duplicate segment names found across input " << (duplicate_groups.empty() ? "files" : "samples") << "; adding the sample name to every segment name\n\n";
     }
 
     std::vector<gfa_name_check::FileRenamePlan> plans;
     plans.reserve(filenames.size());
+    std::unordered_map<std::string, uint32_t> namespace_groups;
 
     // pass-1: register S names file by file, and check for duplicates and invalid names
     for (size_t file_id = 0; file_id < filenames.size(); ++file_id) {
         const auto& filename = filenames[file_id];
-        const uint32_t namespace_id = duplicate_groups.empty() ? file_id : duplicate_groups[file_id];
-        const std::string suffix = namespace_all ? "_" + std::to_string(namespace_id + 1) : "";
-        gfa_name_check::FileRenamePlan plan(/*max_log_examples=*/5, suffix);
+        std::string namespace_name = sample_names.empty() ? gfa_sample_name_from_path_(filename) : sample_names[file_id];
+        if (namespace_name.empty()) namespace_name = "sample" + std::to_string(file_id + 1);
+        namespace_name = gfa_name_check::normalize_name(std::move(namespace_name));
+
+        const uint32_t group = duplicate_groups.empty() ? file_id : duplicate_groups[file_id];
+        const auto [group_it, prefix_inserted] = namespace_groups.emplace(namespace_name, group);
+        if (namespace_all && !prefix_inserted && group_it->second != group) {
+            error_stream() << "Sample names produce the same namespace after normalization: '" << namespace_name << "'\n";
+            std::exit(1);
+        }
+
+        const std::string prefix = namespace_all ? namespace_name + "." : "";
+        gfa_name_check::FileRenamePlan plan(/*max_log_examples=*/5, prefix);
 
         GzChunkReader zr(filename);
         std::string line;

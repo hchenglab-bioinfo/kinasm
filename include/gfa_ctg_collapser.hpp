@@ -120,7 +120,7 @@ private:
 
     void index_origins_(const std::vector<std::string>& sample_names);
     void filter_short_contigs_(uint32_t min_contig_len);
-    void namespace_segment_names_(const std::string& suffix);
+    void namespace_segment_names_(const std::string& prefix);
     void initialize_backbones_();
     std::vector<Anchor> collect_unique_shared_anchors_() const;
     std::vector<AnchorBlock> build_anchor_blocks_(std::vector<Anchor> anchors) const;

@@ -14,6 +14,13 @@
 
 namespace gfa_name_check {
 
+inline std::string normalize_name(std::string name) {
+    for (char& c : name) {
+        if (c == ':' || c == ';' || c == '-' || c == '+') c = '_';
+    }
+    return name;
+}
+
 struct RenameStats {
     uint32_t invalid_reserved_total = 0;
     uint32_t trailing_sign_total    = 0;
@@ -28,8 +35,9 @@ struct RenameStats {
 
 class FileRenamePlan {
 public:
-    explicit FileRenamePlan(std::size_t max_log_examples = 5, std::string name_suffix = {})
-        : max_log_examples_(max_log_examples), name_suffix_(std::move(name_suffix)) {}
+    explicit FileRenamePlan(std::size_t max_log_examples = 5, std::string name_prefix = {})
+        : max_log_examples_(max_log_examples),
+          name_prefix_(normalize_name(std::move(name_prefix))) {}
 
     std::string register_segment_name(
         const std::string& raw_name,
@@ -54,14 +62,14 @@ public:
 
         if (contains_reserved_chars_(base) && !is_valid_coord_name_(base)) {
             std::string before = base;
-            sanitize_reserved_chars_(base);
+            base = normalize_name(std::move(base));
             ++stats_.invalid_reserved_total;
             push_example_(stats_.invalid_reserved_examples, before, base);
         }
 
-        if (!name_suffix_.empty()) {
+        if (!name_prefix_.empty()) {
             const std::string before = base;
-            base = append_root_suffix_(base, name_suffix_);
+            base = prepend_root_prefix_(base, name_prefix_);
             ++stats_.namespace_total;
             push_example_(stats_.namespace_examples, before, base);
         }
@@ -150,7 +158,7 @@ public:
         }
 
         log_stream() << "Renaming segments ...\n";
-        print_one_log_("Fixed segment names: replaced invalid characters (':', ';', '-') with '_'", stats_.invalid_reserved_total, stats_.invalid_reserved_examples);
+        print_one_log_("Fixed segment names: replaced invalid characters (':', ';', '-', '+') with '_'", stats_.invalid_reserved_total, stats_.invalid_reserved_examples);
         print_one_log_("Fixed segment names: replaced trailing '+' or '-' with '_'", stats_.trailing_sign_total, stats_.trailing_sign_examples);
         print_one_log_("Fixed segment names: renamed duplicates by adding numeric suffix", stats_.duplicate_total, stats_.duplicate_examples);
         print_one_log_("Namespaced all segment names", stats_.namespace_total, stats_.namespace_examples);
@@ -159,7 +167,7 @@ public:
 
 private:
     std::size_t max_log_examples_{5};
-    std::string name_suffix_;
+    std::string name_prefix_;
     std::unordered_map<std::string, std::string> raw_to_norm_;
     std::unordered_set<std::string> staged_norm_names_;
     std::unordered_set<std::string> seen_raw_segment_names_;
@@ -167,16 +175,7 @@ private:
 
 private:
     static bool contains_reserved_chars_(const std::string& s) {
-        return s.find_first_of(":;-") != std::string::npos;
-    }
-
-    static void sanitize_reserved_chars_(std::string& s) {
-        for (char& c : s) {
-            if (c == ':' || c == ';' || c == '-') c = '_';
-        }
-        if (!s.empty() && (s.back() == '+' || s.back() == '-')) {
-            s.back() = '_';
-        }
+        return s.find_first_of(":;-+") != std::string::npos;
     }
 
     static bool is_valid_coord_name_(const std::string& name) {
@@ -201,19 +200,19 @@ private:
         return true;
     }
 
-    static std::string append_root_suffix_(const std::string& name, const std::string& suffix) {
-        if (name.find(':') == std::string::npos) return name + suffix;
+    static std::string prepend_root_prefix_(const std::string& name, const std::string& prefix) {
+        if (name.find(':') == std::string::npos) return prefix + name;
 
         gfaName gname(';');
         const auto pieces = gname.parse_composite_with_dir(name);
         const std::size_t token_count = 1 + static_cast<std::size_t>(std::count(name.begin(), name.end(), ';'));
-        if (pieces.size() != token_count) return name + suffix;
+        if (pieces.size() != token_count) return prefix + name;
 
         std::ostringstream out;
         for (size_t i = 0; i < pieces.size(); ++i) {
             if (i) out << ';';
             const auto& piece = pieces[i];
-            out << piece.root << suffix << ':';
+            out << prefix << piece.root << ':';
             if (piece.rev) out << piece.hi << '-' << piece.lo;
             else out << piece.lo << '-' << piece.hi;
         }

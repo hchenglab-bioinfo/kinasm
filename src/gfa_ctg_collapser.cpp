@@ -356,8 +356,8 @@ void GfaCtgCollapser::index_origins_(const std::vector<std::string>& sample_name
     }
 }
 
-void GfaCtgCollapser::namespace_segment_names_(const std::string& suffix) {
-    gfa_name_check::FileRenamePlan plan(5, suffix);
+void GfaCtgCollapser::namespace_segment_names_(const std::string& prefix) {
+    gfa_name_check::FileRenamePlan plan(5, prefix);
     name_to_id_map_.clear();
     name_to_id_map_.reserve(nodes_.size() * 2 + 1);
 
@@ -1264,7 +1264,7 @@ std::vector<std::string> GfaCtgCollapser::collapse_samples(const CollapseOpts& o
     }
     const bool namespace_samples = input_segment_names_need_namespace_(all_files, sample_groups);
     if (namespace_samples) {
-        warning_stream() << "Duplicate segment names found across contig samples; " << "adding a sample suffix to every segment name\n\n";
+        warning_stream() << "Duplicate segment names found across contig samples; adding the sample name to every segment name\n\n";
     }
 
     std::unordered_set<std::string> used_names;
@@ -1294,7 +1294,7 @@ std::vector<std::string> GfaCtgCollapser::collapse_samples(const CollapseOpts& o
             {hap1_files[i]}, {hap2_files[i]}, {unique_name}, options.ctg_min_len,
             !sample_vcf.empty()
         );
-        if (namespace_samples) sample.namespace_segment_names_("_" + std::to_string(i + 1));
+        if (namespace_samples) sample.namespace_segment_names_(unique_name + ".");
         sample.collapse_ctgs(
             sample_vcf, sample_prefix, options.ctg_anchor_coverage,
             options.ctg_short_len, options.ctg_anchor_only

@@ -186,6 +186,7 @@ private:
     bool initialize_states_();
     bool bootstrap_();
 
+    bool path_at_end_(size_t i) const;
     bool extend_path_(size_t i, bool include_current);
 
     std::pair<double, double> pair_containments_(size_t i, size_t j) const;
@@ -281,6 +282,7 @@ private:
     std::vector<uint64_t> acc_bp_;
     std::vector<uint8_t> active_;
     std::vector<uint8_t> keep_;
+    std::vector<uint8_t> reached_end_;
     std::vector<std::unordered_set<uint32_t>> visited_;
     std::vector<std::unordered_set<uint32_t>> visited_seg_;
     std::vector<std::vector<uint32_t>> walks_;

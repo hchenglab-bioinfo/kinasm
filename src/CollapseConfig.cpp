@@ -1,4 +1,5 @@
 #include "../include/CollapseConfig.hpp"
+#include "../include/gfa_name_check.hpp"
 #include "../include/logger.hpp"
 
 #include <cstdlib>
@@ -131,7 +132,7 @@ CollapseConfig parse_collapse_config(const std::string& filename) {
             continue;
         }
 
-        const std::string sample = layout.sample < values.size()
+        const std::string raw_sample = layout.sample < values.size()
             ? values[layout.sample]
             : std::string{};
         if (values.size() != layout.count) {
@@ -139,7 +140,7 @@ CollapseConfig parse_collapse_config(const std::string& filename) {
                 "row", filename, line_no,
                 "expected " + std::to_string(layout.count) +
                     " fields from the header, found " + std::to_string(values.size()),
-                sample
+                raw_sample
             );
         }
 
@@ -148,7 +149,7 @@ CollapseConfig parse_collapse_config(const std::string& filename) {
                 config_error(
                     "row", filename, line_no,
                     "column '" + std::string(name) + "' cannot be '.'",
-                    sample
+                    raw_sample
                 );
             }
             return values[column];
@@ -162,12 +163,15 @@ CollapseConfig parse_collapse_config(const std::string& filename) {
             require_value(layout.gfa, "gfa");
         }
 
+        std::string sample = gfa_name_check::normalize_name(raw_sample);
+        values[layout.sample] = sample;
+
         const auto [it, inserted] = sample_lines.emplace(sample, line_no);
         if (!inserted) {
             config_error(
                 "row", filename, line_no,
-                "duplicate sample (first defined at line " + std::to_string(it->second) + ")",
-                sample
+                "duplicate sample after name normalization (first defined at line " + std::to_string(it->second) + ")",
+                raw_sample
             );
         }
 
