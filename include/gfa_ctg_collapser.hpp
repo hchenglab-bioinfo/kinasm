@@ -122,6 +122,16 @@ private:
     void filter_short_contigs_(uint32_t min_contig_len);
     void namespace_segment_names_(const std::string& prefix);
     void initialize_backbones_();
+
+    // One A-line placement expressed as a coordinate-map row.
+    struct ReadPlacement {
+        std::string node, read;
+        uint32_t node_beg{0}, read_beg{0}, read_end{0};
+        bool reverse{false};
+    };
+    void collect_read_placements_(const std::string& utg_file, const std::string& name_prefix, std::vector<ReadPlacement>& rows) const;
+    static void save_read_map_(std::vector<ReadPlacement>& rows, const std::string& file);
+    
     std::vector<Anchor> collect_unique_shared_anchors_() const;
     std::vector<AnchorBlock> build_anchor_blocks_(std::vector<Anchor> anchors) const;
     std::vector<AnchorBlock> select_nonconflicting_blocks_(

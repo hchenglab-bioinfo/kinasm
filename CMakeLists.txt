@@ -30,6 +30,11 @@ endif()
 
 if (LIFTASM_ENABLE_NATIVE)
   add_compile_options($<$<COMPILE_LANGUAGE:C>:-march=native>  $<$<COMPILE_LANGUAGE:CXX>:-march=native>)
+  include(CheckCXXCompilerFlag)
+  check_cxx_compiler_flag(-mno-avx512fp16 LIFTASM_HAVE_NO_AVX512FP16)
+  if (LIFTASM_HAVE_NO_AVX512FP16)
+    add_compile_options($<$<COMPILE_LANGUAGE:C>:-mno-avx512fp16>  $<$<COMPILE_LANGUAGE:CXX>:-mno-avx512fp16>)
+  endif()
 endif()
 
 find_package(ZLIB REQUIRED)

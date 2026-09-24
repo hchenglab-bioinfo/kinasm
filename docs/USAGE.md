@@ -32,25 +32,25 @@ The first non-empty, non-comment line is a required header. Column names are low
 | Column | Required in | Description |
 | --- | --- | --- |
 | `sample` | UTG and CTG | Unique sample name. |
-| `gfa` | UTG | Unitig GFA; cannot be combined with CTG columns. |
-| `hap1_gfa` | CTG | Haplotype-1 contig GFA. |
-| `hap2_gfa` | CTG | Haplotype-2 contig GFA; must occur together with `hap1_gfa`. |
+| `utg` | UTG and CTG | Unitig (`p_utg`) GFA. |
+| `ctg1` | CTG | Haplotype-1 contig GFA. |
+| `ctg2` | CTG | Haplotype-2 contig GFA; must occur together with `ctg1`. |
 | `vcf` | Optional CTG | Per-sample VCF. Use `.` when the sample has no VCF. |
 
 Column order is arbitrary, but only these schemas are accepted:
 
-- UTG: `sample`, `gfa`
-- CTG: `sample`, `hap1_gfa`, `hap2_gfa`
-- CTG with variants: `sample`, `hap1_gfa`, `hap2_gfa`, `vcf`
+- UTG: `sample`, `utg`
+- CTG: `sample`, `utg`, `ctg1`, `ctg2`
+- CTG with variants: `sample`, `utg`, `ctg1`, `ctg2`, `vcf`
 
 Unknown or repeated header columns, incompatible column combinations, duplicate sample names, and data rows whose field count differs from the header terminate with exit code 1. The error identifies the configuration file, line number, and reason; row errors also show the sample when available.
 
 ### UTG mode: input `p_utg` GFA directly
 
-Use a table containing `sample` and `gfa` for one or more unitig graphs. A separate `deoverlap` command is not needed: `collapse` accepts an overlap or a non-overlap GFA and de-overlaps internally when required.
+Use a table containing `sample` and `utg` for one or more unitig graphs. A separate `deoverlap` command is not needed: `collapse` accepts an overlap or a non-overlap GFA and de-overlaps internally when required.
 
 ```text
-sample    gfa
+sample    utg
 blood     blood.p_utg.gfa
 heart     heart.p_utg.gfa
 ```
@@ -69,12 +69,12 @@ With the default output prefix and three rounds, the final files include:
 
 ### CTG mode: paired haplotype-contig inputs
 
-Use CTG mode for different tissues from one individual, or for multiple samples, with one haplotype-1 and one haplotype-2 `p_ctg` GFA on each input row.
+Use CTG mode for different tissues from one individual, or for multiple samples, with the `p_utg`, haplotype-1, and haplotype-2 GFAs of one sample on each input row.
 
 ```text
-sample    hap1_gfa                     hap2_gfa
-blood     blood.hap1.p_ctg.gfa         blood.hap2.p_ctg.gfa
-heart     heart.hap1.p_ctg.gfa         heart.hap2.p_ctg.gfa
+sample    utg                  ctg1                         ctg2
+blood     blood.p_utg.gfa      blood.hap1.p_ctg.gfa         blood.hap2.p_ctg.gfa
+heart     heart.p_utg.gfa      heart.hap1.p_ctg.gfa         heart.hap2.p_ctg.gfa
 ```
 
 ```bash
@@ -84,6 +84,8 @@ liftasm collapse \
 ```
 
 This command first writes collapsed GFAs for each tissue, then writes the combined graph (`out.iter3.collapse.gfa` by default). CTG mode also saves raw and filtered component alignments, which is useful when checking how contigs were connected. To carry variants into the output, add the `vcf` header column and place each VCF on the same row as its sample; use `.` when a sample has no VCF.
+
+`out.reads.map` links the contig segments and unitigs of all samples to their reads, using the same names as the collapsed GFAs.
 
 ### Parameters users commonly change
 
@@ -129,12 +131,28 @@ With the default prefix, the report is `out.gapfill.tsv`. The command also write
 | `--min_mapq INT` `[30]` | Minimum mapping quality in relocation and deduplication alignments. | Raise it when repeats create ambiguous hits. |
 | `--min_contig INT` `[1Mb]` | Shortest contig considered as evidence. | Raise it to avoid noisy short contigs. |
 | `--max_gap INT` `[10Mb]` | Largest graph gap eligible for filling. | Lower it when only short joins are trusted. |
+| `--max_discard INT` `[5Mb]` | Maximum sequence discarded from either target contig. | Lower it to preserve more terminal sequence. |
 | `--max_overlap FLOAT` `[0.1]` | Largest allowed overlap between the two target contigs. | Lower it to reject heavily overlapping target pairs. |
 | `--min_overlap INT` `[1Mb]` | Required shared-node overlap between a bridge and each target contig. | Raise for stricter connection evidence. |
 | `--min_similarity FLOAT` `[0.7]` | Required shared-node similarity for homologous spanning evidence. | Raise for closer samples or stricter sibling-path evidence. |
 | `--phase_len INT` `[10]` | Use only bubbles whose every internal path is at most this many bp. | Normally leave unchanged. |
 | `--phase_win` | Local window used once for bubble phase evidence. | Defaults to 500 kb; a boundary with no bubble evidence is reported as `.`. |
 | `--dedup_sim FLOAT` `[0.95]` | Similarity threshold for removing redundant contigs/components. | Lower only if legitimate near-duplicate contigs must be retained. |
+
+## `msreads`: extract reads of low-confidence regions
+
+`msreads` uses the final CTG-mode graph to find gaps and low-confidence regions, and extracts the reads of every sample in each region from its unitigs, for local co-assembly. `-m` takes all maps written by `collapse`, including `out.reads.map`.
+
+```bash
+liftasm msreads -t 16 -g out.iter3.collapse.gfa -i samples.ctg.tsv -m out.*.map
+```
+
+Outputs: `out.msreads.loci.tsv` (regions), `out.msreads.samples.tsv` (per sample and haplotype), `out.msreads.unitigs.tsv`, and `out.msreads.reads.tsv` (read names per region and sample).
+
+| Option | What it controls |
+| --- | --- |
+| `--win` `[100kb]`, `--step` `[20kb]`, `--frac` `[0.5]` | A window is low-confidence when nodes with fewer than `--min_haps` haplotypes cover `--frac` of it. |
+| `--flank INT` `[1Mb]` | Sequence shared by all haplotypes kept on each side of a region. |
 
 ## `deoverlap`: create a standalone non-overlap graph
 

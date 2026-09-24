@@ -63,6 +63,7 @@ static void validate_and_print(int argc, char** argv, AppConfig& cfg) {
         cfg.mode == ToolMode::augment    ? "augment" :
         cfg.mode == ToolMode::clean      ? "clean" :
         cfg.mode == ToolMode::gapfill    ? "gapfill" :
+        cfg.mode == ToolMode::msreads    ? "msreads" :
         "unknown";
 
     switch (cfg.mode) {
@@ -301,15 +302,21 @@ static void validate_and_print(int argc, char** argv, AppConfig& cfg) {
                 "-i/--input is required"
             );
             ensure(
-                cfg.collapse.input.hap1Files.size() == cfg.collapse.input.hap2Files.size(),
-                "invalid CTG input: haplotype file counts differ"
+                cfg.collapse.input.sampleNames.size() == cfg.collapse.input.utgFiles.size(),
+                "invalid collapse input: sample and utg counts differ"
             );
             ensure(
-                cfg.collapse.input.vcfFiles.empty() || !cfg.collapse.input.hap1Files.empty(),
+                !cfg.collapse.input.ctg_mode() ||
+                    (cfg.collapse.input.ctg1Files.size() == cfg.collapse.input.utgFiles.size() &&
+                     cfg.collapse.input.ctg2Files.size() == cfg.collapse.input.utgFiles.size()),
+                "invalid CTG input: utg, ctg1, and ctg2 counts differ"
+            );
+            ensure(
+                cfg.collapse.input.vcfFiles.empty() || cfg.collapse.input.ctg_mode(),
                 "VCF input is only supported in CTG mode"
             );
             ensure(
-                cfg.collapse.input.vcfFiles.empty() || cfg.collapse.input.vcfFiles.size() == cfg.collapse.input.hap1Files.size(),
+                cfg.collapse.input.vcfFiles.empty() || cfg.collapse.input.vcfFiles.size() == cfg.collapse.input.ctg1Files.size(),
                 "invalid CTG input: VCF and sample counts differ"
             );
             ensure(
@@ -325,16 +332,8 @@ static void validate_and_print(int argc, char** argv, AppConfig& cfg) {
                 "--ctg_end must be in [0,1]"
             );
             ensure(
-                !cfg.collapse.ctg_anchor_only || !cfg.collapse.input.hap1Files.empty(),
+                !cfg.collapse.ctg_anchor_only || cfg.collapse.input.ctg_mode(),
                 "--anchor_only is only supported in CTG mode"
-            );
-            ensure(
-                cfg.collapse.input.hap1Files.empty() || cfg.collapse.input.sampleNames.size() == cfg.collapse.input.hap1Files.size(),
-                "invalid CTG input: sample and GFA counts differ"
-            );
-            ensure(
-                !cfg.collapse.input.hap1Files.empty() || cfg.collapse.input.sampleNames.size() == cfg.collapse.input.gfaFiles.size(),
-                "invalid UTG input: sample and GFA counts differ"
             );
             ensure(
                 !cfg.collapse.prefix.empty(), 
@@ -821,7 +820,7 @@ static void validate_and_print(int argc, char** argv, AppConfig& cfg) {
 
         case ToolMode::gapfill:
             ensure(
-                !cfg.gapfill.gfa_file.empty(), 
+                !cfg.gapfill.gfa_file.empty(),
                 "-g/--gfa is required"
             );
             ensure(
@@ -869,6 +868,10 @@ static void validate_and_print(int argc, char** argv, AppConfig& cfg) {
                 "--max_gap must be > 0"
             );
             ensure(
+                cfg.gapfill.max_discard > 0,
+                "--max_discard must be > 0"
+            );
+            ensure(
                 cfg.gapfill.min_similarity >= 0.0 && cfg.gapfill.min_similarity <= 1.0,
                 "--min_similarity must be in [0,1]"
             );
@@ -901,6 +904,42 @@ static void validate_and_print(int argc, char** argv, AppConfig& cfg) {
                 "--preset must be asm5, asm10, asm20, sr, or lr:hq"
             );
             break;
+
+        case ToolMode::msreads:
+            ensure(
+                !cfg.msreads.gfa_file.empty(),
+                "-g/--gfa is required"
+            );
+            ensure(
+                !cfg.msreads.config_file.empty(),
+                "-i/--input is required"
+            );
+            ensure(
+                std::any_of(cfg.msreads.map_files.begin(), cfg.msreads.map_files.end(), MsReadsOpts::is_reads_map) &&
+                    !std::all_of(cfg.msreads.map_files.begin(), cfg.msreads.map_files.end(), MsReadsOpts::is_reads_map),
+                "-m/--map needs the collapse coordinate maps and <prefix>.reads.map"
+            );
+            ensure(
+                !cfg.msreads.prefix.empty(),
+                "-p/--prefix is required"
+            );
+            ensure(
+                cfg.msreads.win > 0 && cfg.msreads.step > 0,
+                "--win and --step must be > 0"
+            );
+            ensure(
+                cfg.msreads.min_node > 0,
+                "--min_node must be > 0"
+            );
+            ensure(
+                cfg.msreads.frac > 0.0 && cfg.msreads.frac <= 1.0,
+                "--frac must be in (0,1]"
+            );
+            ensure(
+                cfg.msreads.min_reads >= 1,
+                "--min_reads must be >= 1"
+            );
+            break;
     }
 }
 
@@ -926,6 +965,7 @@ void help(char** argv, bool advanced) {
     hp.line("clean", "", "remove weak UTG links using contig read components (beta)");
     hp.line("collapse", "", "de-overlap and collapse homologous sequences into single nodes");
     hp.line("gapfill", "", "fill sample contig gaps with source-aware graph walks");
+    hp.line("msreads", "", "extract the reads of low-confidence intervals from every sample for re-assembly");
     hp.line("file2map", "", "convert GFA/PAF to map format for liftover");
     hp.line("liftover", "", "liftover coordinates using a coordinate map");
     hp.line("mapq_boost", "", "raise MAPQ for alignments in homologous regions using a coordinate map");
@@ -1860,11 +1900,12 @@ void help_collapse(char** argv, bool advanced) {
 
     hp.section("Input/Output");
     hp.line("-i, --input", "FILE", "header-driven, whitespace-delimited sample/GFA table");
-    hp.note(" * UTG config: sample  gfa");
-    hp.note(" * CTG config: sample  hap1_gfa  hap2_gfa  [vcf]");
+    hp.note(" * UTG config: sample  utg");
+    hp.note(" * CTG config: sample  utg  ctg1  ctg2  [vcf]");
     hp.line("-p, --prefix", "STR", "output prefix [" + CollapseOpts().prefix + "]");
     hp.note(" * UTG: <prefix>.iterN.collapse.{gfa,noseq.gfa,map}");
     hp.note(" * CTG: <prefix>.<sample>.collapse.{gfa,noseq.gfa,map} and <prefix>.iterN.collapse.{gfa,noseq.gfa,map}");
+    hp.note(" * CTG: <prefix>.reads.map links renamed contigs and unitigs of every sample to reads");
     hp.note(" * contig mode always writes filtered and raw component alignments as *.paf and *.all.paf");
 
     hp.blank();
@@ -2299,9 +2340,7 @@ AppConfig main_collapse(int argc, char** argv) {
     }
 
     if (cfg.bubble.max_paths == 0) {
-        const size_t input_count = cfg.collapse.input.hap1Files.empty()
-            ? cfg.collapse.input.gfaFiles.size()
-            : cfg.collapse.input.hap1Files.size();
+        const size_t input_count = cfg.collapse.input.utgFiles.size();
         const size_t automatic = std::max<size_t>(20, input_count * 2);
         cfg.bubble.max_paths = static_cast<uint16_t>(
             std::min<size_t>(automatic, std::numeric_limits<uint16_t>::max())
@@ -3624,6 +3663,7 @@ void help_gapfill(char** argv, bool advanced) {
     hp.section("Gap options");
     hp.line("--min_contig", "INT", "do not use contigs shorter than this [" + format_size_arg_(GapfillOpts().min_contig) + "]");
     hp.line("--max_gap", "INT", "largest graph gap that may be filled [" + format_size_arg_(GapfillOpts().max_gap) + "]");
+    hp.line("--max_discard", "INT", "maximum sequence discarded from either target contig [" + format_size_arg_(GapfillOpts().max_discard) + "]");
     hp.line("--max_overlap", "FLOAT", "largest allowed overlap between the two target contigs [" + format_double_(GapfillOpts().max_overlap) + "]");
     hp.line("--min_overlap", "INT", "bridge must share at least this many bp with each target contig [" + format_size_arg_(GapfillOpts().min_overlap) + "]");
     hp.line("--min_similarity", "FLOAT", "minimum shared-node similarity for homologous spanning evidence [" + format_double_(GapfillOpts().min_similarity) + "]");
@@ -3695,6 +3735,7 @@ AppConfig main_gapfill(int argc, char** argv) {
         {"max_overlap",            required_argument, nullptr, 5003},
         {"min_overlap",            required_argument, nullptr, 5004},
         {"min_similarity",         required_argument, nullptr, 5005},
+        {"max_discard",            required_argument, nullptr, 5006},
 
         {"ms_len",                 required_argument, nullptr, 6001},
         {"ms_sim",                 required_argument, nullptr, 6002},
@@ -3824,6 +3865,10 @@ AppConfig main_gapfill(int argc, char** argv) {
                 cfg.gapfill.min_similarity = std::stod(optarg);
                 break;
             }
+            case 5006: {
+                cfg.gapfill.max_discard = parse_size_arg_u64_(optarg, argc, argv, optind, "--max_discard");
+                break;
+            }
             case 6001: {
                 cfg.gapfill.ms_len = parse_size_arg_u64_(optarg, argc, argv, optind, "--ms_len");
                 break;
@@ -3886,6 +3931,168 @@ AppConfig main_gapfill(int argc, char** argv) {
 
     validate_and_print(argc, argv, cfg);
     finalize_opt_cfg(cfg);
+    return cfg;
+}
+
+void help_msreads(char** argv, bool advanced) {
+    HelpPrinter hp;
+    std::cerr
+        << "Usage: " << argv[0] << " " << argv[1] << " -g FILE -i FILE -m FILE ... [options]\n\n"
+        << "Extract the reads of gaps and low-confidence regions from every sample for local co-assembly.\n";
+
+    hp.blank();
+
+    hp.section("Input/Output");
+    hp.line("-g, --gfa", "FILE", "final graph from CTG-mode collapse");
+    hp.line("-i, --input", "FILE", "collapse input table, to find the p_utg GFA of each sample");
+    hp.line("-m, --map", "FILE ...", "all .map files from collapse, including <prefix>.reads.map");
+    hp.line("-p, --prefix", "STR", "output prefix [" + MsReadsOpts().prefix + "]");
+    hp.note(" * <prefix>.msreads.loci.tsv: the regions found and their boundaries");
+    hp.note(" * <prefix>.msreads.samples.tsv: for each region, sample and haplotype, where the reads came from");
+    hp.note(" * <prefix>.msreads.unitigs.tsv: the unitigs used for each region");
+    hp.note(" * <prefix>.msreads.reads.tsv: the read names of each region and sample, for co-assembly");
+
+    hp.blank();
+
+    hp.section("Region detection");
+    hp.line("--min_haps", "INT|auto", "a node seen in fewer than INT haplotypes is low-confidence [auto]");
+    hp.note(" * auto: 2 when a chromosome has 3-4 haplotypes, 3 when it has more, off with 1-2");
+    hp.line("--win", "INT", "scan contigs with windows of INT bp [" + format_size_arg_(MsReadsOpts().win) + "]");
+    hp.line("--step", "INT", "move the window by INT bp each step [" + format_size_arg_(MsReadsOpts().step) + "]");
+    hp.line("--frac", "FLOAT", "a window is low-confidence when low-confidence nodes cover FLOAT of --win [" + format_double_(MsReadsOpts().frac) + "]");
+    hp.line("--flank", "INT", "extend each region by INT bp of sequence shared by all haplotypes [" + format_size_arg_(MsReadsOpts().flank) + "]");
+    hp.line("--min_contig", "INT", "ignore contigs shorter than INT bp [" + format_size_arg_(MsReadsOpts().min_contig) + "]");
+    if (advanced) hp.line("--min_node", "INT", "nodes shorter than INT bp are not used as region boundaries [" + std::to_string(MsReadsOpts().min_node) + "]");
+
+    hp.blank();
+
+    hp.section("Read collection");
+    hp.line("--min_reads", "INT", "place a region boundary on a unitig only when at least INT reads support it [" + std::to_string(MsReadsOpts().min_reads) + "]");
+    if (advanced) hp.line("--slack", "INT", "also keep unitig paths up to INT bp longer than the shortest one [" + format_size_arg_(MsReadsOpts().slack) + "]");
+
+    hp.blank();
+
+    hp.section("General options");
+    hp.line("-t, --threads", "INT", "number of threads [" + std::to_string(GlobalOpts().threads) + "]");
+    hp.line("-h, --help", "", "show basic options");
+    hp.line("-H, --advanced", "", "show advanced options");
+
+    hp.blank();
+}
+
+AppConfig main_msreads(int argc, char** argv) {
+    if (argc < 3) { help_msreads(argv); std::exit(1); }
+
+    AppConfig cfg;
+    cfg.mode = ToolMode::msreads;
+
+    const struct option long_opts[] = {
+        {"gfa",        required_argument, nullptr, 'g'},
+        {"input",      required_argument, nullptr, 'i'},
+        {"map",        required_argument, nullptr, 'm'},
+        {"prefix",     required_argument, nullptr, 'p'},
+
+        {"min_contig", required_argument, nullptr, 1001},
+        {"min_haps",   required_argument, nullptr, 1002},
+        {"win",        required_argument, nullptr, 1003},
+        {"step",       required_argument, nullptr, 1004},
+        {"frac",       required_argument, nullptr, 1005},
+        {"flank",      required_argument, nullptr, 1006},
+        {"min_node",   required_argument, nullptr, 1007},
+        {"slack",      required_argument, nullptr, 2001},
+        {"min_reads",  required_argument, nullptr, 2002},
+
+        {"threads",    required_argument, nullptr, 't'},
+        {"help",       no_argument,       nullptr, 'h'},
+        {"advanced",   no_argument,       nullptr, 'H'},
+        {0,0,0,0}
+    };
+    const char* short_opts = "g:i:m:p:t:hH";
+
+    int idx = 0;
+    int c = 0;
+    while ((c = getopt_long(argc, argv, short_opts, long_opts, &idx)) != -1) {
+        switch (c) {
+            case 'g': {
+                cfg.msreads.gfa_file = optarg;
+                break;
+            }
+            case 'i': {
+                cfg.msreads.config_file = optarg;
+                break;
+            }
+            case 'm': {
+                cfg.msreads.map_files.emplace_back(optarg);
+                while (optind < argc && !is_flag_(argv[optind])) {
+                    cfg.msreads.map_files.emplace_back(argv[optind++]);
+                }
+                break;
+            }
+            case 'p': {
+                cfg.msreads.prefix = optarg;
+                break;
+            }
+            case 1001: {
+                cfg.msreads.min_contig = parse_size_arg_u64_(optarg, argc, argv, optind, "--min_contig");
+                break;
+            }
+            case 1002: {
+                cfg.msreads.min_haps = std::string(optarg) == "auto" ? 0 :
+                    parse_size_arg_u32_(optarg, argc, argv, optind, "--min_haps");
+                break;
+            }
+            case 1003: {
+                cfg.msreads.win = parse_size_arg_u64_(optarg, argc, argv, optind, "--win");
+                break;
+            }
+            case 1004: {
+                cfg.msreads.step = parse_size_arg_u64_(optarg, argc, argv, optind, "--step");
+                break;
+            }
+            case 1005: {
+                cfg.msreads.frac = std::stod(optarg);
+                break;
+            }
+            case 1006: {
+                cfg.msreads.flank = parse_size_arg_u64_(optarg, argc, argv, optind, "--flank");
+                break;
+            }
+            case 1007: {
+                cfg.msreads.min_node = parse_size_arg_u32_(optarg, argc, argv, optind, "--min_node");
+                break;
+            }
+            case 2001: {
+                cfg.msreads.slack = parse_size_arg_u64_(optarg, argc, argv, optind, "--slack");
+                break;
+            }
+            case 2002: {
+                cfg.msreads.min_reads = parse_size_arg_u32_(optarg, argc, argv, optind, "--min_reads");
+                break;
+            }
+            case 't': {
+                cfg.global.threads = std::max(1, std::stoi(optarg));
+                break;
+            }
+            case 'h': {
+                help_msreads(argv);
+                std::exit(0);
+            }
+            case 'H': {
+                help_msreads(argv, true);
+                std::exit(0);
+            }
+            default: {
+                help_msreads(argv);
+                std::exit(1);
+            }
+        }
+    }
+
+    if (!cfg.msreads.config_file.empty()) {
+        cfg.msreads.input = parse_collapse_config(cfg.msreads.config_file);
+    }
+
+    validate_and_print(argc, argv, cfg);
     return cfg;
 }
 

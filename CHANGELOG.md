@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.1.3-r34 (2026-09-21)
+
+### Added
+
+- Added `gapfill --max_discard` to reject joins that discard more than 5 Mb from either target contig by default.
+- CTG-mode `collapse` writes `<prefix>.reads.map` linking contig segments and unitigs to reads.
+- Added `msreads` to extract, for every sample, the reads covering low-confidence intervals (contig gaps and stretches of nodes supported by few haplotypes).
+
+### Changed
+
+- `collapse` input table columns are now `utg`, `ctg1`, `ctg2` instead of `gfa`, `hap1_gfa`, `hap2_gfa`.
+
 ## v0.1.3-r33 (2026-09-20)
 
 ### Improved

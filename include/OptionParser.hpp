@@ -68,4 +68,8 @@ void help_clean(char** argv, bool advanced=false);
 AppConfig main_gapfill(int argc, char** argv);
 void help_gapfill(char** argv, bool advanced=false);
 
+// extract reads from low-confidence intervals
+AppConfig main_msreads(int argc, char** argv);
+void help_msreads(char** argv, bool advanced=false);
+
 void finalize_opt_cfg(AppConfig& cfg);

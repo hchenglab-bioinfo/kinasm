@@ -330,6 +330,7 @@ struct GapfillOpts {
     // gap detection, selection, and replacement
     uint64_t min_contig = 1'000'000;
     uint64_t max_gap = 10'000'000;
+    uint64_t max_discard = 5'000'000;
     double max_overlap = 0.1;
     uint64_t min_overlap = 1'000'000;
     double min_similarity = 0.7;
@@ -354,6 +355,32 @@ struct GapfillOpts {
     std::string html_file;
 };
 
+struct MsReadsOpts {
+    std::string gfa_file;  // final contig-mode collapse GFA
+    std::string config_file;  // collapse input table; only the sample and utg columns are used
+    CollapseConfig input;
+    std::vector<std::string> map_files;  // every .map written by collapse, including <prefix>.reads.map
+    std::string prefix = "out";
+
+    // interval detection
+    uint64_t min_contig = 1'000'000;  // ignore shorter contigs
+    uint32_t min_haps = 0;  // a node is trusted when this many haplotypes pass through it; 0 = auto
+    uint64_t win = 100'000;  // window slid along each contig
+    uint64_t step = 20'000;  // distance between consecutive windows
+    double frac = 0.5;  // fraction of a window that untrusted nodes must cover to flag it
+    uint64_t flank = 1'000'000;  // trusted sequence kept on both sides of an interval
+    uint32_t min_node = 100;  // shortest node that may anchor a locus
+
+    // read collection
+    uint64_t slack = 20'000'000;  // unitig walks may exceed the shortest walk between the anchors by this much
+    uint32_t min_reads = 3;  // reads that must place an anchor on a unitig before it is used
+
+    CoordMapOpts coordmap;
+    uint32_t threads = 1;
+
+    static bool is_reads_map(const std::string& path) { return path.ends_with(".reads.map"); }
+};
+
 enum class ToolMode {
     stat,       // print graph statistics
     bubble,     // identify bubble in graph
@@ -371,6 +398,7 @@ enum class ToolMode {
     augment,    // augment a GFA with VCF alleles
     clean,      // remove weak UTG links using contig read components
     gapfill,    // fill sample contig gaps from cross-sample paths
+    msreads,    // extract reads from low-confidence intervals
 };
 
 struct AppConfig {
@@ -392,4 +420,5 @@ struct AppConfig {
     AugmentOpts      augment;
     CleanOpts        clean;
     GapfillOpts      gapfill;
+    MsReadsOpts      msreads;
 };

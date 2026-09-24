@@ -32,16 +32,17 @@ struct Columns {
     static constexpr size_t absent = std::numeric_limits<size_t>::max();
 
     size_t sample{absent};
-    size_t gfa{absent};
-    size_t hap1_gfa{absent};
-    size_t hap2_gfa{absent};
+    size_t utg{absent};
+    size_t ctg1{absent};
+    size_t ctg2{absent};
     size_t vcf{absent};
     size_t count{0};
 
     bool has(size_t column) const noexcept { return column != absent; }
-    bool ctg_mode() const noexcept { return has(hap1_gfa); }
+    bool ctg_mode() const noexcept { return has(ctg1); }
 };
 
+// Accepted schemas: `sample utg` (UTG mode) or `sample utg ctg1 ctg2 [vcf]` (CTG mode).
 Columns parse_header(
     const std::vector<std::string>& header,
     const std::string& filename,
@@ -52,16 +53,16 @@ Columns parse_header(
 
     for (size_t i = 0; i < header.size(); ++i) {
         size_t* column = nullptr;
-        if      (header[i] == "sample")   column = &columns.sample;
-        else if (header[i] == "gfa")      column = &columns.gfa;
-        else if (header[i] == "hap1_gfa") column = &columns.hap1_gfa;
-        else if (header[i] == "hap2_gfa") column = &columns.hap2_gfa;
-        else if (header[i] == "vcf")      column = &columns.vcf;
+        if      (header[i] == "sample") column = &columns.sample;
+        else if (header[i] == "utg")    column = &columns.utg;
+        else if (header[i] == "ctg1")   column = &columns.ctg1;
+        else if (header[i] == "ctg2")   column = &columns.ctg2;
+        else if (header[i] == "vcf")    column = &columns.vcf;
         else {
             config_error(
                 "header", filename, line_no,
                 "unknown column '" + header[i] +
-                    "'; supported columns are sample, gfa, hap1_gfa, hap2_gfa, and vcf"
+                    "'; supported columns are sample, utg, ctg1, ctg2, and vcf"
             );
         }
 
@@ -77,28 +78,19 @@ Columns parse_header(
     if (!columns.has(columns.sample)) {
         config_error("header", filename, line_no, "missing required column 'sample'");
     }
-    if (columns.has(columns.gfa) && (columns.has(columns.hap1_gfa) || columns.has(columns.hap2_gfa))) {
-        config_error(
-            "header", filename, line_no,
-            "column 'gfa' cannot be combined with 'hap1_gfa' or 'hap2_gfa'"
-        );
+    if (!columns.has(columns.utg)) {
+        config_error("header", filename, line_no, "missing required column 'utg'");
     }
-    if (columns.has(columns.hap1_gfa) != columns.has(columns.hap2_gfa)) {
+    if (columns.has(columns.ctg1) != columns.has(columns.ctg2)) {
         config_error(
             "header", filename, line_no,
-            "columns 'hap1_gfa' and 'hap2_gfa' must be provided together"
-        );
-    }
-    if (!columns.has(columns.gfa) && !columns.ctg_mode()) {
-        config_error(
-            "header", filename, line_no,
-            "expected column 'gfa' for UTG mode or both 'hap1_gfa' and 'hap2_gfa' for CTG mode"
+            "columns 'ctg1' and 'ctg2' must be provided together"
         );
     }
     if (columns.has(columns.vcf) && !columns.ctg_mode()) {
         config_error(
             "header", filename, line_no,
-            "column 'vcf' is only supported in CTG mode"
+            "column 'vcf' requires CTG mode (columns 'ctg1' and 'ctg2')"
         );
     }
 
@@ -156,11 +148,10 @@ CollapseConfig parse_collapse_config(const std::string& filename) {
         };
 
         require_value(layout.sample, "sample");
+        require_value(layout.utg, "utg");
         if (layout.ctg_mode()) {
-            require_value(layout.hap1_gfa, "hap1_gfa");
-            require_value(layout.hap2_gfa, "hap2_gfa");
-        } else {
-            require_value(layout.gfa, "gfa");
+            require_value(layout.ctg1, "ctg1");
+            require_value(layout.ctg2, "ctg2");
         }
 
         std::string sample = gfa_name_check::normalize_name(raw_sample);
@@ -176,16 +167,15 @@ CollapseConfig parse_collapse_config(const std::string& filename) {
         }
 
         config.sampleNames.push_back(std::move(values[layout.sample]));
+        config.utgFiles.push_back(std::move(values[layout.utg]));
         if (layout.ctg_mode()) {
-            config.hap1Files.push_back(std::move(values[layout.hap1_gfa]));
-            config.hap2Files.push_back(std::move(values[layout.hap2_gfa]));
+            config.ctg1Files.push_back(std::move(values[layout.ctg1]));
+            config.ctg2Files.push_back(std::move(values[layout.ctg2]));
             if (layout.has(layout.vcf)) {
                 std::string vcf = std::move(values[layout.vcf]);
                 if (vcf == ".") vcf.clear();
                 config.vcfFiles.push_back(std::move(vcf));
             }
-        } else {
-            config.gfaFiles.push_back(std::move(values[layout.gfa]));
         }
     }
 

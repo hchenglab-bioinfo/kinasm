@@ -1240,9 +1240,60 @@ void GfaCtgCollapser::collapse_ctgs(
     log_stream() << message << ".\n\n";
 }
 
+void GfaCtgCollapser::collect_read_placements_(
+    const std::string& utg_file,
+    const std::string& name_prefix,
+    std::vector<ReadPlacement>& rows
+) const {
+    rows.reserve(rows.size() + alignments_.size() * 2);
+    for (const GfaAlignment& alignment : alignments_) {
+        rows.push_back({
+            nodes_[alignment.unitig_node_id].name, name_prefix + gfa_name_check::normalize_name(alignment.read_name),
+            alignment.position_on_unitig, alignment.read_start_pos, alignment.read_end_pos, alignment.read_is_rev
+        });
+    }
+
+    GzChunkReader reader(utg_file);
+    std::string line;
+    uint64_t line_no = 0;
+    while (reader.readLine(line)) {
+        ++line_no;
+        if (line.compare(0, 2, "A\t") != 0) continue;
+        std::istringstream in(line);
+        char type = 0, strand = '+';
+        std::string unitig, read;
+        ReadPlacement row;
+        in >> type >> unitig >> row.node_beg >> strand >> read >> row.read_beg >> row.read_end;
+        if (!in) {
+            error_stream() << "Invalid A-line in '" << utg_file << "' at line " << line_no << "\n";
+            std::exit(1);
+        }
+        row.node = name_prefix + unitig;
+        row.read = name_prefix + gfa_name_check::normalize_name(read);
+        row.reverse = strand == '-';
+        rows.push_back(std::move(row));
+    }
+}
+
+void GfaCtgCollapser::save_read_map_(std::vector<ReadPlacement>& rows, const std::string& file) {
+    std::sort(rows.begin(), rows.end(), [](const ReadPlacement& a, const ReadPlacement& b) {
+        return std::tie(a.node, a.node_beg, a.read, a.read_beg) < std::tie(b.node, b.node_beg, b.read, b.read_beg);
+    });
+    SAVE out(file);
+    for (const ReadPlacement& row : rows) {
+        const uint32_t length = row.read_end > row.read_beg ? row.read_end - row.read_beg : 0;
+        out.save(
+            row.node + ':' + std::to_string(row.node_beg) + '-' + std::to_string(row.node_beg + length) + "+\t" +
+            row.read + ':' + std::to_string(row.read_beg) + '-' + std::to_string(row.read_end) + (row.reverse ? "-\n" : "+\n")
+        );
+    }
+    log_stream() << "  - Read placements written to '" << file << "': " << rows.size() << "\n\n";
+}
+
 std::vector<std::string> GfaCtgCollapser::collapse_samples(const CollapseOpts& options) const {
-    const auto& hap1_files = options.input.hap1Files;
-    const auto& hap2_files = options.input.hap2Files;
+    const auto& utg_files = options.input.utgFiles;
+    const auto& hap1_files = options.input.ctg1Files;
+    const auto& hap2_files = options.input.ctg2Files;
     const auto& sample_names = options.input.sampleNames;
     const auto& vcf_files = options.input.vcfFiles;
 
@@ -1270,6 +1321,7 @@ std::vector<std::string> GfaCtgCollapser::collapse_samples(const CollapseOpts& o
     std::unordered_set<std::string> used_names;
     std::vector<std::string> outputs;
     std::vector<std::string> output_names;
+    std::vector<ReadPlacement> read_placements;
     outputs.reserve(hap1_files.size());
     output_names.reserve(hap1_files.size());
 
@@ -1295,6 +1347,10 @@ std::vector<std::string> GfaCtgCollapser::collapse_samples(const CollapseOpts& o
             !sample_vcf.empty()
         );
         if (namespace_samples) sample.namespace_segment_names_(unique_name + ".");
+
+        // Read placements use the final segment names so they chain with <sample>.collapse.map.
+        sample.collect_read_placements_(utg_files[i], namespace_samples ? unique_name + "." : "", read_placements);
+
         sample.collapse_ctgs(
             sample_vcf, sample_prefix, options.ctg_anchor_coverage,
             options.ctg_short_len, options.ctg_anchor_only
@@ -1304,6 +1360,7 @@ std::vector<std::string> GfaCtgCollapser::collapse_samples(const CollapseOpts& o
         outputs.push_back(sample_prefix + ".collapse.gfa");
         output_names.push_back(unique_name);
     }
+    save_read_map_(read_placements, options.prefix + ".reads.map");
 
     if (outputs.size() > 1) {
         GfaCtgCollapser combined(*this);

@@ -1070,8 +1070,15 @@ GfaGapfill::CandidateBatch GfaGapfill::build_sample_candidates_(
                     ++batch.anchor_failed;
                     continue;
                 }
-                const uint64_t fill_bp = candidate.right_boundary.bridge_cut_bp -
-                    candidate.left_boundary.bridge_cut_bp;
+                // 2025-09-21 (v0.1.3-r34)
+                // Skip this join if it would discard too many bases from either the left or right contigs.
+                // Without this check, one haplotype may be lost in highly divergent regions, such as centromeres.
+                if (left.length - candidate.left_boundary.target_cut_bp > params_.max_discard || candidate.right_boundary.target_cut_bp > params_.max_discard) {
+                    ++batch.wrong_group;
+                    continue;
+                }
+                // The gap fill size exceeds the allowed maximum. Skip this candidate.
+                const uint64_t fill_bp = candidate.right_boundary.bridge_cut_bp - candidate.left_boundary.bridge_cut_bp;
                 if (!include_long_gaps && fill_bp > params_.max_gap) {
                     ++batch.wrong_group;
                     continue;

@@ -29,6 +29,7 @@
 #include "../include/gfa_clean.hpp"
 #include "../include/gfa_gapfill.hpp"
 #include "../include/gfa_gapfill_mosaic.hpp"
+#include "../include/gfa_msreads.hpp"
 #include "../include/aligner.hpp"
 #include "../include/CommandRunner.hpp"
 
@@ -183,7 +184,7 @@ void run_deoverlap(int argc, char** argv, const std::string& command_line)
 void run_collapse(int argc, char** argv, const std::string& command_line)
 {
     AppConfig cfg = main_collapse(argc, argv);
-    const bool ctg_mode = !cfg.collapse.input.hap1Files.empty();
+    const bool ctg_mode = cfg.collapse.input.ctg_mode();
     std::vector<std::string> cur_gfa_files;
     std::vector<std::string> cur_gfa_names;
 
@@ -202,7 +203,7 @@ void run_collapse(int argc, char** argv, const std::string& command_line)
         G.set_complex_marking(false);
         cur_gfa_files = G.collapse_samples(options);
     } else {
-        cur_gfa_files = std::move(cfg.collapse.input.gfaFiles);
+        cur_gfa_files = std::move(cfg.collapse.input.utgFiles);
         cur_gfa_names = std::move(cfg.collapse.input.sampleNames);
     }
 
@@ -445,6 +446,20 @@ void run_gapfill(int argc, char** argv, const std::string& command_line)
     cleanup_gapfill_intermediates();
 }
 
+void run_msreads(int argc, char** argv, const std::string& command_line)
+{
+    AppConfig cfg = main_msreads(argc, argv);
+    MsReadsOpts params = cfg.msreads;
+    params.coordmap = cfg.coordmap;
+    params.threads = static_cast<uint32_t>(cfg.global.threads);
+
+    GfaMsReads G(params);
+    G.load_from_GFA({params.gfa_file});
+    G.build_nodes_connectivity_index(false);
+    G.build_vertex_topological_index(false);
+    G.run();
+}
+
 void run_file2map(int argc, char** argv, const std::string& command_line)
 {
     AppConfig cfg = main_file2map(argc, argv);
@@ -603,6 +618,10 @@ int run_command(
     }
     if (subcommand == "gapfill") {
         run_gapfill(argc, argv, command_line);
+        return 0;
+    }
+    if (subcommand == "msreads") {
+        run_msreads(argc, argv, command_line);
         return 0;
     }
     if (subcommand == "file2map") {

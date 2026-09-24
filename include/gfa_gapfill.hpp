@@ -83,7 +83,7 @@ public:
     void set_misassemblies(const std::vector<MisassemblyContig>& records, const std::unordered_set<std::string>& relocated);
     PrimaryPaths save_samples(const std::string& prefix, const std::string& command_line);
 
-private:
+protected:
     friend class GfaGapfillBoundary;
     friend class GfaGapfillMisassembly;
 

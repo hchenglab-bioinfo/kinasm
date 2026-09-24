@@ -23,6 +23,7 @@ _liftasm_completion()
             ressit
             split
             gapfill
+            msreads
         "
 
         COMPREPLY=($(compgen -W "$subcommands" -- "$cur"))

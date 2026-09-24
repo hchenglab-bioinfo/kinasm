@@ -5,7 +5,7 @@
 The central `collapse` command reads a header-driven sample/GFA table and selects one of two modes from its columns:
 
 - **p_utg mode:** every row contains a sample name and one `p_utg` GFA. The graphs are de-overlapped when necessary and homologous graph sequence is collapsed.
-- **p_ctg mode:** every row contains a sample name and its paired haplotype-contig (`p_ctg`) GFAs. The final combined graph can be passed to `gapfill` to fill supported gaps and identify variants between haplotypes or tissues.
+- **p_ctg mode:** every row contains a sample name, its `p_utg` GFA, and its paired haplotype-contig (`p_ctg`) GFAs. The final combined graph can be passed to `gapfill` to fill supported gaps and identify variants between haplotypes or tissues.
 
 liftasm also writes coordinate maps that can be used for `liftover` and `mapq_boost`.
 
@@ -48,21 +48,21 @@ Reload the configuration with `source ~/.bashrc`. You can then type `liftasm` fo
 | Column | Meaning |
 | --- | --- |
 | `sample` | Unique sample name; required in every mode. |
-| `gfa` | UTG-mode GFA. |
-| `hap1_gfa` | Haplotype-1 GFA in CTG mode. |
-| `hap2_gfa` | Haplotype-2 GFA in CTG mode. |
+| `utg` | `p_utg` GFA; required in every mode. |
+| `ctg1` | Haplotype-1 `p_ctg` GFA in CTG mode. |
+| `ctg2` | Haplotype-2 `p_ctg` GFA in CTG mode. |
 | `vcf` | Optional per-sample VCF in CTG mode. Use `.` when a sample has no VCF. |
 
-The accepted header combinations are `sample + gfa` for UTG mode and `sample + hap1_gfa + hap2_gfa [+ vcf]` for CTG mode. `gfa` cannot be mixed with the CTG columns, and `vcf` is not supported in UTG mode. Unknown or duplicate columns, missing required columns, repeated sample names, and rows whose field count differs from the header are reported with the file and line number.
+The accepted header combinations are `sample + utg` for UTG mode and `sample + utg + ctg1 + ctg2 [+ vcf]` for CTG mode. `ctg1` and `ctg2` must appear together, and `vcf` is not supported in UTG mode. Unknown or duplicate columns, missing required columns, repeated sample names, and rows whose field count differs from the header are reported with the file and line number.
 
 ## Quick start: collapse a p_utg graph
 
 Use **UTG mode** when the input is one or more `p_utg`-style GFA graphs. You can pass the original overlap graph directly: `collapse` de-overlaps it internally when necessary. Running `deoverlap` first is optional, not required.
 
-Create an input table containing the `sample` and `gfa` columns:
+Create an input table containing the `sample` and `utg` columns:
 
 ```text
-sample    gfa
+sample    utg
 blood     blood.p_utg.gfa
 heart     heart.p_utg.gfa
 ```
@@ -70,54 +70,54 @@ heart     heart.p_utg.gfa
 The same input table can be generated from the shell:
 
 ```bash
-{ printf "sample\tgfa\n"; for s in blood heart; do printf "%s\t%s.p_utg.gfa\n" "$s" "$s"; done; } > samples.utg.tsv
+{ printf "sample\tutg\n"; for s in blood heart; do printf "%s\t%s/%s.p_utg.gfa\n" "$s" "$PWD" "$s"; done; } > samples.utg.tsv
 ```
 
 ```bash
-liftasm collapse \
-  -t 16 \
-  -i samples.utg.tsv
+liftasm collapse -t 16 -i samples.utg.tsv
 ```
 
 ## Quick start: collapse haplotype contigs, then fill gaps
 
-Use **CTG mode** when each tissue or sample has paired haplotype-contig GFAs. Haplotype 1 and haplotype 2 are paired on the same row:
+Use **CTG mode** when each tissue or sample has paired haplotype-contig GFAs. The `p_utg` GFA, haplotype 1, and haplotype 2 are on the same row:
 
 ```text
-sample    hap1_gfa                     hap2_gfa
-blood     blood.hap1.p_ctg.gfa         blood.hap2.p_ctg.gfa
-heart     heart.hap1.p_ctg.gfa         heart.hap2.p_ctg.gfa
+sample    utg                  ctg1                         ctg2
+blood     blood.p_utg.gfa      blood.hap1.p_ctg.gfa         blood.hap2.p_ctg.gfa
+heart     heart.p_utg.gfa      heart.hap1.p_ctg.gfa         heart.hap2.p_ctg.gfa
 ```
 
 The same input table can be generated from the shell:
 
 ```bash
-{ printf "sample\thap1_gfa\thap2_gfa\n"; for s in blood heart; do printf "%s\t%s.hap1.p_ctg.gfa\t%s.hap2.p_ctg.gfa\n" "$s" "$s" "$s"; done; } > samples.ctg.tsv
+{ printf "sample\tutg\tctg1\tctg2\n"; for s in blood heart; do printf "%s\t%s/%s.p_utg.gfa\t%s/%s.hap1.p_ctg.gfa\t%s/%s.hap2.p_ctg.gfa\n" "$s" "$PWD" "$s" "$PWD" "$s" "$PWD" "$s"; done; } > samples.ctg.tsv
 ```
 
 ```bash
-liftasm collapse \
-  -t 16 \
-  -i samples.ctg.tsv
+liftasm collapse -t 16 -i samples.ctg.tsv
 ```
 
 To add variants, include a `vcf` column. Every row must still contain the same number of fields; use `.` for samples without a VCF:
 
 ```text
-sample    hap1_gfa                     hap2_gfa                     vcf
-blood     blood.hap1.p_ctg.gfa         blood.hap2.p_ctg.gfa         blood.vcf.gz
-heart     heart.hap1.p_ctg.gfa         heart.hap2.p_ctg.gfa         .
+sample    utg                  ctg1                         ctg2                         vcf
+blood     blood.p_utg.gfa      blood.hap1.p_ctg.gfa         blood.hap2.p_ctg.gfa         blood.vcf.gz
+heart     heart.p_utg.gfa      heart.hap1.p_ctg.gfa         heart.hap2.p_ctg.gfa         .
 ```
 
 Run gap filling on the final CTG-mode graph:
 
 ```bash
-liftasm gapfill \
-  -t 16 \
-  -g out.iter3.collapse.gfa
+liftasm gapfill -t 16 -g out.iter3.collapse.gfa
 ```
 
 `gapfill` writes haplotype-specific GFAs for each input tissue or sample, primary haplotype GFAs, primary-coordinate bubble VCFs for hap1 and hap2, and reports named `out.gapfill.tsv`, `out.gapfill.relocations.tsv`, and `out.gapfill.html`.
+
+To extract the reads of gaps and low-confidence regions for local re-assembly:
+
+```bash
+liftasm msreads -t 16 -g out.iter3.collapse.gfa -i samples.ctg.tsv -m out.*.map
+```
 
 ## Main commands
 
@@ -132,6 +132,10 @@ The most useful controls are `--iterations` (how many rounds to run), `--min_mat
 This command is intended for the final graph from CTG-mode `collapse`. A real spanning contig first establishes the connection and trusted shared-node boundaries; the gap sequence is then chosen by a source-aware node walk rather than copied from that contig. `--full_phase` lists samples with chromosome-scale phase information. Their haplotypes may be paired across a gap using local bubble phase, and only listed full-phase samples can support those connections. Other samples are joined within each haplotype.
 
 Before filling gaps, long low-support contig ends are checked against trusted haplotypes from other components. `--ms_haps` sets the support threshold per component, and `--ms_sim` requires one other component to cover the end by itself.
+
+### `msreads`
+
+Uses the collapsed graph to find gaps and low-confidence regions, then extracts the reads of every sample in each region from its unitigs, for downstream local co-assembly.
 
 ### `deoverlap`
 
