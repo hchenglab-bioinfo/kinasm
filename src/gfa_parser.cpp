@@ -85,7 +85,6 @@ static std::string gfa_sample_name_from_path_(const std::string& path) {
 // Keep the P-line owner before callers normalize the contig name.
 static std::string gfa_sample_name_from_p_path_(const std::string& name) {
     const std::pair<const char*, const char*> markers[] = {
-        {".hap1.", ".hap1"}, {".hap2.", ".hap2"},
         {".h1tg",  ".hap1"}, {".h2tg",  ".hap2"},
         {".h1ms",  ".hap1"}, {".h2ms",  ".hap2"}
     };
@@ -1124,15 +1123,15 @@ std::vector<std::vector<uint32_t>> GfaGraph::open_walk(
 }
 
 
-bool GfaGraph::build_nodes_connectivity_index(bool skip_comp)
+bool GfaGraph::build_component_index(bool skip_comp)
 {
     log_stream() << "Building nodes connectivity index ...\n";
 
-    std::vector<uint32_t>().swap(connectivity_index_);  // clear and free memory
-    std::vector<uint32_t>().swap(connectivity_sizes_);
+    std::vector<uint32_t>().swap(segment_components_);  // clear and free memory
+    std::vector<uint32_t>().swap(component_sizes_);
 
     const uint32_t nseg = static_cast<uint32_t>(getNumNodes());
-    connectivity_index_.assign(nseg, UINT32_MAX);
+    segment_components_.assign(nseg, UINT32_MAX);
     if (nseg == 0) return false;
 
     std::vector<uint32_t> parent(nseg, UINT32_MAX);
@@ -1174,12 +1173,12 @@ bool GfaGraph::build_nodes_connectivity_index(bool skip_comp)
         if (root_to_comp[r] == UINT32_MAX) {
             root_to_comp[r] = ncomp++;
         }
-        connectivity_index_[s] = root_to_comp[r];
+        segment_components_[s] = root_to_comp[r];
     }
 
-    connectivity_sizes_.assign(ncomp, 0);
-    for (uint32_t cid : connectivity_index_) {
-        if (cid != UINT32_MAX) ++connectivity_sizes_[cid];
+    component_sizes_.assign(ncomp, 0);
+    for (uint32_t cid : segment_components_) {
+        if (cid != UINT32_MAX) ++component_sizes_[cid];
     }
 
     log_stream() << "  - Nodes connectivity components indexed: " << ncomp << "\n" << "\n";
@@ -1187,27 +1186,30 @@ bool GfaGraph::build_nodes_connectivity_index(bool skip_comp)
     return true;
 }
 
-uint32_t GfaGraph::node_connectivity_id(Vertex v) const
+uint32_t GfaGraph::vertex_component(Vertex v) const
 {
-    if (connectivity_index_.empty()) {
+    return segment_component(v.segment_id());
+}
+
+uint32_t GfaGraph::segment_component(uint32_t segment) const
+{
+    if (segment_components_.empty()) {
         warning_stream() << "  ! Connectivity index not built yet\n";
         return UINT32_MAX;
     }
-    const uint32_t sid = v.segment_id();
-    if (sid >= connectivity_index_.size()) return UINT32_MAX;
-    return connectivity_index_[sid];
+    if (segment >= segment_components_.size()) return UINT32_MAX;
+    return segment_components_[segment];
 }
 
-uint32_t GfaGraph::node_connectivity_size(Vertex v) const
+uint32_t GfaGraph::component_size(uint32_t component) const
 {
-    const uint32_t cid = node_connectivity_id(v);
-    return cid < connectivity_sizes_.size() ? connectivity_sizes_[cid] : 0;
+    return component < component_sizes_.size() ? component_sizes_[component] : 0;
 }
 
 bool GfaGraph::nodes_connected(Vertex a, Vertex b) const
 {
-    const uint32_t ca = node_connectivity_id(a);
-    const uint32_t cb = node_connectivity_id(b);
+    const uint32_t ca = vertex_component(a);
+    const uint32_t cb = vertex_component(b);
     return (ca != UINT32_MAX && cb != UINT32_MAX && ca == cb);
 }
 

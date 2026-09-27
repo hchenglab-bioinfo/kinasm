@@ -643,7 +643,7 @@ size_t CtgRepeatNormalizer::run() {
         return 0;
     }
 
-    graph_.build_nodes_connectivity_index(false);
+    graph_.build_component_index(false);
     graph_.build_vertex_topological_index(false);
     bubble_options_.keep_nested = false;
     bubble_options_.skip_comp = false;

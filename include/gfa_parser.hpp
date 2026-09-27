@@ -111,11 +111,12 @@ public:
         const uint32_t required_sample = UINT32_MAX
     ) const;
 
-    // Connectivity index
-    bool build_nodes_connectivity_index(bool skip_comp = false);
-    const std::vector<uint32_t>& get_nodes_connectivity_index() const { return connectivity_index_; }
-    uint32_t node_connectivity_id(Vertex v) const;
-    uint32_t node_connectivity_size(Vertex v) const;
+    // Connected components
+    bool build_component_index(bool skip_comp = false);
+    const std::vector<uint32_t>& segment_components() const { return segment_components_; }
+    uint32_t vertex_component(Vertex v) const;
+    uint32_t segment_component(uint32_t segment) const;
+    uint32_t component_size(uint32_t component) const;
     bool nodes_connected(Vertex a, Vertex b) const;
 
     // Topological index
@@ -191,8 +192,8 @@ protected:
     std::vector<GfaPath>                       paths_;
 
     /* ---------- connectivity & topological index ---------- */
-    std::vector<uint32_t> connectivity_index_;  // node_id -> component_id
-    std::vector<uint32_t> connectivity_sizes_;  // component_id -> segment count
+    std::vector<uint32_t> segment_components_;  // segment_id -> component_id
+    std::vector<uint32_t> component_sizes_;     // component_id -> segment count
     std::vector<GfaTopoIndex> topo_index_;      // vertex_id -> { scc_id, topo_rank, scc_size, in_cycle }
 
 

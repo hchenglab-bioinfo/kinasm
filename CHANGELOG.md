@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.1.3-r35 (2026-09-27)
+
+### Changed
+
+- Renamed the `liftover` and `mapq_boost` options `--cm_*` to `--lift_hops`, `--lift_branch`, `--lift_min_len`, `--lift_min_frac`, and `--lift_max_steps`.
+- The `msreads` loci table now has one row per haplotype, typed `gap`, `lowconf`, or `normal`.
+
+### Improved
+
+- `msreads` unitig walks are limited to the region length plus `--slack`, so large graphs are no longer searched in full.
+
 ## v0.1.3-r34 (2026-09-24)
 
 ### Added

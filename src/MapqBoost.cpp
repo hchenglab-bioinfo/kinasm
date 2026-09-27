@@ -132,11 +132,7 @@ static inline void lift_blocks_to_eq(
     const coordmap::CoordMap& coormap_idx,
     std::string_view rname,
     const std::vector<std::pair<uint32_t,uint32_t>>& blocks,
-    int cm_max_hops,
-    uint32_t cm_max_fanout,
-    uint32_t cm_min_len,
-    double cm_min_frac,
-    uint32_t cm_max_total_hits,
+    const LiftOpts& lift,
     std::unordered_map<std::string, std::vector<std::pair<uint32_t,uint32_t>>>& eq
 ) {
     // add source blocks
@@ -154,7 +150,7 @@ static inline void lift_blocks_to_eq(
         const uint32_t end = iv.second;
         if (beg >= end) continue;
 
-        auto hits = coormap_idx.map_range(rname, beg, end, cm_max_hops, cm_max_fanout, cm_min_len, cm_min_frac, cm_max_total_hits, true);
+        auto hits = coormap_idx.map_range(rname, beg, end, lift.hops, lift.branch, lift.min_len, lift.min_frac, lift.max_steps, true);
 
         for (auto& h : hits) {
             eq[coormap_idx.contig_name(h.ctg)].push_back({h.beg, h.end});
@@ -526,7 +522,7 @@ bool MapqBooster::should_boost_with_XA_(SubRec& cand, const sam_hdr_t* hdr) cons
 
     std::unordered_map<std::string, std::vector<std::pair<uint32_t,uint32_t>>> eq;
     eq.reserve(16);
-    lift_blocks_to_eq(coormap_idx_, r_pri, pri_blocks, params_.cm_max_hops, params_.cm_max_fanout, params_.cm_min_len, params_.cm_min_frac, params_.cm_max_total_hits, eq);
+    lift_blocks_to_eq(coormap_idx_, r_pri, pri_blocks, params_.lift, eq);
     merge_eq_inplace(eq);
 
     const char* p = bam_aux2Z(xa);
@@ -615,7 +611,7 @@ bool MapqBooster::should_boost_from_group_(Subgroup& sub, const sam_hdr_t* hdr) 
 
     std::unordered_map<std::string,std::vector<std::pair<uint32_t,uint32_t>>> eq;
     eq.reserve(16);
-    lift_blocks_to_eq(coormap_idx_, ref_c, cand_blocks, params_.cm_max_hops, params_.cm_max_fanout, params_.cm_min_len, params_.cm_min_frac, params_.cm_max_total_hits, eq);
+    lift_blocks_to_eq(coormap_idx_, ref_c, cand_blocks, params_.lift, eq);
     merge_eq_inplace(eq);
 
     const int end_id_c = sub.end_id;

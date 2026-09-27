@@ -141,7 +141,7 @@ void run_bubble(int argc, char** argv, const std::string& command_line)
     AppConfig cfg = main_bubble(argc, argv);
     GfaGraph G;
     G.load_from_GFA(cfg.bubble.gfaFiles, cfg.bubble.gfaNames);
-    G.build_nodes_connectivity_index();
+    G.build_component_index();
     G.build_vertex_topological_index();
     if (cfg.bubble.check_complex) {
         G.detect_complex_regions(
@@ -242,7 +242,7 @@ void run_collapse(int argc, char** argv, const std::string& command_line)
         G.set_opts(graph_alignment_options(cfg));
         G.set_complex_marking(!ctg_mode && cfg.bubble.check_complex);
         G.load_from_GFA(cur_gfa_files, cur_gfa_names);
-        G.build_nodes_connectivity_index();
+        G.build_component_index();
         G.build_vertex_topological_index();
         if (!ctg_mode && iter == 0 && cfg.bubble.check_complex) {
             G.detect_complex_regions(
@@ -379,7 +379,7 @@ void run_gapfill(int argc, char** argv, const std::string& command_line)
     {
         GfaGapfill preliminary(params);
         preliminary.load_from_GFA({input});
-        preliminary.build_nodes_connectivity_index(false);
+        preliminary.build_component_index(false);
         preliminary.build_vertex_topological_index(false);
         misassemblies = preliminary.prepare_misassemblies();
 
@@ -419,7 +419,7 @@ void run_gapfill(int argc, char** argv, const std::string& command_line)
         collapser.set_opts(graph_alignment_options(cfg));
         collapser.set_complex_marking(false);
         collapser.load_from_GFA({cfg.gapfill.prefix + ".gapfill.ms.gfa"});
-        collapser.build_nodes_connectivity_index(false);
+        collapser.build_component_index(false);
         collapser.build_vertex_topological_index(false);
         collapser.rebuild_component_paths();
         const std::string collapse_prefix = cfg.gapfill.prefix + ".gapfill.recollapse";
@@ -434,7 +434,7 @@ void run_gapfill(int argc, char** argv, const std::string& command_line)
         GfaGapfill G(params);
         G.set_misassemblies(misassemblies, relocated);
         G.load_from_GFA({input});
-        G.build_nodes_connectivity_index(false);
+        G.build_component_index(false);
         G.build_vertex_topological_index(false);
         auto finder = find_gapfill_bubbles(G);
         G.gapfill(finder->get_bubbles());
@@ -450,12 +450,11 @@ void run_msreads(int argc, char** argv, const std::string& command_line)
 {
     AppConfig cfg = main_msreads(argc, argv);
     MsReadsOpts params = cfg.msreads;
-    params.coordmap = cfg.coordmap;
     params.threads = static_cast<uint32_t>(cfg.global.threads);
 
     GfaMsReads G(params);
     G.load_from_GFA({params.gfa_file});
-    G.build_nodes_connectivity_index(false);
+    G.build_component_index(false);
     G.build_vertex_topological_index(false);
     G.run();
 }
@@ -469,11 +468,6 @@ void run_file2map(int argc, char** argv, const std::string& command_line)
 void run_liftover(int argc, char** argv, const std::string& command_line)
 {
     AppConfig cfg = main_liftover(argc, argv);
-    cfg.liftover.cm_max_hops = cfg.coordmap.max_hops;
-    cfg.liftover.cm_max_fanout = cfg.coordmap.max_fanout;
-    cfg.liftover.cm_min_len = cfg.coordmap.min_len;
-    cfg.liftover.cm_min_frac = cfg.coordmap.min_frac;
-    cfg.liftover.cm_max_total_hits = cfg.coordmap.max_total_hits;
     cfg.liftover.threads = cfg.global.threads;
     std::vector<std::string> blocks = liftover::liftover(cfg.liftover);
     liftover::save_liftover_results(cfg.liftover.outFile, blocks);
@@ -492,11 +486,6 @@ void run_mapq_boost(int argc, char** argv, const std::string& command_line)
         rsite_idx.build(cfg.ressit);
     }
 
-    cfg.homq.cm_max_hops = cfg.coordmap.max_hops;
-    cfg.homq.cm_max_fanout = cfg.coordmap.max_fanout;
-    cfg.homq.cm_min_len = cfg.coordmap.min_len;
-    cfg.homq.cm_min_frac = cfg.coordmap.min_frac;
-    cfg.homq.cm_max_total_hits = cfg.coordmap.max_total_hits;
     cfg.homq.threads = cfg.global.threads;
     cfg.homq.io_threads = cfg.global.IOthreads;
     mapqboost::MapqBooster booster(coormap_idx, rsite_idx, cfg.homq);
@@ -519,7 +508,7 @@ void run_align(int argc, char** argv, const std::string& command_line)
     // Build index
     GfaGraph G;
     G.load_from_GFA(cfg.map.gfaFiles);
-    G.build_nodes_connectivity_index();
+    G.build_component_index();
     auto name_seqs = G.getSeqVec();
     mmidx::MinimizerIndex GIndex(name_seqs, options);
     GIndex.build_mm();

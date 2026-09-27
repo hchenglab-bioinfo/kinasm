@@ -166,7 +166,7 @@ void GfaBubbleFinder::collect_strict_sources_tips_()
         if (graph_.getNodeDeleted(sid)) continue;
 
         // Single-node (Chromosome-like)
-        if (graph_.node_connectivity_size(Vertex(v)) == 1) {
+        if (graph_.component_size(graph_.vertex_component(Vertex(v))) == 1) {
             sources_.emplace_back(Vertex(v));
             continue;
         }
@@ -1153,7 +1153,7 @@ std::vector<NodeGroupEntry> GfaBubbleFinder::cluster_sources_by_mm_(
 
         const uint32_t len = graph_.getNodeLength(sid);
 
-        const uint32_t comp = graph_.node_connectivity_id(src);
+        const uint32_t comp = graph_.vertex_component(src);
         if (comp == UINT32_MAX) continue;
 
         refs.push_back(SourceRef{src, len, comp});
@@ -1397,7 +1397,7 @@ std::vector<NodeGroupEntry> GfaBubbleFinder::dedup_adjacent_source_groups_(
 
         for (Vertex v : groups[i].vtxs) {
             SourcePosition pos{
-                graph_.node_connectivity_id(v),
+                graph_.vertex_component(v),
                 graph_.vertex_topo_rank(v),
                 v.vertex_id()
             };
@@ -1632,8 +1632,8 @@ void GfaBubbleFinder::filter_diff_source_context_()
 
         for (size_t i = 0; i + 1 < hp.sources.size(); ++i) {
             for (size_t j = i + 1; j < hp.sources.size(); ++j) {
-                const uint32_t component_i = graph_.node_connectivity_id(hp.sources[i]);
-                const uint32_t component_j = graph_.node_connectivity_id(hp.sources[j]);
+                const uint32_t component_i = graph_.vertex_component(hp.sources[i]);
+                const uint32_t component_j = graph_.vertex_component(hp.sources[j]);
                 if (component_i == UINT32_MAX || component_j == UINT32_MAX || component_i == component_j) continue;
 
                 Anchor anchor;
@@ -1643,8 +1643,8 @@ void GfaBubbleFinder::filter_diff_source_context_()
                 if (component_i > component_j) std::swap(first, second);
 
                 anchor.components = {
-                    graph_.node_connectivity_id(hp.sources[first]),
-                    graph_.node_connectivity_id(hp.sources[second])
+                    graph_.vertex_component(hp.sources[first]),
+                    graph_.vertex_component(hp.sources[second])
                 };
                 anchor.sources = {hp.sources[first], hp.sources[second]};
                 anchor.starts = {hp.starts[first], hp.starts[second]};

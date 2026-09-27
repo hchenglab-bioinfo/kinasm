@@ -172,12 +172,13 @@ struct File2mapOpts {
     int min_mapq = 5;
 };
 
-struct CoordMapOpts {
-    int      max_hops       = 8;
-    uint32_t max_fanout     = 512;
-    uint32_t min_len        = 15;
-    double   min_frac       = 0.10;
-    uint32_t max_total_hits = 2000;
+// How liftover chains map records to reach other contigs (the --lift_* options)
+struct LiftOpts {
+    int      hops      = 8;     // chain at most this many map records; 1 = direct matches only
+    uint32_t branch    = 512;   // at each hop, go on only from this many longest matches
+    uint32_t min_len   = 15;    // drop indirect matches shorter than this (bp)
+    double   min_frac  = 0.10;  // drop indirect matches shorter than this fraction of the interval they come from
+    uint32_t max_steps = 2000;  // intervals looked up in one search
 };
 
 struct LiftoverOpts {
@@ -208,12 +209,8 @@ struct LiftoverOpts {
     uint32_t step = 500;
     uint32_t max_examples = 20;
 
-    // Coordinate-map search
-    int cm_max_hops = 8;
-    uint32_t cm_max_fanout = 512;
-    uint32_t cm_min_len = 15;
-    double cm_min_frac = 0.10;
-    uint32_t cm_max_total_hits = 2'000;
+    // Map search
+    LiftOpts lift;
     int threads = 1;
 };
 
@@ -227,12 +224,8 @@ struct MapqBoostOpts {
     uint8_t mapq_cap = 60;
     bool name_check = false;
 
-    // Coordinate-map search
-    int cm_max_hops = 8;
-    uint32_t cm_max_fanout = 512;
-    uint32_t cm_min_len = 15;
-    double cm_min_frac = 0.10;
-    uint32_t cm_max_total_hits = 2'000;
+    // Map search
+    LiftOpts lift;
 
     // Candidate scoring
     double sub_ovlp_frac = 0.95;
@@ -375,7 +368,8 @@ struct MsReadsOpts {
     uint64_t slack = 20'000'000;  // unitig walks may exceed the shortest walk between the anchors by this much
     uint32_t min_reads = 3;  // reads that must place an anchor on a unitig before it is used
 
-    CoordMapOpts coordmap;
+    // boundary liftover through the collapse maps; unlike other commands, short indirect matches are kept
+    LiftOpts lift{.min_len = 1, .min_frac = 0.0};
     uint32_t threads = 1;
 
     static bool is_reads_map(const std::string& path) { return path.ends_with(".reads.map"); }
@@ -410,7 +404,6 @@ struct AppConfig {
     DepthOpts        depth;
     BubbleOpts       bubble;
     CollapseOpts     collapse;
-    CoordMapOpts     coordmap;
     File2mapOpts     file2map;
     LiftoverOpts     liftover;
     MapqBoostOpts    homq;

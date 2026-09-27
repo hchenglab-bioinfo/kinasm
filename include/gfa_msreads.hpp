@@ -5,6 +5,7 @@
 #include "save.hpp"
 
 #include <cstdint>
+#include <map>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -38,18 +39,14 @@ private:
         bool open() const { return vertex == UINT32_MAX; }
     };
 
-    // Gap or low-confidence interval of one haplotype, bounded by a point on a contig at each end:
-    // two contigs for a gap, one contig for a low-confidence window.
-    struct Interval {
-        uint32_t left_fragment{0}, right_fragment{0};
-        int64_t left{0}, right{0};  // layout coordinates of the two points
-    };
+    enum Cause : uint8_t { GAP = 1, LOWCONF = 2 };
+    using Haplotype = std::pair<std::string, uint8_t>;  // (sample, hap)
 
-    // If interval is overlap with each other, there two intervals will be merged.
+    // Gaps and low-confidence intervals that overlap are merged into one locus.
     struct Locus {
         uint32_t component{0};
         int64_t begin{0}, end{0};  // layout interval
-        std::vector<Interval> intervals;  // the merged intervals of every haplotype
+        std::map<Haplotype, uint8_t> causes;  // haplotype -> GAP | LOWCONF found on it
         Anchor left, right;
     };
 
@@ -74,7 +71,6 @@ private:
     };
 
     struct UnitigGraph : GfaGraph {
-        bool has(const std::string& name) const { return name_to_id_map_.count(name) > 0; }
         void drop_alignments() { std::vector<GfaAlignment>().swap(alignments_); }
     };
 
@@ -134,24 +130,28 @@ private:
     std::unordered_map<std::string, uint32_t> fragment_of_;  // contig name -> fragment
 
     // Input information from -m files
-    std::vector<std::string> read_maps_;  // <prefix>.reads.map given with -m
+    // reads.map rows of one sample: contig -> (normalized read name, span on the contig); the read id is set
+    // once the sample's unitig reads are loaded
+    using ContigRows = std::unordered_map<std::string, std::vector<std::pair<std::string, Placement>>>;
+    std::vector<ContigRows> contig_rows_;  // sample -> its rows of <prefix>.reads.map
     coordmap::CoordMap maps_;  // the other -m files
 
     // ================================================= Loci =================================================
     void find_loci_();  // Find gap/low-confidence regions
     void index_support_();
     uint32_t min_support_(uint32_t component) const;
-    void add_gap_(uint32_t left, uint32_t right);
-    void add_lowconf_(uint32_t index);
+    void add_gap_(const Fragment& left, const Fragment& right);
+    void add_lowconf_(const Fragment& fragment);
     void merge_loci_();
     void anchor_loci_();
-    static void absorb_(Locus& into, Locus& from);
+    static void absorb_(Locus& into, const Locus& from);
 
     // ================================================= Reads =================================================
-    void load_sample_(size_t index, Sample& sample) const;
+    void load_reads_from_ctg_(const std::vector<std::string>& paths);
+    void load_reads_from_utg_(size_t index, Sample& sample);
     Lift lift_(const Anchor& anchor, const Sample& sample, uint8_t hap) const;
     Walk walk_(const Locus& locus, size_t index, const Sample& sample, uint8_t hap) const;
-    static std::unordered_map<uint32_t, int64_t> reach_(const GfaGraph& unitigs, const std::vector<AnchorUnitig>& starts);
+    static std::unordered_map<uint32_t, int64_t> reach_(const GfaGraph& unitigs, const std::vector<AnchorUnitig>& starts, int64_t limit);
     void add_contig_reads_(const Locus& locus, size_t index, const Sample& sample, uint8_t hap, Walk& walk) const;
 
     // ================================================= Output =================================================

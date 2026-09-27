@@ -13,7 +13,7 @@ void GfaCleaner::build_ctg_read_index_(
 ) {
     GfaGraph ctg_graph;
     ctg_graph.load_from_GFA(ctg_files);
-    ctg_graph.build_nodes_connectivity_index();
+    ctg_graph.build_component_index();
 
     log_stream() << "Building contig and read connectivity ...\n";
 
@@ -30,7 +30,7 @@ void GfaCleaner::build_ctg_read_index_(
         progress.hit();
 
         const uint32_t contig_id = static_cast<uint32_t>(alignment.unitig_node_id);
-        const uint32_t component = ctg_graph.node_connectivity_id(Vertex(contig_id, false));
+        const uint32_t component = ctg_graph.segment_component(contig_id);
         if (component == UINT32_MAX) continue;
 
         auto [it, inserted] = read_index.try_emplace(alignment.read_name);
@@ -71,7 +71,7 @@ void GfaCleaner::build_ctg_read_index_(
     );
 
     uint32_t component_count = 0;
-    for (uint32_t component : ctg_graph.get_nodes_connectivity_index()) {
+    for (uint32_t component : ctg_graph.segment_components()) {
         if (component != UINT32_MAX) component_count = std::max(component_count, component + 1);
     }
 

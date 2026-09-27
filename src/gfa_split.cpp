@@ -17,7 +17,7 @@ bool GfaSplitter::save_component_to_disk_(
 ) const {
     auto in_comp = [&](uint32_t sid) -> bool {
         if (sid >= nodes_.size() || nodes_[sid].deleted) return false;
-        return node_connectivity_id(Vertex(sid, false)) == component_id;
+        return segment_component(sid) == component_id;
     };
 
     SAVE saver(filename);
@@ -144,7 +144,7 @@ uint32_t GfaSplitter::split_by_components(
     bool write_align,
     bool skip_comp
 ) {
-    build_nodes_connectivity_index(skip_comp);
+    build_component_index(skip_comp);
 
     log_stream() << "Splitting graph into components and writing to disk ...\n";
 
@@ -154,7 +154,7 @@ uint32_t GfaSplitter::split_by_components(
     for (uint32_t sid = 0; sid < nodes_.size(); ++sid) {
         if (nodes_[sid].deleted) continue;
 
-        const uint32_t cid = node_connectivity_id(Vertex(sid, false));
+        const uint32_t cid = segment_component(sid);
         if (cid != UINT32_MAX) comps.insert(cid);
     }
 

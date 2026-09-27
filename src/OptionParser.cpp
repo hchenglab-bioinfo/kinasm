@@ -605,24 +605,24 @@ static void validate_and_print(int argc, char** argv, AppConfig& cfg) {
                 "--max_examples must be >= 1"
             );
             ensure(
-                cfg.coordmap.max_hops >= 1, 
-                "--cm_max_hops must be >= 1"
+                cfg.liftover.lift.hops >= 1, 
+                "--lift_hops must be >= 1"
             );
             ensure(
-                cfg.coordmap.max_fanout >= 1, 
-                "--cm_max_fanout must be >= 1"
+                cfg.liftover.lift.branch >= 1, 
+                "--lift_branch must be >= 1"
             );
             ensure(
-                cfg.coordmap.min_len >= 1, 
-                "--cm_min_len must be >= 1"
+                cfg.liftover.lift.min_len >= 1, 
+                "--lift_min_len must be >= 1"
             );
             ensure(
-                cfg.coordmap.min_frac >= 0.0 && cfg.coordmap.min_frac <= 1.0, 
-                "--cm_min_frac must be in [0,1]"
+                cfg.liftover.lift.min_frac >= 0.0 && cfg.liftover.lift.min_frac <= 1.0, 
+                "--lift_min_frac must be in [0,1]"
             );
             ensure(
-                cfg.coordmap.max_total_hits >= 1, 
-                "--cm_max_hits must be >= 1"
+                cfg.liftover.lift.max_steps >= 1, 
+                "--lift_max_steps must be >= 1"
             );
             break;
 
@@ -652,24 +652,24 @@ static void validate_and_print(int argc, char** argv, AppConfig& cfg) {
                 "--mapq_cap must be in [0,255]"
             );
             ensure(
-                cfg.coordmap.max_hops >= 1, 
-                "--cm_max_hops must be >= 1"
+                cfg.homq.lift.hops >= 1, 
+                "--lift_hops must be >= 1"
             );
             ensure(
-                cfg.coordmap.max_fanout >= 1, 
-                "--cm_max_fanout must be >= 1"
+                cfg.homq.lift.branch >= 1, 
+                "--lift_branch must be >= 1"
             );
             ensure(
-                cfg.coordmap.min_len >= 1, 
-                "--cm_min_len must be >= 1"
+                cfg.homq.lift.min_len >= 1, 
+                "--lift_min_len must be >= 1"
             );
             ensure(
-                cfg.coordmap.min_frac >= 0.0 && cfg.coordmap.min_frac <= 1.0, 
-                "--cm_min_frac must be in [0,1]"
+                cfg.homq.lift.min_frac >= 0.0 && cfg.homq.lift.min_frac <= 1.0, 
+                "--lift_min_frac must be in [0,1]"
             );
             ensure(
-                cfg.coordmap.max_total_hits >= 1, 
-                "--cm_max_hits must be >= 1"
+                cfg.homq.lift.max_steps >= 1, 
+                "--lift_max_steps must be >= 1"
             );
             ensure(
                 cfg.homq.sub_ovlp_frac >= 0.0 && cfg.homq.sub_ovlp_frac <= 1.0, 
@@ -928,8 +928,8 @@ static void validate_and_print(int argc, char** argv, AppConfig& cfg) {
                 "--win and --step must be > 0"
             );
             ensure(
-                cfg.msreads.min_node > 0,
-                "--min_node must be > 0"
+                cfg.msreads.min_node > 0 && cfg.msreads.flank > 0,
+                "--min_node and --flank must be > 0"
             );
             ensure(
                 cfg.msreads.frac > 0.0 && cfg.msreads.frac <= 1.0,
@@ -938,6 +938,10 @@ static void validate_and_print(int argc, char** argv, AppConfig& cfg) {
             ensure(
                 cfg.msreads.min_reads >= 1,
                 "--min_reads must be >= 1"
+            );
+            ensure(
+                cfg.msreads.lift.hops >= 1 && cfg.msreads.lift.branch >= 1 && cfg.msreads.lift.max_steps >= 1,
+                "--lift_hops, --lift_branch and --lift_max_steps must be >= 1"
             );
             break;
     }
@@ -2453,6 +2457,21 @@ AppConfig main_file2map(int argc, char** argv) {
     return cfg;
 }
 
+// Map search options of the commands that lift coordinates through .map files; filters adds the length filters
+// for indirect matches.
+static void help_lift_options_(const HelpPrinter& hp, const LiftOpts& defaults, bool advanced, bool filters) {
+    hp.line("--lift_hops", "INT", "chain at most INT map records to reach a contig [" + std::to_string(defaults.hops) + "]");
+    hp.note(" * 1: direct matches only; 2: also through one other contig");
+    if (!advanced) return;
+    hp.line("--lift_branch", "INT", "at each hop, go on only from the INT longest matches [" + std::to_string(defaults.branch) + "]");
+    if (filters) {
+        hp.line("--lift_min_len", "INT", "ignore indirect matches shorter than INT bp [" + format_size_arg_(defaults.min_len) + "]");
+        hp.line("--lift_min_frac", "FLOAT", "ignore indirect matches shorter than FLOAT of the interval they come from [" + format_double_(defaults.min_frac) + "]");
+        hp.note(" * indirect: found through another contig, from the second hop on");
+    }
+    hp.line("--lift_max_steps", "INT", "look up at most INT intervals in one search, a cap for repeats [" + std::to_string(defaults.max_steps) + "]");
+}
+
 void help_liftover(char** argv, bool advanced) {
     HelpPrinter hp;
     std::cerr
@@ -2499,17 +2518,8 @@ void help_liftover(char** argv, bool advanced) {
     }  
     hp.blank();
     
-    hp.section("CoordMap Options");
-    hp.line("--cm_max_hops", "INT", "max hop depth when chaining names [" + std::to_string(CoordMapOpts().max_hops) + "]");
-    hp.note(" * e.g. 1 allows: source -> A; 2 allows: source -> A -> B");
-
-    if (advanced) {
-        hp.line("--cm_max_fanout", "INT", "max fanout per search [" + format_size_arg_(CoordMapOpts().max_fanout) + "]");
-        hp.line("--cm_min_len", "INT", "min length (bp) to keep a hit for hops [" + format_size_arg_(CoordMapOpts().min_len) + "]");
-        hp.line("--cm_min_frac", "FLOAT", "min fraction of current interval length to keep a hit [" + format_double_(CoordMapOpts().min_frac) + "]");
-        hp.note(" * threshold = max(min_len, cur_len * min_frac)");
-        hp.line("--cm_max_hits", "INT", "global BFS node cap [" + format_size_arg_(CoordMapOpts().max_total_hits) + "]");
-    }
+    hp.section("Liftover Options");
+    help_lift_options_(hp, LiftoverOpts().lift, advanced, true);
 
     hp.blank();
     
@@ -2528,36 +2538,36 @@ AppConfig main_liftover(int argc, char** argv) {
     cfg.mode = ToolMode::liftover;
 
     const struct option long_opts[] = {
-        {"map",           required_argument, nullptr, 'm'},
-        {"paf",           required_argument, nullptr, 0001},
-        {"bed",           required_argument, nullptr, 'b'},
-        {"output",        required_argument, nullptr, 'o'},
-        {"ref",           required_argument, nullptr, 'r'},
+        {"map",            required_argument, nullptr, 'm'},
+        {"paf",            required_argument, nullptr, 0001},
+        {"bed",            required_argument, nullptr, 'b'},
+        {"output",         required_argument, nullptr, 'o'},
+        {"ref",            required_argument, nullptr, 'r'},
 
-        {"regex",         required_argument, nullptr, 1001},
-        {"min_frac",      required_argument, nullptr, 1002},
-        {"flank_win",     required_argument, nullptr, 1003},
-        {"max_flank",     required_argument, nullptr, 1004},
-        {"max_gap",       required_argument, nullptr, 1005},
-        {"max_hit",       required_argument, nullptr, 1006},
+        {"regex",          required_argument, nullptr, 1001},
+        {"min_frac",       required_argument, nullptr, 1002},
+        {"flank_win",      required_argument, nullptr, 1003},
+        {"max_flank",      required_argument, nullptr, 1004},
+        {"max_gap",        required_argument, nullptr, 1005},
+        {"max_hit",        required_argument, nullptr, 1006},
 
-        {"min_len",       required_argument, nullptr, 2001},
-        {"min_mapq",      required_argument, nullptr, 2002},
+        {"min_len",        required_argument, nullptr, 2001},
+        {"min_mapq",       required_argument, nullptr, 2002},
 
-        {"check",         no_argument,       nullptr, 3001},
-        {"win",           required_argument, nullptr, 'w'},
-        {"step",          required_argument, nullptr, 's'},
-        {"max_examples",  required_argument, nullptr, 3002},
+        {"check",          no_argument,       nullptr, 3001},
+        {"win",            required_argument, nullptr, 'w'},
+        {"step",           required_argument, nullptr, 's'},
+        {"max_examples",   required_argument, nullptr, 3002},
 
-        {"cm_max_hops",   required_argument, nullptr, 4001},
-        {"cm_max_fanout", required_argument, nullptr, 4002},
-        {"cm_min_len",    required_argument, nullptr, 4003},
-        {"cm_min_frac",   required_argument, nullptr, 4004},
-        {"cm_max_hits",   required_argument, nullptr, 4005},
+        {"lift_hops",      required_argument, nullptr, 4001},
+        {"lift_branch",    required_argument, nullptr, 4002},
+        {"lift_min_len",   required_argument, nullptr, 4003},
+        {"lift_min_frac",  required_argument, nullptr, 4004},
+        {"lift_max_steps", required_argument, nullptr, 4005},
 
-        {"threads",       required_argument, nullptr, 't'},
-        {"help",          no_argument,       nullptr, 'h'},
-        {"advanced",      no_argument,       nullptr, 'H'},
+        {"threads",        required_argument, nullptr, 't'},
+        {"help",           no_argument,       nullptr, 'h'},
+        {"advanced",       no_argument,       nullptr, 'H'},
         {0,0,0,0}
     };
     const char* short_opts = "m:b:o:r:w:s:t:hH";
@@ -2642,23 +2652,23 @@ AppConfig main_liftover(int argc, char** argv) {
             }
 
             case 4001: {
-                cfg.coordmap.max_hops = std::max(1, std::atoi(optarg));
+                cfg.liftover.lift.hops = std::max(1, std::atoi(optarg));
                 break;
             }
             case 4002: {
-                cfg.coordmap.max_fanout = parse_size_arg_u32_(optarg, argc, argv, optind, "--cm_max_fanout");
+                cfg.liftover.lift.branch = parse_size_arg_u32_(optarg, argc, argv, optind, "--lift_branch");
                 break;
             }
             case 4003: {
-                cfg.coordmap.min_len = parse_size_arg_u32_(optarg, argc, argv, optind, "--cm_min_len");
+                cfg.liftover.lift.min_len = parse_size_arg_u32_(optarg, argc, argv, optind, "--lift_min_len");
                 break;
             }
             case 4004: {
-                cfg.coordmap.min_frac = std::max(0.0, std::atof(optarg));
+                cfg.liftover.lift.min_frac = std::max(0.0, std::atof(optarg));
                 break;
             }
             case 4005: {
-                cfg.coordmap.max_total_hits = parse_size_arg_u32_(optarg, argc, argv, optind, "--cm_max_hits");
+                cfg.liftover.lift.max_steps = parse_size_arg_u32_(optarg, argc, argv, optind, "--lift_max_steps");
                 break;
             }
 
@@ -2743,16 +2753,8 @@ void help_mapq_boost(char** argv, bool advanced) {
     
     hp.blank();
     
-    hp.section("CoordMap Options");
-    hp.line("--cm_max_hops", "INT", "BFS depth limit [" + std::to_string(CoordMapOpts().max_hops) + "]");
-    hp.note(" * e.g. 1 allows: source -> A; 2 allows: source -> A -> B");
-    if (advanced) {
-        hp.line("--cm_max_fanout", "INT", "max fanout per search [" + format_size_arg_(CoordMapOpts().max_fanout) + "]");
-        hp.line("--cm_min_len", "INT", "min length (bp) to keep a hit for hops [" + format_size_arg_(CoordMapOpts().min_len) + "]");
-        hp.line("--cm_min_frac", "FLOAT", "min fraction of current interval length to keep a hit [" + format_double_(CoordMapOpts().min_frac) + "]");
-        hp.note(" * threshold = max(min_len, cur_len * min_frac)");
-        hp.line("--cm_max_hits", "INT", "global BFS node cap [" + format_size_arg_(CoordMapOpts().max_total_hits) + "]");
-    }
+    hp.section("Liftover Options");
+    help_lift_options_(hp, MapqBoostOpts().lift, advanced, true);
     
     hp.blank();
     
@@ -2812,11 +2814,11 @@ AppConfig main_mapq_boost(int argc, char** argv) {
         {"mapq_cap",        required_argument, nullptr, 1003},
         {"name_check",      no_argument,       nullptr, 1004},
 
-        {"cm_max_hops",     required_argument, nullptr, 2001},
-        {"cm_max_fanout",   required_argument, nullptr, 2002},
-        {"cm_min_len",      required_argument, nullptr, 2003},
-        {"cm_min_frac",     required_argument, nullptr, 2004},
-        {"cm_max_hits",     required_argument, nullptr, 2005},
+        {"lift_hops",       required_argument, nullptr, 2001},
+        {"lift_branch",     required_argument, nullptr, 2002},
+        {"lift_min_len",    required_argument, nullptr, 2003},
+        {"lift_min_frac",   required_argument, nullptr, 2004},
+        {"lift_max_steps",  required_argument, nullptr, 2005},
 
         {"sub_ovlp_frac",   required_argument, nullptr, 3001},
         {"K_mapq",          required_argument, nullptr, 3002},
@@ -2885,23 +2887,23 @@ AppConfig main_mapq_boost(int argc, char** argv) {
             }
 
             case 2001: {
-                cfg.coordmap.max_hops = std::max(1, std::atoi(optarg));
+                cfg.homq.lift.hops = std::max(1, std::atoi(optarg));
                 break;
             }
             case 2002: {
-                cfg.coordmap.max_fanout = parse_size_arg_u32_(optarg, argc, argv, optind, "--cm_max_fanout");
+                cfg.homq.lift.branch = parse_size_arg_u32_(optarg, argc, argv, optind, "--lift_branch");
                 break;
             }
             case 2003: {
-                cfg.coordmap.min_len = parse_size_arg_u32_(optarg, argc, argv, optind, "--cm_min_len");
+                cfg.homq.lift.min_len = parse_size_arg_u32_(optarg, argc, argv, optind, "--lift_min_len");
                 break;
             }
             case 2004: {
-                cfg.coordmap.min_frac = std::max(0.0, std::atof(optarg));
+                cfg.homq.lift.min_frac = std::max(0.0, std::atof(optarg));
                 break;
             }
             case 2005: {
-                cfg.coordmap.max_total_hits = parse_size_arg_u32_(optarg, argc, argv, optind, "--cm_max_hits");
+                cfg.homq.lift.max_steps = parse_size_arg_u32_(optarg, argc, argv, optind, "--lift_max_steps");
                 break;
             }
 
@@ -3972,6 +3974,12 @@ void help_msreads(char** argv, bool advanced) {
 
     hp.blank();
 
+    if (advanced) {
+        hp.section("Liftover options");
+        help_lift_options_(hp, MsReadsOpts().lift, true, false);
+        hp.blank();
+    }
+
     hp.section("General options");
     hp.line("-t, --threads", "INT", "number of threads [" + std::to_string(GlobalOpts().threads) + "]");
     hp.line("-h, --help", "", "show basic options");
@@ -4001,6 +4009,10 @@ AppConfig main_msreads(int argc, char** argv) {
         {"min_node",   required_argument, nullptr, 1007},
         {"slack",      required_argument, nullptr, 2001},
         {"min_reads",  required_argument, nullptr, 2002},
+
+        {"lift_hops",      required_argument, nullptr, 3001},
+        {"lift_branch",    required_argument, nullptr, 3002},
+        {"lift_max_steps", required_argument, nullptr, 3003},
 
         {"threads",    required_argument, nullptr, 't'},
         {"help",       no_argument,       nullptr, 'h'},
@@ -4067,6 +4079,18 @@ AppConfig main_msreads(int argc, char** argv) {
             }
             case 2002: {
                 cfg.msreads.min_reads = parse_size_arg_u32_(optarg, argc, argv, optind, "--min_reads");
+                break;
+            }
+            case 3001: {
+                cfg.msreads.lift.hops = static_cast<int>(parse_size_arg_u32_(optarg, argc, argv, optind, "--lift_hops"));
+                break;
+            }
+            case 3002: {
+                cfg.msreads.lift.branch = parse_size_arg_u32_(optarg, argc, argv, optind, "--lift_branch");
+                break;
+            }
+            case 3003: {
+                cfg.msreads.lift.max_steps = parse_size_arg_u32_(optarg, argc, argv, optind, "--lift_max_steps");
                 break;
             }
             case 't': {

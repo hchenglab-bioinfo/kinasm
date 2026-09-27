@@ -617,7 +617,7 @@ std::vector<LIFTresult> map_liftover(
     auto take_top_hits = [&](uint32_t wb, uint32_t we, size_t K, Side side) {
         std::vector<coordmap::Hit> hits = M.map_range(
             qname, wb, we,
-            opt.cm_max_hops, opt.cm_max_fanout, opt.cm_min_len, opt.cm_min_frac, opt.cm_max_total_hits,
+            opt.lift.hops, opt.lift.branch, opt.lift.min_len, opt.lift.min_frac, opt.lift.max_steps,
             true
         );
 
@@ -657,7 +657,7 @@ std::vector<LIFTresult> map_liftover(
 
     /* -------- normal liftover -------- */
     {
-        std::vector<coordmap::Hit> hits = M.map_range(qname, qbeg, qend, opt.cm_max_hops, opt.cm_max_fanout, opt.cm_min_len, opt.cm_min_frac, opt.cm_max_total_hits, true);
+        std::vector<coordmap::Hit> hits = M.map_range(qname, qbeg, qend, opt.lift.hops, opt.lift.branch, opt.lift.min_len, opt.lift.min_frac, opt.lift.max_steps, true);
         std::sort(hits.begin(), hits.end(), [&](const coordmap::Hit& a, const coordmap::Hit& b){ return query_gap(a, Side::NORMAL) < query_gap(b, Side::NORMAL); });
 
         for (auto& h : hits) {
@@ -929,7 +929,7 @@ void check(const coordmap::CoordMap& M, const LiftoverOpts& opt) {
             if (qbeg >= qend) continue;
             ++st.windows_total;
 
-            auto hits = M.map_range(ctg, qbeg, qend, opt.cm_max_hops, opt.cm_max_fanout, opt.cm_min_len, opt.cm_min_frac, opt.cm_max_total_hits, false);
+            auto hits = M.map_range(ctg, qbeg, qend, opt.lift.hops, opt.lift.branch, opt.lift.min_len, opt.lift.min_frac, opt.lift.max_steps, false);
             if (hits.empty()) continue;
             ++st.windows_hit;
 

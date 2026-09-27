@@ -185,18 +185,17 @@ public:
      * @param ctg             Query contig name
      * @param qbeg            Query start position (0-based, inclusive)
      * @param qend            Query end position (0-based, exclusive)
-     * @param max_hops        Maximum number of hops (0=direct hits only, 1=second layer, etc.)
-     * @param max_fanout      Maximum number of hits to expand per node (limits branching)
-     * @param min_len         Minimum absolute hit length in bp (shorter hits are filtered)
-     * @param min_frac        Minimum relative hit length as fraction of query length
-     * @param max_total_hits  Global hits limit to prevent explosion
+     * @param hops            Chain at most this many map records (1 = direct hits only)
+     * @param branch          At each hop, go on only from this many longest hits
+     * @param min_len         From the second hop on, drop hits shorter than this (bp)
+     * @param min_frac        ... or shorter than this fraction of the interval they come from
+     * @param max_steps       Intervals looked up in one search, to prevent explosion
      * @param merge_indels    Whether to merge indels to output a single hit
      * @return                Vector of Hit structs with target positions and orientations
      */
     std::vector<Hit> map_range(
         std::string_view ctg, uint32_t qbeg, uint32_t qend,
-        int max_hops = 15, size_t max_fanout = 512, uint32_t min_len = 15,
-        double min_frac = 0.1, size_t max_total_hits = 2000, bool merge_indels = false
+        int hops, size_t branch, uint32_t min_len, double min_frac, size_t max_steps, bool merge_indels = false
     ) const {
         std::vector<Hit> out;
         if (qbeg >= qend) return out;
@@ -267,10 +266,10 @@ public:
             return m;
         };
 
-        size_t total_nodes = 0;
+        size_t steps = 0;
 
         for (size_t qi = 0; qi < q.size(); ++qi) {
-            if (++total_nodes > max_total_hits) break;
+            if (++steps > max_steps) break;
 
             const Node cur = q[qi];
             const uint32_t cur_len = cur.end - cur.beg;
@@ -301,7 +300,7 @@ public:
             if (step_hits.empty()) continue;
 
             // Keep top K longest hits for expansion
-            size_t expand_limit = std::min(step_hits.size(), max_fanout);
+            size_t expand_limit = std::min(step_hits.size(), branch);
             if (expand_limit < step_hits.size()) {
                 std::nth_element(
                     step_hits.begin(),
@@ -339,7 +338,7 @@ public:
                 out.push_back(out_h);
 
                 // Depth limit
-                if (cur.depth >= max_hops) continue;
+                if (cur.depth >= hops) continue;
 
                 // Only allow the top K longest hits to enter the next level, limiting fan-out
                 if (i < expand_limit) {

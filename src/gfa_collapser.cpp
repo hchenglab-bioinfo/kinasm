@@ -1698,8 +1698,8 @@ std::vector<uint32_t> GfaCollapser::collect_candidate_region_(
             if (sid >= nodes_.size() || nodes_[sid].deleted) continue;
             region.insert(vertex);
 
-            if (sid >= connectivity_index_.size() || vertex >= topo_index_.size()) continue;
-            const uint32_t component = connectivity_index_[sid];
+            if (sid >= segment_components_.size() || vertex >= topo_index_.size()) continue;
+            const uint32_t component = segment_components_[sid];
             const uint32_t rank = topo_index_[vertex].topo_rank;
             if (component == UINT32_MAX || rank == UINT32_MAX) continue;
 
@@ -1732,9 +1732,9 @@ std::vector<uint32_t> GfaCollapser::collect_candidate_region_(
             const uint32_t next = arc.get_target_vertex_id();
             const uint32_t sid = NodeHandle::get_segment_id(next);
             if (sid >= nodes_.size() || nodes_[sid].deleted) continue;
-            if (sid >= connectivity_index_.size() || next >= topo_index_.size()) continue;
+            if (sid >= segment_components_.size() || next >= topo_index_.size()) continue;
 
-            const uint32_t component = connectivity_index_[sid];
+            const uint32_t component = segment_components_[sid];
             const auto span_it = spans.find(component);
             if (span_it == spans.end()) continue;
 
@@ -1782,7 +1782,7 @@ std::vector<GfaCollapser::AlignmentCandidate_> GfaCollapser::build_alignment_can
                 if (pos == 0 || pos + 1 == path.size()) continue;
                 candidate.conflict_nodes.push_back(sid);
 
-                uint32_t component = sid < connectivity_index_.size() ? connectivity_index_[sid] : sid;
+                uint32_t component = sid < segment_components_.size() ? segment_components_[sid] : sid;
                 if (component == UINT32_MAX) component = sid;
                 const uint32_t rank = vertex < topo_index_.size() && topo_index_[vertex].topo_rank != UINT32_MAX ? topo_index_[vertex].topo_rank : sid;
                 auto& span = spans[component];
@@ -1827,7 +1827,7 @@ std::vector<GfaCollapser::AlignmentCandidate_> GfaCollapser::build_alignment_can
                 if (candidate.type == GfaBubble::Type::SameSource && pos == 0) continue;
                 candidate.conflict_nodes.push_back(sid);
 
-                uint32_t component = sid < connectivity_index_.size() ? connectivity_index_[sid] : sid;
+                uint32_t component = sid < segment_components_.size() ? segment_components_[sid] : sid;
                 if (component == UINT32_MAX) component = sid;
                 const uint32_t vid = vertex.vertex_id();
                 const uint32_t rank = vid < topo_index_.size() && topo_index_[vid].topo_rank != UINT32_MAX ? topo_index_[vid].topo_rank : sid;

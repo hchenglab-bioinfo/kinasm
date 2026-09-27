@@ -83,18 +83,9 @@ std::string numbered_contig_name(uint8_t hap, const char* kind, size_t number) {
     return name.str();
 }
 
-std::string compact_contig_name(std::string name) {
-    size_t marker = name.find(".hap1.");
-    if (marker == std::string::npos) marker = name.find(".hap2.");
-    if (marker != std::string::npos) name.replace(marker, 6, ".");
-    return name;
-}
-
 std::string output_contig_name(const std::string& name, const std::string& sample) {
-    const std::string compact = compact_contig_name(name);
     const std::string prefix = sample + '.';
-    return compact.compare(0, prefix.size(), prefix) == 0 ?
-        compact.substr(prefix.size()) : compact;
+    return name.compare(0, prefix.size(), prefix) == 0 ? name.substr(prefix.size()) : name;
 }
 
 bool is_backbone_name(const std::string& name) {
@@ -311,8 +302,7 @@ void GfaGapfill::build_fragments_() {
             sample_name_to_id_.emplace(source_name, source_id);
             sample_id_to_name_.push_back(source_name);
         }
-        // ------------------------------------------------ Normalize and check paths ------------------------------------------------
-        path.name = compact_contig_name(path.name);
+        // ------------------------------------------------ Check paths ------------------------------------------------
         if (path.segments.empty()) {
             GfaGapfillDebugger::path(path.name, "drop:empty");
             continue;
@@ -336,7 +326,7 @@ void GfaGapfill::build_fragments_() {
                 break;
             }
 
-            const uint32_t component = connectivity_index_[sid];
+            const uint32_t component = segment_components_[sid];
             if (fragment.component == UINT32_MAX) fragment.component = component;
             else if (fragment.component != component) {
                 GfaGapfillDebugger::path(path.name, "drop:multiple-components");
@@ -497,21 +487,11 @@ void GfaGapfill::index_source_transitions_() {
 }
 
 bool GfaGapfill::parse_path_name_(const std::string& name, std::string& sample, uint8_t& hap) {
-    const size_t h1 = name.find(".hap1.");
-    const size_t h2 = name.find(".hap2.");
-    size_t marker = h1 != std::string::npos ? h1 : h2;
-    if (marker != std::string::npos) {
-        if (marker == 0) return false;
-        sample = name.substr(0, marker);
-        hap = h1 != std::string::npos ? 1 : 2;
-        return true;
-    }
-
     const size_t t1 = name.find(".h1tg");
     const size_t t2 = name.find(".h2tg");
     const size_t m1 = name.find(".h1ms");
     const size_t m2 = name.find(".h2ms");
-    marker = t1 != std::string::npos ? t1 : (t2 != std::string::npos ? t2 : (m1 != std::string::npos ? m1 : m2));
+    const size_t marker = t1 != std::string::npos ? t1 : (t2 != std::string::npos ? t2 : (m1 != std::string::npos ? m1 : m2));
     if (marker == std::string::npos || marker == 0) return false;
     sample = name.substr(0, marker);
     hap = t1 != std::string::npos || m1 != std::string::npos ? 1 : 2;
@@ -564,7 +544,7 @@ size_t GfaGapfill::place_contigs_on_backbones_(std::vector<LayoutContig>& contig
                 valid = false;
                 break;
             }
-            const uint32_t node_component = connectivity_index_[sid];
+            const uint32_t node_component = segment_components_[sid];
             if (component == UINT32_MAX) component = node_component;
             else if (component != node_component) {
                 valid = false;

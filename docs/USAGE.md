@@ -189,7 +189,7 @@ PAF conversion requires minimap2 `-c` so each alignment has a `cg` CIGAR tag. Th
 | --- | --- |
 | `liftover -m FILE ...` | One or more maps, in any order that creates a connected coordinate path. |
 | `liftover --min_frac FLOAT` `[0.9]` | Minimum fraction of a BED interval that must map. |
-| `liftover --cm_max_hops INT` `[8]` | Maximum number of map links followed. Lower it to restrict indirect mappings. |
+| `liftover --lift_hops INT` `[8]` | Maximum number of map records chained to reach a contig. Lower it to restrict indirect mappings. |
 | `liftover --regex STR` | Keep only destination labels matching a regular expression. |
 | `liftover --check -r FASTA` | Check sequence consistency; useful for validating important mappings. |
 | `file2map --min_len INT` `[50kb]` | Minimum PAF alignment length retained. |
@@ -216,7 +216,7 @@ liftasm mapq_boost \
 | `--mapq_cap INT` `[60]` | Hard ceiling for a boosted MAPQ. |
 | `--name_check` | Verify that all records for each read are adjacent. |
 | `--sub_ovlp_frac FLOAT` `[0.95]` | How much two alignments must overlap on the read before they are compared together. |
-| `--cm_max_hops INT` `[8]` | Search depth through the homology map. |
+| `--lift_hops INT` `[8]` | Search depth through the homology map. |
 | `--io_threads INT` `[4]` | HTSlib input/output threads; independent of compute `-t`. |
 | `-g FASTA -e MOTIF [MOTIF ...] --rc` | Optional restriction-site evidence for Hi-C, Pore-C, or CiFi data. `^` marks the cut position. |
 

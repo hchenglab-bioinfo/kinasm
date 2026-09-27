@@ -895,7 +895,7 @@ std::vector<GfaPath> GfaCtgCollapser::build_component_paths_(
     size_t* component_count,
     uint64_t* removed_cycle_edges
 ) const {
-    const auto& component_ids = get_nodes_connectivity_index();
+    const auto& component_ids = segment_components();
 
     std::map<uint32_t, std::vector<size_t>> groups;
     for (size_t path_id : path_ids) {
@@ -943,7 +943,7 @@ std::vector<GfaPath> GfaCtgCollapser::build_component_paths_(
 void GfaCtgCollapser::append_component_paths_() {
     if (paths_.empty()) return;
 
-    build_nodes_connectivity_index(false);
+    build_component_index(false);
     log_stream() << "Building longest paths for connected components ...\n";
 
     std::vector<size_t> path_ids(paths_.size());
@@ -976,7 +976,7 @@ void GfaCtgCollapser::rebuild_component_paths() {
     if (kept_paths.empty()) return;
 
     paths_ = std::move(kept_paths);
-    build_nodes_connectivity_index(false);
+    build_component_index(false);
     log_stream() << "Rebuilding longest paths for connected components ...\n";
 
     std::vector<size_t> all_paths(paths_.size());
@@ -1027,7 +1027,7 @@ std::vector<GfaCtgCollapser::ComponentBackbone> GfaCtgCollapser::component_backb
     }
 
     std::vector<ComponentBackbone> result;
-    const std::vector<uint32_t>& component_ids = get_nodes_connectivity_index();
+    const std::vector<uint32_t>& component_ids = segment_components();
     for (const GfaPath& path : paths_) {
         const bool query_path = queries && queries->contains(path.name);
         bool component_path = is_global_component_path(path.name);
@@ -1986,7 +1986,7 @@ std::unordered_set<std::string> GfaCtgCollapser::collapse_misassemblies(
     }
     if (!have_component_paths) rebuild_component_paths();
 
-    const std::vector<uint32_t>& component_ids = get_nodes_connectivity_index();
+    const std::vector<uint32_t>& component_ids = segment_components();
     std::unordered_map<uint32_t, std::string> component_paths;
     for (const GfaPath& path : paths_) {
         if (!is_global_component_path(path.name) || path.segments.empty()) continue;
