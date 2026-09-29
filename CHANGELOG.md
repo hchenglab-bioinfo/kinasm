@@ -1,5 +1,18 @@
 # Changelog
 
+## v0.1.3-r36 (2026-09-28)
+
+### Added
+
+- Added `msfix` to collapse the local co-assemblies (`-a`) into the graph, as `gapfill` bridges for gaps of any size (overlapping ones relay), and replace the low-confidence stretches found by `msreads` with them.
+
+### Changed
+
+- CTG-mode `collapse` also aligns the contig stretches longer than the new `--ctg_side` (2 Mb) that a component backbone misses (another haplotype that differs much); `gapfill` places each relocated contig end into the one other component its hits cover, `msfix` aligns each co-assembled contig only to its locus (anchor to anchor, `--flank` further out), and both keep the longest hits first, one strand of each reference and no query base twice.
+- The path cycle guard of `collapse` also follows each link on the other strand, so it reverts merges that close a cycle that way.
+- Renamed `gapfill --ms_sim` to `--min_jaccard`, the name `collapse` and `msfix` give the same coverage of a contig by its alignments.
+- `msreads` keeps no low-confidence interval where a gap lies, and takes no reads for regions with a complete sample (the new `complete` column of the loci table); only the regions that need reads extend `--flank`.
+
 ## v0.1.3-r35 (2026-09-27)
 
 ### Changed

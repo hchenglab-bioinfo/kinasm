@@ -119,6 +119,12 @@ To extract the reads of gaps and low-confidence regions for local re-assembly:
 liftasm msreads -t 16 -g out.iter3.collapse.gfa -i samples.ctg.tsv -m out.*.map
 ```
 
+After assembling the reads of each region without a complete sample (for example with hifiasm), patch the graph. `coasm.tsv` has the columns `locus`, `ctg1` and `ctg2`, the hap1 and hap2 p_ctg GFA of each region:
+
+```bash
+liftasm msfix -t 16 -g out.iter3.collapse.gfa -l out.msreads.loci.tsv -a coasm.tsv
+```
+
 ## Main commands
 
 ### `collapse`
@@ -131,11 +137,15 @@ The most useful controls are `--iterations` (how many rounds to run), `--min_mat
 
 This command is intended for the final graph from CTG-mode `collapse`. A real spanning contig first establishes the connection and trusted shared-node boundaries; the gap sequence is then chosen by a source-aware node walk rather than copied from that contig. `--full_phase` lists samples with chromosome-scale phase information. Their haplotypes may be paired across a gap using local bubble phase, and only listed full-phase samples can support those connections. Other samples are joined within each haplotype.
 
-Before filling gaps, long low-support contig ends are checked against trusted haplotypes from other components. `--ms_haps` sets the support threshold per component, and `--ms_sim` requires one other component to cover the end by itself.
+Before filling gaps, long low-support contig ends are checked against trusted haplotypes from other components. `--ms_haps` sets the support threshold per component, and `--min_jaccard` requires one other component to cover the end by itself.
 
 ### `msreads`
 
-Uses the collapsed graph to find gaps and low-confidence regions, then extracts the reads of every sample in each region from its unitigs, for downstream local co-assembly.
+Uses the collapsed graph to find gaps and low-confidence regions, then extracts the reads of every sample in each region without a complete sample from its unitigs, for downstream local co-assembly.
+
+### `msfix`
+
+Replaces the low-confidence stretches of each msreads region and collapses the co-assembled contigs into the graph, as bridges for `gapfill`.
 
 ### `deoverlap`
 

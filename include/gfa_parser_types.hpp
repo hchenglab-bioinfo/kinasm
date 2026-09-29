@@ -1,4 +1,6 @@
 #pragma once
+#include <algorithm>
+#include <cctype>
 #include <string>
 #include <vector>
 #include <unordered_map>
@@ -102,6 +104,13 @@ struct GfaPath {
     std::vector<PathSegment> segments;
     std::string sample;  // Logical sample/haplotype derived from the original P-line name.
 };
+
+// Sample msfix gives the co-assembly of a locus (coasm12: P lines coasm12.h1tg000001l): a bridge, never a sample
+inline std::string coassembly_sample(uint32_t locus) { return "coasm" + std::to_string(locus); }
+inline bool is_coassembly_sample(const std::string& sample) {
+    return sample.size() > 5 && sample.starts_with("coasm") && std::all_of(sample.begin() + 5, sample.end(), [](unsigned char c) { return std::isdigit(c); });
+}
+inline bool is_coassembly_name(const std::string& name) { return is_coassembly_sample(name.substr(0, name.find('.'))); }  // a P line or SN
 
 // alignment structure (A-line)
 struct GfaAlignment {

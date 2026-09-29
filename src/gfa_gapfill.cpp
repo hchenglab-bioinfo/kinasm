@@ -77,12 +77,6 @@ std::string safe_name(std::string name) {
     return name.empty() ? "sample" : name;
 }
 
-std::string numbered_contig_name(uint8_t hap, const char* kind, size_t number) {
-    std::ostringstream name;
-    name << 'h' << static_cast<uint32_t>(hap) << kind << std::setw(6) << std::setfill('0') << number << 'l';
-    return name.str();
-}
-
 std::string output_contig_name(const std::string& name, const std::string& sample) {
     const std::string prefix = sample + '.';
     return name.compare(0, prefix.size(), prefix) == 0 ? name.substr(prefix.size()) : name;
@@ -119,6 +113,12 @@ uint64_t layout_deviation(const std::vector<int64_t>& values, int64_t center) {
 }
 
 }  // namespace
+
+std::string numbered_contig_name(uint8_t hap, const char* kind, size_t number) {
+    std::ostringstream name;
+    name << 'h' << static_cast<uint32_t>(hap) << kind << std::setw(6) << std::setfill('0') << number << 'l';
+    return name.str();
+}
 
 
 // Configure and run the complete gap-fill pipeline.
@@ -276,9 +276,10 @@ void GfaGapfill::build_fragments_() {
     {
         const std::vector<std::string>& source_names = getSampleNames();
         for (uint32_t id = 0; id < source_names.size(); ++id) {
-            source_ids_.emplace(source_names[id], id);
-            if (source_names[id].find(".hap1") != std::string::npos || source_names[id].find(".hap2") != std::string::npos) {
-                source_scope_.insert(id);
+            const std::string& name = source_names[id];
+            source_ids_.emplace(name, id);
+            if ((name.find(".hap1") != std::string::npos || name.find(".hap2") != std::string::npos) && !is_coassembly_name(name)) {
+                source_scope_.insert(id);  // a co-assembly is a source only of the walks it bridges
             }
         }
     }
@@ -298,7 +299,7 @@ void GfaGapfill::build_fragments_() {
         if (!source_ids_.count(source_name)) {
             const uint32_t source_id = static_cast<uint32_t>(sample_id_to_name_.size());
             source_ids_.emplace(source_name, source_id);
-            source_scope_.insert(source_id);
+            if (!is_coassembly_sample(fragment.sample)) source_scope_.insert(source_id);
             sample_name_to_id_.emplace(source_name, source_id);
             sample_id_to_name_.push_back(source_name);
         }
@@ -486,16 +487,20 @@ void GfaGapfill::index_source_transitions_() {
     log_stream() << "  - Oriented transitions indexed: " << source_transitions_.size() << "\n\n";
 }
 
+// hifiasm contigs (tg), relocated misassemblies (ms) and filled gaps (gf) name the haplotype after the sample.
 bool GfaGapfill::parse_path_name_(const std::string& name, std::string& sample, uint8_t& hap) {
-    const size_t t1 = name.find(".h1tg");
-    const size_t t2 = name.find(".h2tg");
-    const size_t m1 = name.find(".h1ms");
-    const size_t m2 = name.find(".h2ms");
-    const size_t marker = t1 != std::string::npos ? t1 : (t2 != std::string::npos ? t2 : (m1 != std::string::npos ? m1 : m2));
-    if (marker == std::string::npos || marker == 0) return false;
-    sample = name.substr(0, marker);
-    hap = t1 != std::string::npos || m1 != std::string::npos ? 1 : 2;
-    return true;
+    static const std::pair<const char*, uint8_t> markers[] = {
+        {".h1tg", 1}, {".h2tg", 2}, {".h1ms", 1}, {".h2ms", 2}, {".h1gf", 1}, {".h2gf", 2}
+    };
+    for (const auto& [marker, marker_hap] : markers) {
+        const size_t pos = name.find(marker);
+        if (pos == std::string::npos) continue;
+        if (pos == 0) return false;
+        sample = name.substr(0, pos);
+        hap = marker_hap;
+        return true;
+    }
+    return false;
 }
 
 void GfaGapfill::rebuild_fragment_index_(Fragment& fragment) const {
@@ -788,10 +793,10 @@ std::vector<GfaGapfill::Candidate> GfaGapfill::build_candidates_(
     bool include_long_gaps
 ) const {
     // ------------------------------------------------ Group contigs by sample ------------------------------------------------
-    std::map<std::string, std::vector<uint32_t>> fragments_by_sample;
+    std::map<std::string, std::vector<uint32_t>> fragments_by_sample;  // the targets: a co-assembly only bridges
     for (uint32_t i = 0; i < fragments_.size(); ++i) {
         const Fragment& fragment = fragments_[i];
-        if (!fragment.eligible || fragment.redundant) continue;
+        if (!fragment.eligible || fragment.redundant || is_coassembly_sample(fragment.sample)) continue;
         fragments_by_sample[fragment.sample].push_back(i);
     }
 
@@ -982,6 +987,7 @@ GfaGapfill::CandidateBatch GfaGapfill::build_sample_candidates_(
             const uint32_t bridge_id = bridge_item.first;
             const Fragment& bridge = fragments_[bridge_id];
             if (bridge.sample == left.sample) continue;
+            const bool coasm = is_coassembly_sample(bridge.sample);  // a co-assembled contig may bridge a gap of any size
 
             /**************************** may have bugs ********************************/
             if (target_full_phase && !full_phase_samples_.count(bridge.sample)) continue;  // Skip non-full-phase bridges if the left contig is full-phase
@@ -1004,7 +1010,7 @@ GfaGapfill::CandidateBatch GfaGapfill::build_sample_candidates_(
 
                 // Left and right must belong to the same target path group.
                 if (right_id == left_id || right.sample != left.sample || right.component != left.component ||
-                    !ordered_pair_(left, right, include_long_gaps)) {
+                    !ordered_pair_(left, right, include_long_gaps || coasm)) {
                     ++batch.wrong_group;
                     continue;
                 }
@@ -1040,6 +1046,7 @@ GfaGapfill::CandidateBatch GfaGapfill::build_sample_candidates_(
                 candidate.left = left_id;
                 candidate.right = right_id;
                 candidate.bridge = bridge_id;
+                candidate.coassembled = coasm;
                 const int64_t target_gap = right.layout_start - left_end;
                 candidate.target_overlaps = target_gap < 0;
                 candidate.target_distance = static_cast<uint64_t>(target_gap < 0 ? -target_gap : target_gap);
@@ -1059,7 +1066,7 @@ GfaGapfill::CandidateBatch GfaGapfill::build_sample_candidates_(
                 }
                 // The gap fill size exceeds the allowed maximum. Skip this candidate.
                 const uint64_t fill_bp = candidate.right_boundary.bridge_cut_bp - candidate.left_boundary.bridge_cut_bp;
-                if (!include_long_gaps && fill_bp > params_.max_gap) {
+                if (!include_long_gaps && !coasm && fill_bp > params_.max_gap) {
                     ++batch.wrong_group;
                     continue;
                 }
@@ -1152,11 +1159,15 @@ GfaGapfill::CandidateBatch GfaGapfill::build_sample_candidates_(
                     }
                 }
             } else {
-                size_t best = 0;
-                for (size_t i = 1; i < item.second.size(); ++i) {
-                    if (candidate_better_(item.second[i], item.second[best])) best = i;
+                // The best bridge, and the best co-assembled one in case the walk of a sample bridge fails
+                std::array<size_t, 2> best{SIZE_MAX, SIZE_MAX};
+                for (size_t i = 0; i < item.second.size(); ++i) {
+                    size_t& kept = best[item.second[i].coassembled];
+                    if (kept == SIZE_MAX || candidate_better_(item.second[i], item.second[kept])) kept = i;
                 }
-                batch.candidates.push_back(std::move(item.second[best]));
+                for (const size_t i : best) {
+                    if (i != SIZE_MAX) batch.candidates.push_back(std::move(item.second[i]));
+                }
             }
         }
     }
@@ -1770,6 +1781,7 @@ std::vector<size_t> GfaGapfill::select_candidates_(
 }
 
 bool GfaGapfill::candidate_better_(const Candidate& a, const Candidate& b) {
+    if (a.coassembled != b.coassembled) return b.coassembled;  // a sample bridge first: a co-assembly only helps out
     if (a.phase_score != b.phase_score) return a.phase_score > b.phase_score;
     const uint32_t a_phase_boundaries = (a.left_boundary.phase.similarity >= 0.0) + (a.right_boundary.phase.similarity >= 0.0);
     const uint32_t b_phase_boundaries = (b.left_boundary.phase.similarity >= 0.0) + (b.right_boundary.phase.similarity >= 0.0);
@@ -2027,6 +2039,13 @@ bool GfaGapfill::resolve_fill_path_(
     const std::string bridge_source = bridge.sample + ".hap" + std::to_string(bridge.hap);
     const auto named_source = source_ids_.find(bridge_source);
     if (named_source != source_ids_.end()) options.preferred_source = named_source->second;
+    const bool coasm = is_coassembly_sample(bridge.sample);  // a co-assembled bridge may cross a gap of any size, and is a source of its walk
+    std::unordered_set<uint32_t> widened;
+    if (coasm && named_source != source_ids_.end()) {
+        widened = source_scope_;
+        widened.insert(named_source->second);
+    }
+    const std::unordered_set<uint32_t>& scope = widened.empty() ? source_scope_ : widened;
 
     // Use the dominant local SN carried by the real spanning bridge. This is
     // robust when P-path sample names and node provenance names are different.
@@ -2035,7 +2054,7 @@ bool GfaGapfill::resolve_fill_path_(
         const uint32_t segment = Vertex::get_segment_id(bridge.vertices[pos]);
         std::vector<uint32_t> sources;
         for (uint32_t source_id : getNodeSampleIds(segment)) {
-            if (source_scope_.empty() || source_scope_.count(source_id)) sources.push_back(source_id);
+            if (scope.empty() || scope.count(source_id)) sources.push_back(source_id);
         }
         if (sources.empty()) continue;
         const double share = static_cast<double>(
@@ -2048,12 +2067,12 @@ bool GfaGapfill::resolve_fill_path_(
             options.preferred_source = source_id;
         }
     }
-    options.source_scope = source_scope_.empty() ? nullptr : &source_scope_;
+    options.source_scope = scope.empty() ? nullptr : &scope;
     options.transition_sources = &source_transitions_;
     options.soft_blocked = soft_blocked.empty() ? nullptr : &soft_blocked;
     options.soft_block_mask = soft_block_mask;
     options.max_depth = params_.max_depth;
-    options.max_bp = params_.max_gap;
+    options.max_bp = coasm ? UINT64_MAX : params_.max_gap;
     options.max_states = params_.DFS_guard;
 
     const GfaSourceWalker::Result result = GfaSourceWalker(*this).walk(source, sink, options);
@@ -2076,7 +2095,7 @@ bool GfaGapfill::resolve_fill_path_(
         fill->left_cut = nodes_[Vertex::get_segment_id(source)].length;
         fill->right_cut = fill->length - nodes_[Vertex::get_segment_id(sink)].length;
     }
-    if (fill->left_cut > fill->right_cut || fill->right_cut - fill->left_cut > params_.max_gap || fill->right_cut > fill->length || candidate.right_boundary.target_cut_bp > right.length) return false;
+    if (fill->left_cut > fill->right_cut || (!coasm && fill->right_cut - fill->left_cut > params_.max_gap) || fill->right_cut > fill->length || candidate.right_boundary.target_cut_bp > right.length) return false;
 
     candidate.fill = std::move(fill);
     return true;
@@ -2124,7 +2143,7 @@ void GfaGapfill::build_sample_chains_(const std::vector<Candidate>& selected) {
     for (uint32_t i = 0; i < fragments_.size(); ++i) {
         const Fragment& fragment = fragments_[i];
         if (incoming[i] >= 0 || !fragment.eligible || fragment.redundant ||
-            fragment.hap == 0 || fragment.hap > 2) continue;
+            fragment.hap == 0 || fragment.hap > 2 || is_coassembly_sample(fragment.sample)) continue;
         Chain chain = build_chain_(i, incoming, outgoing, selected);
         if (!chain.vertices.empty()) {
             sample_chains_[chain.sample][chain.hap - 1].push_back(std::move(chain));
@@ -2135,7 +2154,7 @@ void GfaGapfill::build_sample_chains_(const std::vector<Candidate>& selected) {
     for (uint32_t i = 0; i < fragments_.size(); ++i) {
         const Fragment& fragment = fragments_[i];
         if (fragment.eligible || fragment.relocation >= 0 || fragment.redundant ||
-            fragment.vertices.empty() || fragment.hap == 0 || fragment.hap > 2) continue;
+            fragment.vertices.empty() || fragment.hap == 0 || fragment.hap > 2 || is_coassembly_sample(fragment.sample)) continue;
         Chain chain;
         chain.sample = fragment.sample;
         chain.hap = fragment.hap;

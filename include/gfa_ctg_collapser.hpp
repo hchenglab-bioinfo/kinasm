@@ -11,6 +11,10 @@
 class CtgCollapseDebugger;
 class CtgRepeatNormalizer;
 
+// Backbone P lines of the collapse: "component<N>" for the whole graph, "<sample>.component<N>" for one sample
+bool is_global_component_path(const std::string& name);
+bool is_component_path(const std::string& name);
+
 /* ================================================================================================================
  *                                        CTG COLLAPSER START
  * ================================================================================================================ */
@@ -41,10 +45,17 @@ public:
     // Normalize repeat-only bubbles from the final contig P-lines.
     size_t normalize_repeat_paths(const CollapseOpts& options, BubbleOpts bubble_options);
 
-    // Collapse uniquely placed standalone ms contigs into existing components.
-    std::unordered_set<std::string> collapse_misassemblies(
-        const std::unordered_map<std::string, uint32_t>& source_components,
-        const std::string& prefix
+    // Where collapse_contigs sends a contig, given a component: into it, or anywhere but there
+    enum class ContigTarget { into, away_from };
+    // Contig P line -> [begin, end) on the backbone of the component it goes into
+    using Windows = std::unordered_map<std::string, std::pair<uint64_t, uint64_t>>;
+
+    // Collapses extra contigs, used in the misassembled contig ends and co-assembled contigs.
+    std::unordered_set<std::string> collapse_contigs(
+        const std::unordered_map<std::string, uint32_t>& components,
+        ContigTarget target,
+        const std::string& prefix,
+        const Windows* windows = nullptr
     );
 
 private:
@@ -95,7 +106,8 @@ private:
         std::vector<PathPiece> pieces;
         uint32_t id{0};
         uint32_t sample{0};
-        uint32_t component{UINT32_MAX};
+        uint32_t component{UINT32_MAX};  // its component, or its window when the placement has windows
+        uint32_t owner{UINT32_MAX};  // a side stretch: the backbone it branches off
     };
 
     struct ComponentHit {
@@ -170,8 +182,10 @@ private:
     );
     std::vector<ComponentBackbone> component_backbones_(
         const std::vector<std::string>& sample_names,
-        const std::unordered_map<std::string, uint32_t>* queries = nullptr
+        const std::unordered_map<std::string, uint32_t>* queries = nullptr,
+        const Windows* windows = nullptr
     ) const;
+    void spell_backbone_(const GfaPath& path, ComponentBackbone& backbone, size_t first = 0, size_t last = SIZE_MAX) const;
     static uint32_t best_reference_sample_(
         const std::vector<ComponentBackbone>& backbones,
         uint64_t& reference_n50
@@ -182,7 +196,7 @@ private:
         const std::string& prefix,
         uint32_t short_contig_len,
         const std::unordered_map<std::string, uint32_t>* queries = nullptr,
-        std::unordered_set<std::string>* placed_queries = nullptr
+        ContigTarget target = ContigTarget::away_from
     );
     void apply_component_alignments_(const std::string& prefix);
     std::vector<std::vector<ComponentHit>> select_component_hits_(

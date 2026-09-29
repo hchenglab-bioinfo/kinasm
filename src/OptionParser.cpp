@@ -41,7 +41,7 @@ static void validate_and_print(int argc, char** argv, AppConfig& cfg) {
         ensure(cfg.global.kmerLen > 0 && cfg.global.kmerLen <= 28, "k-mer length must be in [1,28] when using mm2");
     }
     ensure(cfg.global.minimizerW >= 1 && cfg.global.minimizerW < 256, "minimizer window must be in (0,256)");
-    if (cfg.mode == ToolMode::deoverlap || cfg.mode == ToolMode::collapse || cfg.mode == ToolMode::gapfill) {
+    if (cfg.mode == ToolMode::deoverlap || cfg.mode == ToolMode::collapse || cfg.mode == ToolMode::gapfill || cfg.mode == ToolMode::msfix) {
         ensure(cfg.map.minimizer_freq >= 0.0 && cfg.map.minimizer_freq < 1.0, "--min_freq must be in [0,1)");
         ensure(cfg.map.max_occ >= 1, "--max_occ must be >= 1");
     }
@@ -64,6 +64,7 @@ static void validate_and_print(int argc, char** argv, AppConfig& cfg) {
         cfg.mode == ToolMode::clean      ? "clean" :
         cfg.mode == ToolMode::gapfill    ? "gapfill" :
         cfg.mode == ToolMode::msreads    ? "msreads" :
+        cfg.mode == ToolMode::msfix      ? "msfix" :
         "unknown";
 
     switch (cfg.mode) {
@@ -880,8 +881,8 @@ static void validate_and_print(int argc, char** argv, AppConfig& cfg) {
                 "--max_overlap must be in [0,1]"
             );
             ensure(
-                cfg.gapfill.ms_sim >= 0.0 && cfg.gapfill.ms_sim <= 1.0,
-                "--ms_sim must be in [0,1]"
+                cfg.gapfill.min_jaccard >= 0.0 && cfg.gapfill.min_jaccard <= 1.0,
+                "--min_jaccard must be in [0,1]"
             );
             ensure(
                 cfg.gapfill.dedup_similarity >= 0.0 && cfg.gapfill.dedup_similarity <= 1.0,
@@ -944,6 +945,18 @@ static void validate_and_print(int argc, char** argv, AppConfig& cfg) {
                 "--lift_hops, --lift_branch and --lift_max_steps must be >= 1"
             );
             break;
+
+        case ToolMode::msfix:
+            ensure(!cfg.msfix.gfa_file.empty(), "-g/--gfa is required");
+            ensure(!cfg.msfix.loci_file.empty(), "-l/--loci is required");
+            ensure(!cfg.msfix.asm_file.empty(), "-a/--asm is required");
+            ensure(!cfg.msfix.prefix.empty(), "-p/--prefix is required");
+            ensure(cfg.collapse.min_jaccards.back() >= 0.0 && cfg.collapse.min_jaccards.back() <= 1.0, "--min_jaccard must be in [0,1]");
+            ensure(cfg.collapse.min_match_ratios.back() >= 0.0 && cfg.collapse.min_match_ratios.back() <= 1.0, "--min_match must be in [0,1]");
+            ensure(cfg.collapse.min_ali_ratios.back() >= 0.0 && cfg.collapse.min_ali_ratios.back() <= 1.0, "--min_ali_ratio must be in [0,1]");
+            ensure(cfg.collapse.trim_max_overlap >= 0.0 && cfg.collapse.trim_max_overlap <= 1.0, "--trim_ovlp must be in [0,1]");
+            ensure(cfg.collapse.min_eqs.back() >= 1, "--min_eq must be >= 1");
+            break;
     }
 }
 
@@ -970,6 +983,7 @@ void help(char** argv, bool advanced) {
     hp.line("collapse", "", "de-overlap and collapse homologous sequences into single nodes");
     hp.line("gapfill", "", "fill sample contig gaps with source-aware graph walks");
     hp.line("msreads", "", "extract the reads of low-confidence intervals from every sample for re-assembly");
+    hp.line("msfix", "", "replace msreads low-confidence stretches and collapse co-assemblies in, for gapfill");
     hp.line("file2map", "", "convert GFA/PAF to map format for liftover");
     hp.line("liftover", "", "liftover coordinates using a coordinate map");
     hp.line("mapq_boost", "", "raise MAPQ for alignments in homologous regions using a coordinate map");
@@ -1949,6 +1963,7 @@ void help_collapse(char** argv, bool advanced) {
     hp.line("--min_eq", "INT[,INT...]", "minimum match lengths for cut points [" + join_ints_(CollapseOpts().min_eqs) + "]; contig mode uses the first value");
     if (advanced) hp.line("--max_iters", "INT", "maximum iterations for cut point propagation [" + format_size_arg_(CollapseOpts().max_iters) + "]");
     hp.line("--ctg_min_len", "INT", "ignore shorter input contigs in contig mode; 0 disables [" + format_size_arg_(CollapseOpts().ctg_min_len) + "]");
+    hp.line("--ctg_side", "INT", "also align contig stretches longer than INT that a component backbone misses (another haplotype); 0 disables [" + format_size_arg_(CollapseOpts().ctg_side_len) + "]");
     if (advanced) {
         hp.line("--repeat_mask", "INT,INT,INT", "tandem-repeat detection as MIN_LEN,MAX_PERIOD,MAX_MISMATCH [" + std::to_string(CollapseOpts().repeat_mask_min_len) + "," + std::to_string(CollapseOpts().repeat_mask_max_period) + "," + std::to_string(CollapseOpts().repeat_mask_max_mismatch) + "]");
         hp.note(" * UTG masks repeat matches during alignment; CTG normalizes repeat-only P-line bubbles after the final collapse");
@@ -2045,6 +2060,7 @@ AppConfig main_collapse(int argc, char** argv) {
         {"repeat_norm_len", required_argument, nullptr, 3007},
         {"abnormal_cut",    required_argument, nullptr, 3008},
         {"min_trans_len",   required_argument, nullptr, 3009},
+        {"ctg_side",        required_argument, nullptr, 3010},
 
         {"depth",           required_argument, nullptr, 4001},
         {"paths",           required_argument, nullptr, 4002},
@@ -2211,6 +2227,10 @@ AppConfig main_collapse(int argc, char** argv) {
             }
             case 3009: {
                 cfg.collapse.min_trans_len = parse_size_arg_u32_(optarg, argc, argv, optind, "--min_trans_len");
+                break;
+            }
+            case 3010: {
+                cfg.collapse.ctg_side_len = parse_size_arg_u32_(optarg, argc, argv, optind, "--ctg_side");
                 break;
             }
 
@@ -3665,6 +3685,7 @@ void help_gapfill(char** argv, bool advanced) {
     hp.section("Gap options");
     hp.line("--min_contig", "INT", "do not use contigs shorter than this [" + format_size_arg_(GapfillOpts().min_contig) + "]");
     hp.line("--max_gap", "INT", "largest graph gap that may be filled [" + format_size_arg_(GapfillOpts().max_gap) + "]");
+    hp.note(" * a co-assembled contig from msfix may bridge a gap of any size");
     hp.line("--max_discard", "INT", "maximum sequence discarded from either target contig [" + format_size_arg_(GapfillOpts().max_discard) + "]");
     hp.line("--max_overlap", "FLOAT", "largest allowed overlap between the two target contigs [" + format_double_(GapfillOpts().max_overlap) + "]");
     hp.line("--min_overlap", "INT", "bridge must share at least this many bp with each target contig [" + format_size_arg_(GapfillOpts().min_overlap) + "]");
@@ -3674,9 +3695,10 @@ void help_gapfill(char** argv, bool advanced) {
 
     hp.section("Misassembly options");
     hp.line("--ms_len", "INT", "minimum low-support sequence at a contig end [" + format_size_arg_(GapfillOpts().ms_len) + "]");
-    hp.line("--ms_sim", "FLOAT", "minimum fraction covered by one other component [" + format_double_(GapfillOpts().ms_sim) + "]");
+    hp.line("--min_jaccard", "FLOAT", "cut a contig end off and relocate it when one other component covers FLOAT of it [" + format_double_(GapfillOpts().min_jaccard) + "]");
     hp.line("--ms_haps", "INT|auto", "minimum node support in a terminal --ms_len run [auto]");
     hp.note(" * auto: disabled for <=2 haplotypes; 2 for 3-4; 3 otherwise");
+    hp.line("--ctg_side", "INT", "relocated contig ends may also go to contig stretches longer than INT that a component backbone misses; 0 disables [" + format_size_arg_(CollapseOpts().ctg_side_len) + "]");
 
     hp.blank();
 
@@ -3740,8 +3762,9 @@ AppConfig main_gapfill(int argc, char** argv) {
         {"max_discard",            required_argument, nullptr, 5006},
 
         {"ms_len",                 required_argument, nullptr, 6001},
-        {"ms_sim",                 required_argument, nullptr, 6002},
+        {"min_jaccard",            required_argument, nullptr, 6002},
         {"ms_haps",                required_argument, nullptr, 6003},
+        {"ctg_side",               required_argument, nullptr, 6004},
 
         {"dedup_sim",              required_argument, nullptr, 7001},
         {"dedup_component",        required_argument, nullptr, 7002},
@@ -3876,12 +3899,16 @@ AppConfig main_gapfill(int argc, char** argv) {
                 break;
             }
             case 6002: {
-                cfg.gapfill.ms_sim = std::stod(optarg);
+                cfg.gapfill.min_jaccard = std::stod(optarg);
                 break;
             }
             case 6003: {
                 cfg.gapfill.ms_haps = std::string(optarg) == "auto" ? 0 :
                     parse_size_arg_u32_(optarg, argc, argv, optind, "--ms_haps");
+                break;
+            }
+            case 6004: {
+                cfg.collapse.ctg_side_len = parse_size_arg_u32_(optarg, argc, argv, optind, "--ctg_side");
                 break;
             }
 
@@ -3950,25 +3977,26 @@ void help_msreads(char** argv, bool advanced) {
     hp.line("-m, --map", "FILE ...", "all .map files from collapse, including <prefix>.reads.map");
     hp.line("-p, --prefix", "STR", "output prefix [" + MsReadsOpts().prefix + "]");
     hp.note(" * <prefix>.msreads.loci.tsv: the regions found and their boundaries");
-    hp.note(" * <prefix>.msreads.samples.tsv: for each region, sample and haplotype, where the reads came from");
-    hp.note(" * <prefix>.msreads.unitigs.tsv: the unitigs used for each region");
-    hp.note(" * <prefix>.msreads.reads.tsv: the read names of each region and sample, for co-assembly");
+    hp.note(" * complete in it: samples whose two haplotypes cross the region whole; gapfill fills the others from them, so no reads are taken");
+    hp.note(" * <prefix>.msreads.samples.tsv: for each region needing a co-assembly, sample and haplotype, where the reads came from");
+    hp.note(" * <prefix>.msreads.unitigs.tsv: the unitigs used for each region needing a co-assembly");
+    hp.note(" * <prefix>.msreads.reads.tsv: the read names of each region needing a co-assembly, per sample");
 
     hp.blank();
 
-    hp.section("Region detection");
+    hp.section("Region detection options");
     hp.line("--min_haps", "INT|auto", "a node seen in fewer than INT haplotypes is low-confidence [auto]");
     hp.note(" * auto: 2 when a chromosome has 3-4 haplotypes, 3 when it has more, off with 1-2");
     hp.line("--win", "INT", "scan contigs with windows of INT bp [" + format_size_arg_(MsReadsOpts().win) + "]");
     hp.line("--step", "INT", "move the window by INT bp each step [" + format_size_arg_(MsReadsOpts().step) + "]");
     hp.line("--frac", "FLOAT", "a window is low-confidence when low-confidence nodes cover FLOAT of --win [" + format_double_(MsReadsOpts().frac) + "]");
-    hp.line("--flank", "INT", "extend each region by INT bp of sequence shared by all haplotypes [" + format_size_arg_(MsReadsOpts().flank) + "]");
+    hp.line("--flank", "INT", "extend a region needing reads by INT bp of sequence shared by all haplotypes [" + format_size_arg_(MsReadsOpts().flank) + "]");
     hp.line("--min_contig", "INT", "ignore contigs shorter than INT bp [" + format_size_arg_(MsReadsOpts().min_contig) + "]");
     if (advanced) hp.line("--min_node", "INT", "nodes shorter than INT bp are not used as region boundaries [" + std::to_string(MsReadsOpts().min_node) + "]");
 
     hp.blank();
 
-    hp.section("Read collection");
+    hp.section("Read collection options");
     hp.line("--min_reads", "INT", "place a region boundary on a unitig only when at least INT reads support it [" + std::to_string(MsReadsOpts().min_reads) + "]");
     if (advanced) hp.line("--slack", "INT", "also keep unitig paths up to INT bp longer than the shortest one [" + format_size_arg_(MsReadsOpts().slack) + "]");
 
@@ -4120,6 +4148,252 @@ AppConfig main_msreads(int argc, char** argv) {
     return cfg;
 }
 
+void help_msfix(char** argv, bool advanced) {
+    HelpPrinter hp;
+    std::cerr
+        << "Usage: " << argv[0] << " " << argv[1] << " -g FILE -l FILE -a FILE [options]\n\n"
+        << "Collapse the co-assemblies of the msreads regions into the graph as bridges for gapfill, and replace the low-confidence stretches with them.\n";
+
+    hp.blank();
+
+    hp.section("Input/Output");
+    hp.line("-g, --gfa", "FILE", "final graph from CTG-mode collapse, the one given to msreads");
+    hp.line("-l, --loci", "FILE", "<prefix>.msreads.loci.tsv from msreads");
+    hp.line("-a, --asm", "FILE", "co-assembly table with the columns locus, ctg1 and ctg2");
+    hp.note(" * ctg1/ctg2: hap1/hap2 p_ctg GFA assembled from the reads msreads extracted for the locus");
+    hp.line("-p, --prefix", "STR", "output prefix [" + MsFixOpts().prefix + "]");
+    hp.note(" * <prefix>.msfix.{gfa,noseq.gfa}: the patched graph, for gapfill");
+    hp.note(" * <prefix>.msfix.{collapse.map,paf,all.paf}: the co-assembled contigs collapsed into the graph, kept as P lines coasm<locus>.h<hap>tg<number>l");
+    hp.note(" * two co-assembled contigs that run on into each other, each more than --ctg_side past the other, also relay as P line <first>_<second>");
+    hp.note(" * <prefix>.msfix.tsv: each low-confidence stretch, the co-assembled contig replacing it, and its status");
+
+    hp.blank();
+
+    hp.section("Layout options");
+    hp.line("--min_contig", "INT", "leave out contigs shorter than INT bp when placing the regions; use the value given to msreads [" + format_size_arg_(MsFixOpts().min_contig) + "]");
+
+    hp.blank();
+
+    hp.section("Index options");
+    hp.line("-k, --kmer", "INT", "k-mer length of the minimizers used to align the co-assembled contigs [" + std::to_string(GlobalOpts().kmerLen) + "]");
+    hp.line("-w, --window", "INT", "minimizer window size [" + std::to_string(GlobalOpts().minimizerW) + "]");
+
+    hp.blank();
+
+    hp.section("Align options");
+    if (advanced) hp.line("-x, --preset", "STR", "minimap2 preset: asm5/asm10/asm20 [" + CollapseOpts().mm2_preset + "]");
+    hp.line("--min_freq", "FLOAT", "leave out the top FLOAT fraction of repetitive minimizers [" + format_double_(MapOpts().minimizer_freq) + "]");
+    hp.line("--max_occ", "INT", "leave out minimizers occurring more than INT times [" + std::to_string(MapOpts().max_occ) + "]");
+    hp.line("-z, --zdrop", "INT", "stop extending an alignment where its score falls INT below the best [" + std::to_string(MsFixOpts().zdrop) + "]");
+    hp.line("--min_match", "FLOAT", "keep an alignment only when FLOAT of its aligned bases match [" + format_double_(CollapseOpts().min_match_ratios.back()) + "]");
+    hp.line("--min_ali_ratio", "FLOAT", "keep an alignment only when it spans FLOAT of the shorter of the two sequences [" + format_double_(CollapseOpts().min_ali_ratios.back()) + "]");
+    hp.line("--min_ali_len", "INT", "keep an alignment only when it spans INT bp; 0 disables [" + format_size_arg_(CollapseOpts().min_ali_len) + "]");
+    hp.note(" * when the shorter sequence is not longer than INT, it must cover --min_jaccard of it instead");
+    hp.line("--min_mapq", "INT", "keep an alignment only when its mapping quality is at least INT (at most 60) [" + std::to_string(int(CollapseOpts().min_mapq)) + "]");
+    if (advanced) {
+        hp.line("--trim_len", "INT", "trim two alignments of a contig apart where they overlap a little, when both span INT bp [" + format_size_arg_(CollapseOpts().trim_min_len) + "]");
+        hp.line("--trim_ovlp", "FLOAT", "largest overlap so trimmed, as a fraction of the shorter alignment [" + format_double_(CollapseOpts().trim_max_overlap) + "]");
+    }
+
+    hp.blank();
+
+    hp.section("Co-assembly options");
+    hp.line("--min_jaccard", "FLOAT", "merge a co-assembled contig when its alignments to the component of its region cover FLOAT of it [" + format_double_(CollapseOpts().min_jaccards.back()) + "]");
+    hp.line("--flank", "INT", "align the co-assembled contigs of a region to the backbone within INT bp of it only [" + format_size_arg_(MsFixOpts().flank) + "]");
+    hp.line("--ctg_side", "INT", "besides the backbone, also align to contig stretches longer than INT that it misses (another haplotype); 0 disables [" + format_size_arg_(MsFixOpts().ctg_side_len) + "]");
+    hp.line("--min_eq", "INT", "merge aligned sequences only along exact matches of at least INT bp [" + std::to_string(CollapseOpts().min_eqs.back()) + "]");
+    if (advanced) {
+        hp.line("--max_iters", "INT", "maximum rounds of cut point propagation [" + format_size_arg_(CollapseOpts().max_iters) + "]");
+        hp.line("--abnormal_cut", "INT,INT", "prune abnormal cut points after propagation as MAX_LEN,MIN_COUNT [" + std::to_string(CollapseOpts().max_abnormal_cut_len) + "," + std::to_string(CollapseOpts().min_abnormal_cut_count) + "]");
+        hp.line("--min_trans_len", "INT", "minimum interval length to allow transitive replacement expansion [" + format_size_arg_(CollapseOpts().min_trans_len) + "]");
+    }
+
+    hp.blank();
+
+    hp.section("General options");
+    hp.line("-t, --threads", "INT", "number of threads [" + std::to_string(GlobalOpts().threads) + "]");
+    hp.line("-h, --help", "", "show basic options");
+    hp.line("-H, --advanced", "", "show advanced options");
+
+    hp.blank();
+}
+
+AppConfig main_msfix(int argc, char** argv) {
+    if (argc < 3) { help_msfix(argv); std::exit(1); }
+
+    AppConfig cfg;
+    cfg.mode = ToolMode::msfix;
+    cfg.collapse.ctg_side_len = cfg.msfix.ctg_side_len;
+    cfg.map.zdrop = cfg.msfix.zdrop;
+    cfg.map.zdrop_set = true;
+
+    const struct option long_opts[] = {
+        {"gfa",           required_argument, nullptr, 'g'},
+        {"loci",          required_argument, nullptr, 'l'},
+        {"asm",           required_argument, nullptr, 'a'},
+        {"prefix",        required_argument, nullptr, 'p'},
+
+        {"min_contig",    required_argument, nullptr, 1001},
+
+        {"kmer",          required_argument, nullptr, 'k'},
+        {"window",        required_argument, nullptr, 'w'},
+
+        {"preset",        required_argument, nullptr, 'x'},
+        {"min_freq",      required_argument, nullptr, 2001},
+        {"max_occ",       required_argument, nullptr, 2002},
+        {"zdrop",         required_argument, nullptr, 'z'},
+        {"min_match",     required_argument, nullptr, 2003},
+        {"min_ali_ratio", required_argument, nullptr, 2004},
+        {"min_ali_len",   required_argument, nullptr, 2005},
+        {"min_mapq",      required_argument, nullptr, 2006},
+        {"trim_len",      required_argument, nullptr, 2007},
+        {"trim_ovlp",     required_argument, nullptr, 2008},
+
+        {"min_jaccard",   required_argument, nullptr, 3001},
+        {"ctg_side",      required_argument, nullptr, 3002},
+        {"min_eq",        required_argument, nullptr, 3003},
+        {"max_iters",     required_argument, nullptr, 3004},
+        {"abnormal_cut",  required_argument, nullptr, 3005},
+        {"min_trans_len", required_argument, nullptr, 3006},
+        {"flank",         required_argument, nullptr, 3007},
+
+        {"threads",       required_argument, nullptr, 't'},
+        {"help",          no_argument,       nullptr, 'h'},
+        {"advanced",      no_argument,       nullptr, 'H'},
+        {0,0,0,0}
+    };
+    const char* short_opts = "g:l:a:p:k:w:x:z:t:hH";
+
+    int idx = 0;
+    int c = 0;
+    while ((c = getopt_long(argc, argv, short_opts, long_opts, &idx)) != -1) {
+        switch (c) {
+            case 'g': {
+                cfg.msfix.gfa_file = optarg;
+                break;
+            }
+            case 'l': {
+                cfg.msfix.loci_file = optarg;
+                break;
+            }
+            case 'a': {
+                cfg.msfix.asm_file = optarg;
+                break;
+            }
+            case 'p': {
+                cfg.msfix.prefix = optarg;
+                break;
+            }
+            case 1001: {
+                cfg.msfix.min_contig = parse_size_arg_u64_(optarg, argc, argv, optind, "--min_contig");
+                break;
+            }
+            case 'k': {
+                cfg.global.kmerLen = std::max(1, std::stoi(optarg));
+                break;
+            }
+            case 'w': {
+                cfg.global.minimizerW = std::max(1, std::stoi(optarg));
+                break;
+            }
+            case 'x': {
+                cfg.collapse.mm2_preset = optarg;
+                break;
+            }
+            case 2001: {
+                cfg.map.minimizer_freq = std::stod(optarg);
+                break;
+            }
+            case 2002: {
+                cfg.map.max_occ = std::stoi(optarg);
+                break;
+            }
+            case 'z': {
+                cfg.map.zdrop = std::max(1, std::stoi(optarg));
+                cfg.map.zdrop_set = true;
+                break;
+            }
+            case 2003: {
+                cfg.collapse.min_match_ratios = {std::stod(optarg)};
+                break;
+            }
+            case 2004: {
+                cfg.collapse.min_ali_ratios = {std::stod(optarg)};
+                break;
+            }
+            case 2005: {
+                cfg.collapse.min_ali_len = parse_size_arg_u32_(optarg, argc, argv, optind, "--min_ali_len");
+                break;
+            }
+            case 2006: {
+                const unsigned long value = std::stoul(optarg);
+                if (value > 60) {
+                    error_stream() << "--min_mapq must be <= 60\n";
+                    std::exit(1);
+                }
+                cfg.collapse.min_mapq = static_cast<uint8_t>(value);
+                break;
+            }
+            case 2007: {
+                cfg.collapse.trim_min_len = parse_size_arg_u32_(optarg, argc, argv, optind, "--trim_len");
+                break;
+            }
+            case 2008: {
+                cfg.collapse.trim_max_overlap = std::stod(optarg);
+                break;
+            }
+            case 3001: {
+                cfg.collapse.min_jaccards = {std::stod(optarg)};
+                break;
+            }
+            case 3002: {
+                cfg.collapse.ctg_side_len = parse_size_arg_u32_(optarg, argc, argv, optind, "--ctg_side");
+                break;
+            }
+            case 3003: {
+                cfg.collapse.min_eqs = {std::stoi(optarg)};
+                break;
+            }
+            case 3004: {
+                cfg.collapse.max_iters = parse_size_arg_u16_(optarg, argc, argv, optind, "--max_iters");
+                break;
+            }
+            case 3005: {
+                parse_abnormal_seg_(optarg, cfg.collapse);
+                break;
+            }
+            case 3006: {
+                cfg.collapse.min_trans_len = parse_size_arg_u32_(optarg, argc, argv, optind, "--min_trans_len");
+                break;
+            }
+            case 3007: {
+                cfg.msfix.flank = parse_size_arg_u64_(optarg, argc, argv, optind, "--flank");
+                break;
+            }
+            case 't': {
+                cfg.global.threads = std::max(1, std::stoi(optarg));
+                break;
+            }
+            case 'h': {
+                help_msfix(argv);
+                std::exit(0);
+            }
+            case 'H': {
+                help_msfix(argv, true);
+                std::exit(0);
+            }
+            default: {
+                help_msfix(argv);
+                std::exit(1);
+            }
+        }
+    }
+
+    validate_and_print(argc, argv, cfg);
+    finalize_opt_cfg(cfg);
+    return cfg;
+}
+
 void finalize_opt_cfg(AppConfig& cfg) {
     opt::InitParams params;
     params.k = cfg.global.kmerLen;
@@ -4135,14 +4409,14 @@ void finalize_opt_cfg(AppConfig& cfg) {
     cfg.map.extendOpts = std::move(options.extend);
     cfg.map.alignOpts = std::move(options.align);
 
-    if (cfg.mode == ToolMode::collapse || cfg.mode == ToolMode::deoverlap || cfg.mode == ToolMode::augment || cfg.mode == ToolMode::gapfill) {
+    if (cfg.mode == ToolMode::collapse || cfg.mode == ToolMode::deoverlap || cfg.mode == ToolMode::augment || cfg.mode == ToolMode::gapfill || cfg.mode == ToolMode::msfix) {
         opt::Preset::map_asm_5(cfg.map.chainOpts, cfg.map.anchorOpts, cfg.map.extendOpts, cfg.map.alignOpts);
     }
 
     if (cfg.map.zdrop_set) {
         cfg.map.extendOpts.dyn_zdrop = cfg.map.zdrop;
     }
-    if (cfg.mode == ToolMode::deoverlap || cfg.mode == ToolMode::collapse || cfg.mode == ToolMode::gapfill) {
+    if (cfg.mode == ToolMode::deoverlap || cfg.mode == ToolMode::collapse || cfg.mode == ToolMode::gapfill || cfg.mode == ToolMode::msfix) {
         cfg.map.chainOpts.mid_occ_frac = static_cast<float>(cfg.map.minimizer_freq);
         cfg.map.chainOpts.max_mid_occ = cfg.map.max_occ;
     }

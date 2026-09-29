@@ -141,6 +141,7 @@ struct CollapseOpts {
 
     double ctg_anchor_coverage = 0.5;    // minimum contig span covered by shared-read anchor blocks
     uint32_t ctg_short_len = 10'000'000; // short contigs can participate in only one selected contig pair
+    uint32_t ctg_side_len = 2'000'000;   // also align contig stretches longer than this that a component backbone misses; 0 disables
     uint32_t ctg_min_len = 2'000'000;    // ignore shorter input contigs in contig mode
     double ctg_min_coverage = 0.5;       // minimum contig span coverage for within- or cross-sample support
     double ctg_end_fraction = 0.01;      // terminal overhang fraction allowed for end-to-end component support
@@ -330,7 +331,7 @@ struct GapfillOpts {
 
     // misassembly detection
     uint64_t ms_len = 10'000'000;  // minimum contiguous low-support run at a contig end
-    double ms_sim = 0.7;           // fraction covered by one other component
+    double min_jaccard = 0.7;      // fraction of a contig end one other component covers, to relocate it there
     uint32_t ms_haps = 0;          // minimum node haplotype support; 0 selects automatically
 
     // output deduplication
@@ -375,6 +376,20 @@ struct MsReadsOpts {
     static bool is_reads_map(const std::string& path) { return path.ends_with(".reads.map"); }
 };
 
+struct MsFixOpts {
+    std::string gfa_file;  // final contig-mode collapse GFA with sequences, the graph given to msreads
+    std::string loci_file;  // <prefix>.msreads.loci.tsv
+    std::string asm_file;  // co-assembly table (locus, ctg1, ctg2)
+    std::string prefix = "out";
+
+    uint64_t min_contig = 1'000'000;  // contigs placed on the layout; the value msreads used
+    uint64_t flank = 2'000'000;  // co-assembled contigs are aligned to the backbone within this many bp of their region
+
+    // msfix defaults: an alignment stops where haplotypes part, so the rest aligns to a stretch of the other haplotype
+    int zdrop = 400;
+    uint32_t ctg_side_len = 500'000;
+};
+
 enum class ToolMode {
     stat,       // print graph statistics
     bubble,     // identify bubble in graph
@@ -393,6 +408,7 @@ enum class ToolMode {
     clean,      // remove weak UTG links using contig read components
     gapfill,    // fill sample contig gaps from cross-sample paths
     msreads,    // extract reads from low-confidence intervals
+    msfix,      // replace msreads low-confidence stretches and collapse co-assemblies in, for gapfill
 };
 
 struct AppConfig {
@@ -414,4 +430,5 @@ struct AppConfig {
     CleanOpts        clean;
     GapfillOpts      gapfill;
     MsReadsOpts      msreads;
+    MsFixOpts        msfix;
 };

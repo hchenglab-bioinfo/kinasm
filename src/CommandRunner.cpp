@@ -30,6 +30,7 @@
 #include "../include/gfa_gapfill.hpp"
 #include "../include/gfa_gapfill_mosaic.hpp"
 #include "../include/gfa_msreads.hpp"
+#include "../include/gfa_msfix.hpp"
 #include "../include/aligner.hpp"
 #include "../include/CommandRunner.hpp"
 
@@ -400,15 +401,9 @@ void run_gapfill(int argc, char** argv, const std::string& command_line)
     }
 
     if (!misassemblies.empty()) {
-        std::unordered_map<std::string, uint32_t> source_components;
-        source_components.reserve(misassemblies.size());
-        for (const GfaGapfill::MisassemblyContig& ms : misassemblies) {
-            source_components.emplace(ms.name, ms.source_component);
-        }
-
         CollapseOpts collapse_params = collapse_options(
             cfg,
-            cfg.collapse.min_jaccards.front(),
+            cfg.gapfill.min_jaccard,  // a contig end goes to the one other component that covers this much of it
             cfg.collapse.min_eqs.front(),
             cfg.gapfill.min_match,
             cfg.gapfill.min_ali_ratio
@@ -420,11 +415,21 @@ void run_gapfill(int argc, char** argv, const std::string& command_line)
         collapser.set_complex_marking(false);
         collapser.load_from_GFA({cfg.gapfill.prefix + ".gapfill.ms.gfa"});
         collapser.build_component_index(false);
+        // The component each misassembled end leaves, by its source contig: the reload renumbers the components
+        std::unordered_map<std::string, uint32_t> first_node;  // P line -> its first node
+        for (const GfaPath& path : collapser.getPaths()) {
+            if (!path.segments.empty()) first_node.emplace(path.name, static_cast<uint32_t>(path.segments.front().node_id));
+        }
+        std::unordered_map<std::string, uint32_t> source_components;
+        for (const GfaGapfill::MisassemblyContig& ms : misassemblies) {
+            const auto node = first_node.find(ms.source);
+            source_components.emplace(ms.name, node != first_node.end() ? collapser.segment_components()[node->second] : UINT32_MAX);  // a whole contig leaves none
+        }
         collapser.build_vertex_topological_index(false);
         collapser.rebuild_component_paths();
         const std::string collapse_prefix = cfg.gapfill.prefix + ".gapfill.recollapse";
         protect_gapfill_input(collapse_prefix + ".gfa");
-        relocated = collapser.collapse_misassemblies(source_components, collapse_prefix);
+        relocated = collapser.collapse_contigs(source_components, GfaCtgCollapser::ContigTarget::away_from, collapse_prefix);
         input = collapse_prefix + ".gfa";
         collapser.save_to_disk(input, true, false, true, command_line);
         intermediate_gfas.push_back(input);
@@ -457,6 +462,29 @@ void run_msreads(int argc, char** argv, const std::string& command_line)
     G.build_component_index(false);
     G.build_vertex_topological_index(false);
     G.run();
+}
+
+void run_msfix(int argc, char** argv, const std::string& command_line)
+{
+    AppConfig cfg = main_msfix(argc, argv);
+    MsFixOpts params = cfg.msfix;
+
+    // One collapse round with the settings of the later collapse iterations
+    CollapseOpts collapse = collapse_options(
+        cfg,
+        cfg.collapse.min_jaccards.back(),
+        cfg.collapse.min_eqs.back(),
+        cfg.collapse.min_match_ratios.back(),
+        cfg.collapse.min_ali_ratios.back()
+    );
+    GfaMsFix G(std::move(collapse), std::move(params));
+    G.disable_repeat_mask();
+    G.set_opts(graph_alignment_options(cfg));
+    G.set_complex_marking(false);
+    G.load_from_GFA({cfg.msfix.gfa_file});
+    G.build_component_index(false);
+    G.build_vertex_topological_index(false);
+    G.run(command_line);
 }
 
 void run_file2map(int argc, char** argv, const std::string& command_line)
@@ -611,6 +639,10 @@ int run_command(
     }
     if (subcommand == "msreads") {
         run_msreads(argc, argv, command_line);
+        return 0;
+    }
+    if (subcommand == "msfix") {
+        run_msfix(argc, argv, command_line);
         return 0;
     }
     if (subcommand == "file2map") {

@@ -39,6 +39,7 @@ static bool is_haplotype_sample(const GfaGraph& graph, uint32_t sample)
 {
     if (sample >= graph.getSampleNames().size()) return false;
     const std::string& name = graph.getSampleNames()[sample];
+    if (is_coassembly_name(name)) return false;  // co-assemblies are no samples
     const size_t marker = name.rfind(".hap");
     return marker != std::string::npos && marker + 4 < name.size() &&
         std::all_of(name.begin() + marker + 4, name.end(), [](unsigned char c) {
@@ -4178,7 +4179,7 @@ public:
 
         for (const GfaPath& path : graph.getPaths()) {
             if (path.segments.empty() || path.segments.size() > UINT32_MAX ||
-                is_component_path_name_(path.name)) continue;
+                is_component_path_name_(path.name) || is_coassembly_name(path.name)) continue;  // co-assemblies are no samples
 
             bool valid = true;
             for (const PathSegment& segment : path.segments) {

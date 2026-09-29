@@ -24,6 +24,7 @@ _liftasm_completion()
             split
             gapfill
             msreads
+            msfix
         "
 
         COMPREPLY=($(compgen -W "$subcommands" -- "$cur"))

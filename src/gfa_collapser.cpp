@@ -1797,7 +1797,7 @@ std::vector<GfaCollapser::AlignmentCandidate_> GfaCollapser::build_alignment_can
             candidate.conflict_nodes.end()
         );
         for (const auto& item : spans) candidate.spans.push_back(item.second);
-        candidate.region_vertices = collect_candidate_region_(paths);
+        if (candidate.spans.size() == 1) candidate.region_vertices = collect_candidate_region_(paths);  // only one-component candidates are checked for local complexity
         candidates.push_back(std::move(candidate));
     }
 
@@ -1843,9 +1843,7 @@ std::vector<GfaCollapser::AlignmentCandidate_> GfaCollapser::build_alignment_can
             candidate.conflict_nodes.end()
         );
         for (const auto& item : spans) candidate.spans.push_back(item.second);
-        candidate.region_vertices = collect_candidate_region_(
-            homologous_paths[source].get_paths_u32()
-        );
+        if (candidate.spans.size() == 1) candidate.region_vertices = collect_candidate_region_(homologous_paths[source].get_paths_u32());  // as above
         candidates.push_back(std::move(candidate));
     }
 
@@ -2085,6 +2083,7 @@ void GfaCollapser::collapse_homologous_seq(
     dedup_aligns_(homologous_align_begin);
 
     SegReplace::Expander ex = build_safe_expander_(homologous_align_begin);
+    std::vector<AlignmentCandidate_>().swap(alignment_candidates_);  // read only while building the expander
     GfaPathCycleGuard(*this).filter_path_rules(ex);
     ex.save_map(prefix + ".collapse.map");
     expand_and_rewire_edges_(ex);
@@ -2551,24 +2550,25 @@ std::unordered_set<SegReplace::Seg, SegReplace::U128Hash, SegReplace::U128Eq> Gf
     for (const PathScan& scan : scans) {
         bad.insert(scan.bad_rules.begin(), scan.bad_rules.end());
 
+        // The strands of an interval are the nodes 2k and 2k + 1: a link is walked back on the other strand too
         std::vector<uint32_t> path_nodes;
         path_nodes.reserve(scan.steps.size());
         for (const ExpandedStep& step : scan.steps) {
-            const auto inserted = node_ids.emplace(step.interval, static_cast<uint32_t>(node_ids.size()));
-            path_nodes.push_back(inserted.first->second);
-            if (step.replaced) node_rules[inserted.first->second].push_back(step.owner);
+            const uint32_t id = node_ids.emplace(SegReplace::Interval::canonical(step.interval), static_cast<uint32_t>(node_ids.size())).first->second;
+            path_nodes.push_back(2 * id + SegReplace::Interval::is_reverse(step.interval));
+            if (step.replaced) node_rules[path_nodes.back()].push_back(step.owner);
         }
         for (size_t i = 1; i < path_nodes.size(); ++i) {
-            const uint32_t from = path_nodes[i - 1];
-            const uint32_t to = path_nodes[i];
-            if (from != to) edge_set.insert((uint64_t(from) << 32) | to);
+            if (path_nodes[i - 1] == path_nodes[i]) continue;
+            edge_set.insert((uint64_t(path_nodes[i - 1]) << 32) | path_nodes[i]);
+            edge_set.insert((uint64_t(path_nodes[i] ^ 1u) << 32) | (path_nodes[i - 1] ^ 1u));
         }
     }
     progress.finish();
     pool.stop();
 
     const std::vector<uint64_t> edges(edge_set.begin(), edge_set.end());
-    const CycleIndex cycles = find_cycles_(static_cast<uint32_t>(node_ids.size()), edges);
+    const CycleIndex cycles = find_cycles_(static_cast<uint32_t>(2 * node_ids.size()), edges);
     for (uint32_t node = 0; node < cycles.component.size(); ++node) {
         if (!cycles.cyclic[cycles.component[node]]) continue;
         const auto found = node_rules.find(node);

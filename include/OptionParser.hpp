@@ -72,4 +72,8 @@ void help_gapfill(char** argv, bool advanced=false);
 AppConfig main_msreads(int argc, char** argv);
 void help_msreads(char** argv, bool advanced=false);
 
+// patch msreads regions with local co-assemblies
+AppConfig main_msfix(int argc, char** argv);
+void help_msfix(char** argv, bool advanced=false);
+
 void finalize_opt_cfg(AppConfig& cfg);

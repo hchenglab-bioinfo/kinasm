@@ -16,6 +16,9 @@
 class GfaGapfill;
 class GfaGapfillMisassembly;
 
+// Contig name written by gapfill and msfix: h<hap><kind><6-digit number>l, e.g. h1gf000001l.
+std::string numbered_contig_name(uint8_t hap, const char* kind, size_t number);
+
 
 /* =================================================================================================================
  *                                             GAP BOUNDARY START
@@ -163,6 +166,7 @@ protected:
         uint64_t target_distance{0}; // gap or overlap size
         bool target_overlaps{false};  // whether the target contigs overlap in the graph
         bool homolog_span{false};
+        bool coassembled{false};  // bridged by a co-assembled contig, which is taken only where no sample bridges
         uint32_t phase_group{UINT32_MAX}; // reciprocal full-phase connections selected as one unit
         uint32_t phase_locus{UINT32_MAX}; // alternative straight/cross units for one overlapping diploid gap
         uint8_t walk_hap{0}; // output haplotype track after full-phase exchanges

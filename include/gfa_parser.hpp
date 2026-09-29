@@ -38,6 +38,10 @@ public:
     friend class GfaBamLoader;
     GfaGraph();
     ~GfaGraph();
+    GfaGraph(const GfaGraph&) = default;
+    GfaGraph& operator=(const GfaGraph&) = default;
+    GfaGraph(GfaGraph&&) = default;
+    GfaGraph& operator=(GfaGraph&&) = default;
 
     void load_from_GFA(
         const std::vector<std::string>& filenames,

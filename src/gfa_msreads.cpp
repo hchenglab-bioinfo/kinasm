@@ -12,6 +12,7 @@
 #include <map>
 #include <queue>
 #include <string_view>
+#include <tuple>
 #include <unordered_set>
 
 namespace {
@@ -56,7 +57,14 @@ void GfaMsReads::run() {
     find_loci_();
     save_loci_();
 
-    // ------------------------------------------ 2. Open Output Tables ------------------------------------------
+    // ------------------------------------------ 2. Loci Needing a Co-Assembly ------------------------------------------
+    // A complete sample fills the others, so only the loci without one need reads
+    std::vector<size_t> needed;
+    for (size_t i = 0; i < loci_.size(); ++i) {
+        if (loci_[i].complete.empty()) needed.push_back(i);
+    }
+
+    // ------------------------------------------ 3. Open Output Tables ------------------------------------------
     Tables tables{
         SAVE(options_.prefix + ".msreads.samples.tsv"),
         SAVE(options_.prefix + ".msreads.unitigs.tsv"),
@@ -65,12 +73,12 @@ void GfaMsReads::run() {
     tables.samples.save("locus\tsample\thap\tstatus\tsource\twalk_bp\tleft_contigs\tright_contigs\tleft_unitigs\tright_unitigs\tunitigs\tunitig_bp\tcontig_parts\treads\n");
     tables.unitigs.save("locus\tsample\thap\tunitig\tlength\n");
     tables.reads.save("locus\tsample\tread\tsource\n");
-    if (loci_.empty()) {
-        log_stream() << "No gap or low-confidence region found.\n\n";
+    if (needed.empty()) {
+        log_stream() << (loci_.empty() ? "No gap or low-confidence region found.\n\n" : "No locus needs a co-assembly.\n\n");
         return;
     }
 
-    // ------------------------------------------ 3. Load Maps ------------------------------------------
+    // ------------------------------------------ 4. Load Maps ------------------------------------------
     // reads.map and collapse.map
     std::vector<std::string> read_maps, collapse_maps;
     for (const std::string& path : options_.map_files) {
@@ -79,26 +87,27 @@ void GfaMsReads::run() {
     maps_.load(collapse_maps);
     load_reads_from_ctg_(read_maps);
 
-    // ------------------------------------------ 4. Collect Reads, One Sample at a Time ------------------------------------------
+    // ------------------------------------------ 5. Collect Reads, One Sample at a Time ------------------------------------------
     static const char* source_names[] = {"", "utg", "ctg", "utg,ctg"};
     size_t total_reads = 0;
     for (size_t index = 0; index < samples_.size(); ++index) {
         Sample sample;
         load_reads_from_utg_(index, sample);
 
-        // ---------------------------- 4.1 Walk Every Locus (hap1 + hap2) in Parallel ----------------------------
+        // ---------------------------- 5.1 Walk Every Locus Needing Reads (hap1 + hap2) in Parallel ----------------------------
         ThreadPool pool(options_.threads);
         std::vector<std::future<std::array<Walk, 2>>> futures;
-        futures.reserve(loci_.size());
-        for (const Locus& locus : loci_) {
-            futures.push_back(pool.submit([&] { return std::array<Walk, 2>{walk_(locus, index, sample, 1), walk_(locus, index, sample, 2)}; }));
+        futures.reserve(needed.size());
+        for (size_t locus : needed) {
+            futures.push_back(pool.submit([&, locus] { return std::array<Walk, 2>{walk_(loci_[locus], index, sample, 1), walk_(loci_[locus], index, sample, 2)}; }));
         }
 
-        // ---------------------------- 4.2 Save Walks and Reads in Locus Order ----------------------------
+        // ---------------------------- 5.2 Save Walks and Reads in Locus Order ----------------------------
         uint8_t used = 0;  // sources of the reads: 1 = unitig walk, 2 = contigs
         size_t collected = 0;
-        for (size_t locus = 0; locus < loci_.size(); ++locus) {
-            const std::array<Walk, 2> walks = futures[locus].get();
+        for (size_t k = 0; k < needed.size(); ++k) {
+            const size_t locus = needed[k];
+            const std::array<Walk, 2> walks = futures[k].get();
             std::map<uint32_t, uint8_t> reads;  // read -> sources: 1 = unitig walk, 2 = contigs
             for (uint8_t hap = 1; hap <= 2; ++hap) {
                 const Walk& walk = walks[hap - 1];
@@ -119,9 +128,9 @@ void GfaMsReads::run() {
         total_reads += collected;
     }
 
-    // ------------------------------------------ 5. Summary ------------------------------------------
+    // ------------------------------------------ 6. Summary ------------------------------------------
     log_stream() << "msreads summary:\n";
-    log_stream() << "  - Loci: " << loci_.size() << '\n';
+    log_stream() << "  - Loci: " << loci_.size() << " (" << needed.size() << " need a co-assembly)\n";
     log_stream() << "  - Reads collected: " << total_reads << '\n';
     log_stream() << "  - Outputs: " << options_.prefix << ".msreads.{loci,samples,unitigs,reads}.tsv\n\n";
 }
@@ -167,14 +176,39 @@ void GfaMsReads::find_loci_() {
         previous = &fragment;
     }
     log_stream() << "  - Gaps between contigs: " << gaps << '\n';
-    log_stream() << "  - Low-confidence intervals: " << loci_.size() - gaps << '\n';
 
-    // ------------------------------------------ 4. Merge Loci ------------------------------------------
+    // ------------------------------------------ 4. Keep Low-Confidence Intervals Away from Gaps ------------------------------------------
+    // A gap takes a haplotype away, so the nodes of the others around it lose its support and only look low-confidence
+    std::unordered_map<uint32_t, std::vector<std::pair<int64_t, int64_t>>> gap_spans;  // component -> gaps
+    for (const Locus& locus : loci_) {
+        if (locus.causes.begin()->second == GAP) gap_spans[locus.component].emplace_back(locus.begin, locus.end);
+    }
+    std::erase_if(loci_, [&](const Locus& locus) {
+        const auto found = gap_spans.find(locus.component);
+        return locus.causes.begin()->second == LOWCONF && found != gap_spans.end() &&
+               std::any_of(found->second.begin(), found->second.end(), [&](const auto& gap) { return gap.first <= locus.end && locus.begin <= gap.second; });
+    });
+    log_stream() << "  - Low-confidence intervals away from gaps: " << loci_.size() - gaps << '\n';
+
+    // ------------------------------------------ 5. Merge Loci ------------------------------------------
     merge_loci_();
     log_stream() << "  - Loci after merging overlaps: " << loci_.size() << "\n\n";
 
-    // ------------------------------------------ 5. Anchor Loci ------------------------------------------
-    anchor_loci_();
+    // ------------------------------------------ 6. Anchor Loci and Find Complete Samples ------------------------------------------
+    // A locus a sample crosses whole keeps its nearest anchors; the others reach --flank out and join the loci they cross
+    anchor_loci_(false);
+    place_haplotypes_();
+    for (size_t count = 0; count != loci_.size();) {  // a joined locus reaches --flank again from its new ends
+        count = loci_.size();
+        anchor_loci_(true);
+        place_haplotypes_();
+    }
+    const size_t complete = std::count_if(loci_.begin(), loci_.end(), [](const Locus& locus) { return !locus.complete.empty(); });
+    const size_t anchored = std::count_if(loci_.begin(), loci_.end(), [](const Locus& locus) { return !locus.left.open() && !locus.right.open(); });
+    log_stream() << "Loci:\n";
+    log_stream() << "  - With a complete sample, no reads needed: " << complete << '\n';
+    log_stream() << "  - Needing reads: " << loci_.size() - complete << '\n';
+    log_stream() << "  - Anchored on both sides: " << anchored << "\n\n";
 }
 
 void GfaMsReads::index_support_() {
@@ -295,10 +329,13 @@ void GfaMsReads::add_lowconf_(const Fragment& fragment) {
     }
 }
 
+// The loci become one, with the outer anchor on each side (an open side stays open).
 void GfaMsReads::absorb_(Locus& into, const Locus& from) {
+    into.begin = std::min(into.begin, from.begin);
     into.end = std::max(into.end, from.end);
     for (const auto& [haplotype, cause] : from.causes) into.causes[haplotype] |= cause;
-    into.right = from.right;
+    if (from.left.open() || (!into.left.open() && from.left.position < into.left.position)) into.left = from.left;
+    if (from.right.open() || (!into.right.open() && from.right.position > into.right.position)) into.right = from.right;
 }
 
 // Intervals of any sample that overlap on the layout describe one region: they become one locus.
@@ -314,8 +351,9 @@ void GfaMsReads::merge_loci_() {
     loci_ = std::move(merged);
 }
 
-void GfaMsReads::anchor_loci_() {
-    log_stream() << "Anchoring loci on nodes shared by every haplotype ...\n";
+// Anchors each locus on its nearest shared nodes, or with extend --flank of shared sequence out; crossing loci join
+void GfaMsReads::anchor_loci_(bool extend) {
+    log_stream() << (extend ? "Extending the anchors of the loci without a complete sample by --flank ...\n" : "Anchoring loci on the nearest nodes shared by every haplotype ...\n");
 
     // ------------------------------------------ 1. Shared Nodes Along the Layout ------------------------------------------
     struct SharedNode {
@@ -349,26 +387,31 @@ void GfaMsReads::anchor_loci_() {
     }
 
     // ------------------------------------------ 2. Walk Outward One Flank ------------------------------------------
-    // --flank
+    // flank bp of shared nodes, or as many as there are; 1 takes the nearest one
+    const uint64_t flank = extend ? options_.flank : 1;
     const auto anchor_beyond = [&](const std::vector<SharedNode>& shared, size_t index, bool leftward) {
         uint64_t trusted = 0;
+        const SharedNode* farthest = nullptr;
         for (; index < shared.size(); index += leftward ? -1 : 1) {
             const SharedNode& node = shared[index];
+            farthest = &node;
             const uint64_t length = static_cast<uint64_t>(node.end - node.begin);
-            if (trusted + length < options_.flank) {
+            if (trusted + length < flank) {
                 trusted += length;
                 continue;
             }
-            const int64_t inside = static_cast<int64_t>(options_.flank - trusted);
+            const int64_t inside = static_cast<int64_t>(flank - trusted);
             const int64_t point = leftward ? node.end - inside : node.begin + inside - 1;
             return Anchor{node.vertex, static_cast<uint32_t>(point - node.begin), point};
         }
-        return Anchor{};
+        if (!farthest) return Anchor{};  // no shared node on this side
+        const int64_t point = leftward ? farthest->begin : farthest->end - 1;  // the outer end of the farthest one
+        return Anchor{farthest->vertex, static_cast<uint32_t>(point - farthest->begin), point};
     };
     // ------------------------------------------ 3. Place Left and Right Anchors ------------------------------------------
     for (Locus& locus : loci_) {
         const auto found = shared_nodes.find(locus.component);
-        if (found == shared_nodes.end()) continue;
+        if (found == shared_nodes.end() || (extend && !locus.complete.empty())) continue;
         const std::vector<SharedNode>& shared = found->second;
 
         size_t left = std::upper_bound(shared.begin(), shared.end(), locus.begin,
@@ -382,19 +425,58 @@ void GfaMsReads::anchor_loci_() {
     }
 
     // ------------------------------------------ 4. Join Loci with Crossing Anchors ------------------------------------------
+    const auto from = [](const Locus& locus) { return locus.left.open() ? INT64_MIN : locus.left.position; };
+    const auto to = [](const Locus& locus) { return locus.right.open() ? INT64_MAX : locus.right.position; };
+    std::sort(loci_.begin(), loci_.end(), [&](const Locus& a, const Locus& b) {
+        return std::make_tuple(a.component, from(a), a.begin) < std::make_tuple(b.component, from(b), b.begin);
+    });
     std::vector<Locus> merged;
     for (Locus& locus : loci_) {
-        const bool crossing = !merged.empty() && merged.back().component == locus.component &&
-            (merged.back().right.open() || locus.left.open() || locus.left.position <= merged.back().right.position);
-        if (crossing) absorb_(merged.back(), locus);
+        if (!merged.empty() && merged.back().component == locus.component && from(locus) <= to(merged.back())) absorb_(merged.back(), locus);
         else merged.push_back(std::move(locus));
     }
     loci_ = std::move(merged);
+    log_stream() << "  - Loci after joining crossing anchors: " << loci_.size() << "\n\n";
+}
 
-    // ------------------------------------------ 5. Report ------------------------------------------
-    const size_t anchored = std::count_if(loci_.begin(), loci_.end(), [](const Locus& locus) { return !locus.left.open() && !locus.right.open(); });
-    log_stream() << "  - Loci after joining crossing anchors: " << loci_.size() << '\n';
-    log_stream() << "  - Loci anchored on both sides: " << anchored << "\n\n";
+// The first and last contig of each haplotype across each locus, and the samples crossing it whole on one contig
+void GfaMsReads::place_haplotypes_() {
+    const auto layout_end = [](const Fragment& fragment) { return fragment.layout_start + static_cast<int64_t>(fragment.length); };
+    const auto crosses = [&](const Fragment& fragment, const Locus& locus) {  // as msfix places a haplotype, from anchor to anchor
+        if (locus.left.open() || locus.right.open() || locus.begin < fragment.layout_start || locus.end > layout_end(fragment)) return false;
+        const auto index = [&](const Anchor& anchor) -> int64_t {  // position of the anchor on the contig, -1 when absent
+            const auto it = std::lower_bound(fragment.vertex_index.begin(), fragment.vertex_index.end(), std::make_pair(anchor.vertex, 0u));
+            return it != fragment.vertex_index.end() && it->first == anchor.vertex ? static_cast<int64_t>(it->second) : -1;
+        };
+        const int64_t first = index(locus.left), last = index(locus.right);
+        if (first < 0 || last < first) return false;
+        const auto bp = [&](int64_t position) { return static_cast<uint64_t>(std::clamp<int64_t>(position - fragment.layout_start, 0, fragment.length)); };
+        return fragment.path_bp[first + 1] <= bp(locus.begin) && bp(locus.end) <= fragment.path_bp[last];  // anchors outside the locus
+    };
+    std::unordered_map<uint32_t, std::vector<uint32_t>> contigs;  // component -> its contigs
+    for (uint32_t i = 0; i < fragments_.size(); ++i) {
+        if (fragments_[i].eligible && fragments_[i].hap >= 1 && fragments_[i].hap <= 2) contigs[fragments_[i].component].push_back(i);
+    }
+
+    for (Locus& locus : loci_) {
+        locus.contigs.clear();
+        locus.complete.clear();
+        for (uint32_t contig : contigs[locus.component]) {
+            const Fragment& fragment = fragments_[contig];
+            if (layout_end(fragment) < locus.begin || fragment.layout_start > locus.end) continue;
+            auto& [left, right] = locus.contigs.try_emplace({fragment.sample, fragment.hap}, contig, contig).first->second;
+            if (fragment.layout_start < fragments_[left].layout_start) left = contig;
+            if (layout_end(fragment) > layout_end(fragments_[right])) right = contig;
+        }
+        std::map<std::string, uint32_t> whole;  // sample -> haplotypes crossing the locus whole, in the order of the rows
+        for (const auto& [haplotype, ends] : locus.contigs) {
+            const Fragment& contig = fragments_[ends.first];
+            if (!locus.causes.count(haplotype) && ends.first == ends.second && crosses(contig, locus)) ++whole[haplotype.first];
+        }
+        for (const auto& [sample, haps] : whole) {
+            if (haps == 2) locus.complete.push_back(sample);
+        }
+    }
 }
 
 
@@ -712,29 +794,14 @@ void GfaMsReads::add_contig_reads_(const Locus& locus, size_t index, const Sampl
 // ================================================= Output =================================================
 void GfaMsReads::save_loci_() const {
     static const char* type_names[] = {"normal", "gap", "lowconf", "gap,lowconf"};  // by GAP | LOWCONF
-    const auto layout_end = [](const Fragment& fragment) { return fragment.layout_start + static_cast<int64_t>(fragment.length); };
-    std::unordered_map<uint32_t, std::vector<uint32_t>> contigs;  // component -> its contigs
-    for (uint32_t i = 0; i < fragments_.size(); ++i) {
-        if (fragments_[i].eligible && fragments_[i].hap >= 1 && fragments_[i].hap <= 2) contigs[fragments_[i].component].push_back(i);
-    }
-
     SAVE out(options_.prefix + ".msreads.loci.tsv");
-    out.save("locus\tcomponent\tlayout_beg\tlayout_end\tleft_anchor\tright_anchor\tspan_bp\tsample\thap\ttype\tleft\tright\n");
+    out.save("locus\tcomponent\tlayout_beg\tlayout_end\tleft_anchor\tright_anchor\tspan_bp\tcomplete\tsample\thap\ttype\tleft\tright\n");
     for (size_t i = 0; i < loci_.size(); ++i) {
         const Locus& locus = loci_[i];
         const std::string span = locus.left.open() || locus.right.open() ? "." : std::to_string(locus.right.position - locus.left.position);
         const std::string key = std::to_string(i + 1) + '\t' + std::to_string(locus.component) + '\t' + std::to_string(locus.begin) + '\t' +
-            std::to_string(locus.end) + '\t' + anchor_name_(locus.left) + '\t' + anchor_name_(locus.right) + '\t' + span + '\t';
-
-        std::map<Haplotype, std::pair<uint32_t, uint32_t>> haps;  // haplotype -> leftmost and rightmost contigs
-        for (uint32_t contig : contigs[locus.component]) {
-            const Fragment& fragment = fragments_[contig];
-            if (layout_end(fragment) < locus.begin || fragment.layout_start > locus.end) continue;
-            auto& [left, right] = haps.try_emplace({fragment.sample, fragment.hap}, contig, contig).first->second;
-            if (fragment.layout_start < fragments_[left].layout_start) left = contig;
-            if (layout_end(fragment) > layout_end(fragments_[right])) right = contig;
-        }
-        for (const auto& [haplotype, ends] : haps) {
+            std::to_string(locus.end) + '\t' + anchor_name_(locus.left) + '\t' + anchor_name_(locus.right) + '\t' + span + '\t' + join(locus.complete) + '\t';
+        for (const auto& [haplotype, ends] : locus.contigs) {
             const auto cause = locus.causes.find(haplotype);
             out.save(
                 key + haplotype.first + '\t' + std::to_string(haplotype.second) + '\t' + type_names[cause == locus.causes.end() ? 0 : cause->second] + '\t' +

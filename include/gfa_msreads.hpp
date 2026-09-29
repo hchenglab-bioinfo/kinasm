@@ -15,9 +15,9 @@
  *                                           MISASSEMBLY READS START
  * ================================================================================================================= */
 // Extracts, for every sample, the reads of low-confidence loci of the final collapsed graph.
-//   1.    Loci: Gap and low-confidence windows between the contigs of one haplotype.
-//   2. Anchors: On each side of a locus, extend --flank bp outward, taking the farthest node still shared by all haplotypes in the component.
-//   3.   Reads: All of the reads which are located in the gap/low-confidence region.
+//   1.    Loci: Gap and low-confidence windows between the contigs of one haplotype; no low-confidence window is kept where a gap lies.
+//   2. Anchors: On each side of a locus, the nearest node shared by all haplotypes in the component; a locus that no sample crosses whole on both haplotypes reaches --flank bp further out.
+//   3.   Reads: All of the reads which are located in the gap/low-confidence region, for the loci no sample is complete in.
 class GfaMsReads : public GfaGapfill {
 public:
     explicit GfaMsReads(MsReadsOpts options);
@@ -26,7 +26,7 @@ public:
 
 private:
     /**
-     * One bp inside a shared node (collapse graph), --flank bp outside the locus; a locus has one on each side.
+     * One bp inside a shared node (collapse graph) next to the locus, or --flank bp outside it when the locus needs reads; a locus has one on each side.
      * The reads between the left and right anchors are the reads collected for the locus.
      *
      * Example: left anchor = {vertex=s1, offset=500,000, position=5,000,000}
@@ -48,6 +48,8 @@ private:
         int64_t begin{0}, end{0};  // layout interval
         std::map<Haplotype, uint8_t> causes;  // haplotype -> GAP | LOWCONF found on it
         Anchor left, right;
+        std::map<Haplotype, std::pair<uint32_t, uint32_t>> contigs;  // haplotype -> its first and last contig across the locus
+        std::vector<std::string> complete;  // samples whose two haplotypes cross the locus whole: msfix fills the others from them, so no reads are needed
     };
 
     /**
@@ -143,7 +145,8 @@ private:
     void add_gap_(const Fragment& left, const Fragment& right);
     void add_lowconf_(const Fragment& fragment);
     void merge_loci_();
-    void anchor_loci_();
+    void anchor_loci_(bool extend);
+    void place_haplotypes_();
     static void absorb_(Locus& into, const Locus& from);
 
     // ================================================= Reads =================================================

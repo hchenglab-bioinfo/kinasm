@@ -18,7 +18,9 @@ extern "C" {
 }
 
 
+// The SN of a sample haplotype; none for a co-assembly, which is no haplotype of a sample
 uint32_t GfaGapfillMisassembly::source_id_(const GfaGapfill::Fragment& fragment) const {
+    if (is_coassembly_sample(fragment.sample)) return UINT32_MAX;
     const std::string name = fragment.sample + ".hap" + std::to_string(fragment.hap);
     const auto found = graph_.source_ids_.find(name);
     return found == graph_.source_ids_.end() ? UINT32_MAX : found->second;
@@ -123,7 +125,7 @@ void GfaGapfillMisassembly::find_terminals_() {
         const GfaGapfill::Fragment& fragment = graph_.fragments_[fragment_id];
         const uint32_t required_support = required_haplotype_support_(fragment.component);
         const uint32_t count = static_cast<uint32_t>(fragment.vertices.size());
-        if (required_support == 0 || count == 0) continue;
+        if (required_support == 0 || count == 0 || is_coassembly_sample(fragment.sample)) continue;
 
         const auto has_low_support = [&](uint32_t pos) {
             return node_support_(fragment, Vertex::get_segment_id(fragment.vertices[pos])) < required_support;
@@ -431,7 +433,7 @@ void GfaGapfillMisassembly::confirm_terminals_(const std::vector<uint32_t>& refe
         terminal.coverage = terminal.sequence.empty() ? 0.0 :
             std::min(1.0, static_cast<double>(best_bp) / terminal.sequence.size());
         terminal.target_component = best_component;
-        terminal.confirmed = terminal.coverage >= graph_.params_.ms_sim;
+        terminal.confirmed = terminal.coverage >= graph_.params_.min_jaccard;
         confirmed += terminal.confirmed;
 
         if (!terminal.confirmed) {
