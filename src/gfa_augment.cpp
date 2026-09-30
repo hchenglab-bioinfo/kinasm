@@ -136,14 +136,14 @@ GfaAugmenter::Stats GfaAugmenter::read_vcfs_(
                     if (call.ploidy == 1) {
                         id = sample_ids[call.sample];
                         if (id == UINT32_MAX) {
-                            id = sample_ids[call.sample] = intern_sample_(samples[call.sample]);
+                            id = sample_ids[call.sample] = SN_id_or_add_(samples[call.sample]);
                         }
                     } else {
                         std::vector<uint32_t>& ids = haplotype_ids[call.sample];
                         if (ids.size() <= call.haplotype) ids.resize(call.haplotype + 1, UINT32_MAX);
                         id = ids[call.haplotype];
                         if (id == UINT32_MAX) {
-                            id = ids[call.haplotype] = intern_sample_(
+                            id = ids[call.haplotype] = SN_id_or_add_(
                                 samples[call.sample] + ".hap" + std::to_string(call.haplotype + 1)
                             );
                         }
@@ -319,14 +319,14 @@ void GfaAugmenter::connect_alt_nodes_(const SegReplace::Expander& expander) {
     rebuild_after_edits();
 }
 
-void GfaAugmenter::rename_alt_nodes_() {
+void GfaAugmenter::rename_alt_nodes_(const std::string& prefix) {
     uint64_t serial = 1;
     for (AltNode& alt : alt_nodes_) {
         GfaNode& node = nodes_[alt.alt_sid];
         if (node.deleted) continue;
 
         std::string name;
-        do { name = "A" + std::to_string(serial++); }
+        do { name = prefix + "A" + std::to_string(serial++); }
         while (name_to_id_map_.find(name) != name_to_id_map_.end());
         name_to_id_map_.erase(node.name);
         node.name = name;

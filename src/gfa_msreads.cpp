@@ -205,9 +205,10 @@ void GfaMsReads::find_loci_() {
     }
     const size_t complete = std::count_if(loci_.begin(), loci_.end(), [](const Locus& locus) { return !locus.complete.empty(); });
     const size_t anchored = std::count_if(loci_.begin(), loci_.end(), [](const Locus& locus) { return !locus.left.open() && !locus.right.open(); });
-    log_stream() << "Loci:\n";
+    log_stream() << "Summarizing the loci ...\n";
+    log_stream() << "  - Loci: " << loci_.size() << '\n';
     log_stream() << "  - With a complete sample, no reads needed: " << complete << '\n';
-    log_stream() << "  - Needing reads: " << loci_.size() - complete << '\n';
+    log_stream() << "  - Needing reads for a co-assembly: " << loci_.size() - complete << '\n';
     log_stream() << "  - Anchored on both sides: " << anchored << "\n\n";
 }
 
@@ -442,16 +443,16 @@ void GfaMsReads::anchor_loci_(bool extend) {
 // The first and last contig of each haplotype across each locus, and the samples crossing it whole on one contig
 void GfaMsReads::place_haplotypes_() {
     const auto layout_end = [](const Fragment& fragment) { return fragment.layout_start + static_cast<int64_t>(fragment.length); };
-    const auto crosses = [&](const Fragment& fragment, const Locus& locus) {  // as msfix places a haplotype, from anchor to anchor
-        if (locus.left.open() || locus.right.open() || locus.begin < fragment.layout_start || locus.end > layout_end(fragment)) return false;
+    const auto crosses = [&](const Fragment& fragment, const Locus& locus) {  // as msfix places a haplotype: from anchor to anchor, or to the contig end on an open side
+        if (locus.begin < fragment.layout_start || locus.end > layout_end(fragment)) return false;
         const auto index = [&](const Anchor& anchor) -> int64_t {  // position of the anchor on the contig, -1 when absent
             const auto it = std::lower_bound(fragment.vertex_index.begin(), fragment.vertex_index.end(), std::make_pair(anchor.vertex, 0u));
             return it != fragment.vertex_index.end() && it->first == anchor.vertex ? static_cast<int64_t>(it->second) : -1;
         };
-        const int64_t first = index(locus.left), last = index(locus.right);
+        const int64_t first = locus.left.open() ? 0 : index(locus.left), last = locus.right.open() ? static_cast<int64_t>(fragment.vertices.size()) - 1 : index(locus.right);
         if (first < 0 || last < first) return false;
         const auto bp = [&](int64_t position) { return static_cast<uint64_t>(std::clamp<int64_t>(position - fragment.layout_start, 0, fragment.length)); };
-        return fragment.path_bp[first + 1] <= bp(locus.begin) && bp(locus.end) <= fragment.path_bp[last];  // anchors outside the locus
+        return (locus.left.open() || fragment.path_bp[first + 1] <= bp(locus.begin)) && (locus.right.open() || bp(locus.end) <= fragment.path_bp[last]);  // anchors outside the locus
     };
     std::unordered_map<uint32_t, std::vector<uint32_t>> contigs;  // component -> its contigs
     for (uint32_t i = 0; i < fragments_.size(); ++i) {
@@ -508,7 +509,7 @@ void GfaMsReads::load_reads_from_ctg_(const std::vector<std::string>& paths) {
             const auto found = sample_index.find(sample);
             if (found == sample_index.end()) continue;
 
-            // Collapse puts "<sample>." before the read names when it namespaces the segments
+            // Collapse puts "<sample>." before the read names, as before the segment names
             if (read.size() > sample.size() && read.starts_with(sample) && read[sample.size()] == '.') read.erase(0, sample.size() + 1);
             contig_rows_[found->second][contig].emplace_back(std::move(read), Placement{0, contig_begin, contig_end, reverse});
             ++rows;

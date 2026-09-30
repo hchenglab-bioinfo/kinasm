@@ -202,7 +202,7 @@ void run_collapse(int argc, char** argv, const std::string& command_line)
         G.disable_repeat_mask();
         G.set_opts(graph_alignment_options(cfg));
         G.set_complex_marking(false);
-        cur_gfa_files = G.collapse_samples(options);
+        cur_gfa_files = G.build_ctg_graph(options);
     } else {
         cur_gfa_files = std::move(cfg.collapse.input.utgFiles);
         cur_gfa_names = std::move(cfg.collapse.input.sampleNames);
@@ -429,7 +429,7 @@ void run_gapfill(int argc, char** argv, const std::string& command_line)
         collapser.rebuild_component_paths();
         const std::string collapse_prefix = cfg.gapfill.prefix + ".gapfill.recollapse";
         protect_gapfill_input(collapse_prefix + ".gfa");
-        relocated = collapser.collapse_contigs(source_components, GfaCtgCollapser::ContigTarget::away_from, collapse_prefix);
+        relocated = collapser.place_contigs(source_components, GfaCtgCollapser::ContigTarget::away_from, collapse_prefix);
         input = collapse_prefix + ".gfa";
         collapser.save_to_disk(input, true, false, true, command_line);
         intermediate_gfas.push_back(input);

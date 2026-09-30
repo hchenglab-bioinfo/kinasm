@@ -13,6 +13,7 @@ struct Contig {
     int64_t start{0};
     bool reverse{false};
     std::string name, sample, first_vertex, last_vertex;
+    bool relay{false};  // two co-assembled contigs relayed: a bridge, not drawn
 };
 
 struct Connection {

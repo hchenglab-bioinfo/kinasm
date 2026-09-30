@@ -3977,28 +3977,32 @@ void help_msreads(char** argv, bool advanced) {
     hp.line("-m, --map", "FILE ...", "all .map files from collapse, including <prefix>.reads.map");
     hp.line("-p, --prefix", "STR", "output prefix [" + MsReadsOpts().prefix + "]");
     hp.note(" * <prefix>.msreads.loci.tsv: the regions found and their boundaries");
-    hp.note(" * complete in it: samples whose two haplotypes cross the region whole; gapfill fills the others from them, so no reads are taken");
+    hp.note(" * complete in it: samples whose two haplotypes cross the region whole; msfix and gapfill fill the others from them, so no reads are taken");
     hp.note(" * <prefix>.msreads.samples.tsv: for each region needing a co-assembly, sample and haplotype, where the reads came from");
     hp.note(" * <prefix>.msreads.unitigs.tsv: the unitigs used for each region needing a co-assembly");
     hp.note(" * <prefix>.msreads.reads.tsv: the read names of each region needing a co-assembly, per sample");
 
     hp.blank();
 
-    hp.section("Region detection options");
-    hp.line("--min_haps", "INT|auto", "a node seen in fewer than INT haplotypes is low-confidence [auto]");
-    hp.note(" * auto: 2 when a chromosome has 3-4 haplotypes, 3 when it has more, off with 1-2");
-    hp.line("--win", "INT", "scan contigs with windows of INT bp [" + format_size_arg_(MsReadsOpts().win) + "]");
-    hp.line("--step", "INT", "move the window by INT bp each step [" + format_size_arg_(MsReadsOpts().step) + "]");
-    hp.line("--frac", "FLOAT", "a window is low-confidence when low-confidence nodes cover FLOAT of --win [" + format_double_(MsReadsOpts().frac) + "]");
-    hp.line("--flank", "INT", "extend a region needing reads by INT bp of sequence shared by all haplotypes [" + format_size_arg_(MsReadsOpts().flank) + "]");
-    hp.line("--min_contig", "INT", "ignore contigs shorter than INT bp [" + format_size_arg_(MsReadsOpts().min_contig) + "]");
-    if (advanced) hp.line("--min_node", "INT", "nodes shorter than INT bp are not used as region boundaries [" + std::to_string(MsReadsOpts().min_node) + "]");
+    hp.section("Low-confidence search options");
+    hp.line("--min_haps", "INT|auto", "a node is weakly supported when fewer than INT haplotypes pass through it [auto]");
+    hp.note(" * auto: 2 when the chromosome has 3-4 haplotypes, 3 when it has more; no search with 1-2");
+    hp.line("--win", "INT", "each contig is checked in windows of INT bp [" + format_size_arg_(MsReadsOpts().win) + "]");
+    hp.line("--step", "INT", "each window starts INT bp after the one before [" + format_size_arg_(MsReadsOpts().step) + "]");
+    hp.line("--frac", "FLOAT", "a window is low-confidence when weakly supported nodes make up at least FLOAT of it [" + format_double_(MsReadsOpts().frac) + "]");
+
+    hp.blank();
+
+    hp.section("Region options");
+    hp.line("--min_contig", "INT", "contigs shorter than INT bp are left out; give msfix and gapfill the same value [" + format_size_arg_(MsReadsOpts().min_contig) + "]");
+    hp.line("--flank", "INT", "a region that needs reads is widened on each side by INT bp that all haplotypes share, so its co-assembly overlaps them [" + format_size_arg_(MsReadsOpts().flank) + "]");
+    if (advanced) hp.line("--min_node", "INT", "a node shorter than INT bp never marks the edge of a region [" + std::to_string(MsReadsOpts().min_node) + "]");
 
     hp.blank();
 
     hp.section("Read collection options");
-    hp.line("--min_reads", "INT", "place a region boundary on a unitig only when at least INT reads support it [" + std::to_string(MsReadsOpts().min_reads) + "]");
-    if (advanced) hp.line("--slack", "INT", "also keep unitig paths up to INT bp longer than the shortest one [" + format_size_arg_(MsReadsOpts().slack) + "]");
+    hp.line("--min_reads", "INT", "the edge of a region is placed on a unitig only when at least INT reads agree on it [" + std::to_string(MsReadsOpts().min_reads) + "]");
+    if (advanced) hp.line("--slack", "INT", "unitig paths up to INT bp longer than the shortest one are kept too [" + format_size_arg_(MsReadsOpts().slack) + "]");
 
     hp.blank();
 
@@ -4028,19 +4032,21 @@ AppConfig main_msreads(int argc, char** argv) {
         {"map",        required_argument, nullptr, 'm'},
         {"prefix",     required_argument, nullptr, 'p'},
 
-        {"min_contig", required_argument, nullptr, 1001},
-        {"min_haps",   required_argument, nullptr, 1002},
-        {"win",        required_argument, nullptr, 1003},
-        {"step",       required_argument, nullptr, 1004},
-        {"frac",       required_argument, nullptr, 1005},
-        {"flank",      required_argument, nullptr, 1006},
-        {"min_node",   required_argument, nullptr, 1007},
-        {"slack",      required_argument, nullptr, 2001},
-        {"min_reads",  required_argument, nullptr, 2002},
+        {"min_haps",   required_argument, nullptr, 1001},
+        {"win",        required_argument, nullptr, 1002},
+        {"step",       required_argument, nullptr, 1003},
+        {"frac",       required_argument, nullptr, 1004},
 
-        {"lift_hops",      required_argument, nullptr, 3001},
-        {"lift_branch",    required_argument, nullptr, 3002},
-        {"lift_max_steps", required_argument, nullptr, 3003},
+        {"min_contig", required_argument, nullptr, 2001},
+        {"flank",      required_argument, nullptr, 2002},
+        {"min_node",   required_argument, nullptr, 2003},
+
+        {"min_reads",  required_argument, nullptr, 3001},
+        {"slack",      required_argument, nullptr, 3002},
+
+        {"lift_hops",      required_argument, nullptr, 4001},
+        {"lift_branch",    required_argument, nullptr, 4002},
+        {"lift_max_steps", required_argument, nullptr, 4003},
 
         {"threads",    required_argument, nullptr, 't'},
         {"help",       no_argument,       nullptr, 'h'},
@@ -4073,51 +4079,51 @@ AppConfig main_msreads(int argc, char** argv) {
                 break;
             }
             case 1001: {
-                cfg.msreads.min_contig = parse_size_arg_u64_(optarg, argc, argv, optind, "--min_contig");
-                break;
-            }
-            case 1002: {
                 cfg.msreads.min_haps = std::string(optarg) == "auto" ? 0 :
                     parse_size_arg_u32_(optarg, argc, argv, optind, "--min_haps");
                 break;
             }
-            case 1003: {
+            case 1002: {
                 cfg.msreads.win = parse_size_arg_u64_(optarg, argc, argv, optind, "--win");
                 break;
             }
-            case 1004: {
+            case 1003: {
                 cfg.msreads.step = parse_size_arg_u64_(optarg, argc, argv, optind, "--step");
                 break;
             }
-            case 1005: {
+            case 1004: {
                 cfg.msreads.frac = std::stod(optarg);
                 break;
             }
-            case 1006: {
-                cfg.msreads.flank = parse_size_arg_u64_(optarg, argc, argv, optind, "--flank");
-                break;
-            }
-            case 1007: {
-                cfg.msreads.min_node = parse_size_arg_u32_(optarg, argc, argv, optind, "--min_node");
-                break;
-            }
             case 2001: {
-                cfg.msreads.slack = parse_size_arg_u64_(optarg, argc, argv, optind, "--slack");
+                cfg.msreads.min_contig = parse_size_arg_u64_(optarg, argc, argv, optind, "--min_contig");
                 break;
             }
             case 2002: {
-                cfg.msreads.min_reads = parse_size_arg_u32_(optarg, argc, argv, optind, "--min_reads");
+                cfg.msreads.flank = parse_size_arg_u64_(optarg, argc, argv, optind, "--flank");
+                break;
+            }
+            case 2003: {
+                cfg.msreads.min_node = parse_size_arg_u32_(optarg, argc, argv, optind, "--min_node");
                 break;
             }
             case 3001: {
-                cfg.msreads.lift.hops = static_cast<int>(parse_size_arg_u32_(optarg, argc, argv, optind, "--lift_hops"));
+                cfg.msreads.min_reads = parse_size_arg_u32_(optarg, argc, argv, optind, "--min_reads");
                 break;
             }
             case 3002: {
+                cfg.msreads.slack = parse_size_arg_u64_(optarg, argc, argv, optind, "--slack");
+                break;
+            }
+            case 4001: {
+                cfg.msreads.lift.hops = static_cast<int>(parse_size_arg_u32_(optarg, argc, argv, optind, "--lift_hops"));
+                break;
+            }
+            case 4002: {
                 cfg.msreads.lift.branch = parse_size_arg_u32_(optarg, argc, argv, optind, "--lift_branch");
                 break;
             }
-            case 3003: {
+            case 4003: {
                 cfg.msreads.lift.max_steps = parse_size_arg_u32_(optarg, argc, argv, optind, "--lift_max_steps");
                 break;
             }
@@ -4152,7 +4158,7 @@ void help_msfix(char** argv, bool advanced) {
     HelpPrinter hp;
     std::cerr
         << "Usage: " << argv[0] << " " << argv[1] << " -g FILE -l FILE -a FILE [options]\n\n"
-        << "Collapse the co-assemblies of the msreads regions into the graph as bridges for gapfill, and replace the low-confidence stretches with them.\n";
+        << "Collapse the co-assemblies of the msreads regions into the graph as bridges for gapfill, and replace the low-confidence stretches by complete haplotypes or co-assemblies.\n";
 
     hp.blank();
 
@@ -4165,7 +4171,7 @@ void help_msfix(char** argv, bool advanced) {
     hp.note(" * <prefix>.msfix.{gfa,noseq.gfa}: the patched graph, for gapfill");
     hp.note(" * <prefix>.msfix.{collapse.map,paf,all.paf}: the co-assembled contigs collapsed into the graph, kept as P lines coasm<locus>.h<hap>tg<number>l");
     hp.note(" * two co-assembled contigs that run on into each other, each more than --ctg_side past the other, also relay as P line <first>_<second>");
-    hp.note(" * <prefix>.msfix.tsv: each low-confidence stretch, the co-assembled contig replacing it, and its status");
+    hp.note(" * <prefix>.msfix.tsv: each low-confidence stretch, the contig replacing it, and its status");
 
     hp.blank();
 
@@ -4250,12 +4256,12 @@ AppConfig main_msfix(int argc, char** argv) {
         {"trim_ovlp",     required_argument, nullptr, 2008},
 
         {"min_jaccard",   required_argument, nullptr, 3001},
-        {"ctg_side",      required_argument, nullptr, 3002},
-        {"min_eq",        required_argument, nullptr, 3003},
-        {"max_iters",     required_argument, nullptr, 3004},
-        {"abnormal_cut",  required_argument, nullptr, 3005},
-        {"min_trans_len", required_argument, nullptr, 3006},
-        {"flank",         required_argument, nullptr, 3007},
+        {"flank",         required_argument, nullptr, 3002},
+        {"ctg_side",      required_argument, nullptr, 3003},
+        {"min_eq",        required_argument, nullptr, 3004},
+        {"max_iters",     required_argument, nullptr, 3005},
+        {"abnormal_cut",  required_argument, nullptr, 3006},
+        {"min_trans_len", required_argument, nullptr, 3007},
 
         {"threads",       required_argument, nullptr, 't'},
         {"help",          no_argument,       nullptr, 'h'},
@@ -4347,27 +4353,27 @@ AppConfig main_msfix(int argc, char** argv) {
                 break;
             }
             case 3002: {
-                cfg.collapse.ctg_side_len = parse_size_arg_u32_(optarg, argc, argv, optind, "--ctg_side");
+                cfg.msfix.flank = parse_size_arg_u64_(optarg, argc, argv, optind, "--flank");
                 break;
             }
             case 3003: {
-                cfg.collapse.min_eqs = {std::stoi(optarg)};
+                cfg.collapse.ctg_side_len = parse_size_arg_u32_(optarg, argc, argv, optind, "--ctg_side");
                 break;
             }
             case 3004: {
-                cfg.collapse.max_iters = parse_size_arg_u16_(optarg, argc, argv, optind, "--max_iters");
+                cfg.collapse.min_eqs = {std::stoi(optarg)};
                 break;
             }
             case 3005: {
-                parse_abnormal_seg_(optarg, cfg.collapse);
+                cfg.collapse.max_iters = parse_size_arg_u16_(optarg, argc, argv, optind, "--max_iters");
                 break;
             }
             case 3006: {
-                cfg.collapse.min_trans_len = parse_size_arg_u32_(optarg, argc, argv, optind, "--min_trans_len");
+                parse_abnormal_seg_(optarg, cfg.collapse);
                 break;
             }
             case 3007: {
-                cfg.msfix.flank = parse_size_arg_u64_(optarg, argc, argv, optind, "--flank");
+                cfg.collapse.min_trans_len = parse_size_arg_u32_(optarg, argc, argv, optind, "--min_trans_len");
                 break;
             }
             case 't': {

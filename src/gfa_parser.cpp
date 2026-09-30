@@ -132,7 +132,7 @@ bool GfaGraph::input_segment_names_need_namespace_(
             if (grouped) {
                 const std::string key = std::to_string(duplicate_groups[file_id]) + '\t' + name;
                 if (!grouped_names.insert(key).second) {
-                    error_stream() << "Duplicate segment name '" << name << "' within contig sample " << (duplicate_groups[file_id] + 1) << "\n";
+                    error_stream() << "Duplicate segment name '" << name << "' in '" << filenames[first_file.at(name)] << "' and '" << filenames[file_id] << "'\n";
                     std::exit(1);
                 }
             }
@@ -546,7 +546,7 @@ bool GfaGraph::parseSLine(std::stringstream& ss, const std::string& sample_name)
         GfaAuxParser::delete_aux_tag(aux_vec, pSN);
     }
 
-    uint32_t file_sample_id = intern_sample_(sample_name);
+    uint32_t file_sample_id = SN_id_or_add_(sample_name);
     if (file_sample_id != UINT32_MAX) {
         sample_ids.push_back(file_sample_id);
         has_node_source_tag_ = true;
@@ -2376,7 +2376,7 @@ void GfaGraph::printArcIndex() const {
 
 
 // Used to identify samples from S-line tags and -n/--name, and to manage sample ID mappings. (v0.1.3-r9 2026-06-03)
-uint32_t GfaGraph::intern_sample_(const std::string& name) {
+uint32_t GfaGraph::SN_id_or_add_(const std::string& name) {
     if (name.empty()) return UINT32_MAX;
 
     auto it = sample_name_to_id_.find(name);
@@ -2395,7 +2395,7 @@ std::vector<uint32_t> GfaGraph::parse_sample_csv_(const std::string& csv) {
 
     while (std::getline(ss, x, ',')) {
         if (x.empty()) continue;
-        uint32_t id = intern_sample_(x);
+        uint32_t id = SN_id_or_add_(x);
         if (id != UINT32_MAX) ids.push_back(id);
     }
 

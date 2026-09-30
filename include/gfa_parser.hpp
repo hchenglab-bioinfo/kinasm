@@ -258,7 +258,7 @@ protected:  // Functions will be used in SN Tag.
     bool has_node_source_tag_{false};
 
     // Used to identify samples from S-line tags and -n/--name, and to manage sample ID mappings. (v0.1.3-r9 2026-06-03)
-    uint32_t intern_sample_(const std::string& name);
+    uint32_t SN_id_or_add_(const std::string& name);
 
     std::vector<uint32_t> parse_sample_csv_(const std::string& csv); 
     std::string sample_ids_to_csv_(const std::vector<uint32_t>& ids) const;

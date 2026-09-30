@@ -54,7 +54,7 @@ protected:
     uint32_t materialized_vertex_(SegReplace::Seg interval) const;
     void annotate_ref_nodes_(const SegReplace::Expander& expander);
     void connect_alt_nodes_(const SegReplace::Expander& expander);
-    void rename_alt_nodes_();
+    void rename_alt_nodes_(const std::string& prefix = "");  // A<n>, after the prefix
     void run_augment_pipeline_(const std::string& prefix);
 
     std::vector<std::vector<VariantInput>> variants_;

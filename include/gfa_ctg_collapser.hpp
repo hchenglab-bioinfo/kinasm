@@ -22,7 +22,7 @@ class GfaCtgCollapser : public GfaCollapser {
 public:
     using GfaCollapser::GfaCollapser;
 
-    void load_ctgs(
+    void load_haplotypes(
         const std::vector<std::string>& hap1_files,
         const std::vector<std::string>& hap2_files,
         const std::vector<std::string>& sample_names,
@@ -30,7 +30,7 @@ public:
         bool map_original_names = false
     );
 
-    void collapse_ctgs(
+    void merge_haplotypes(
         const std::vector<std::string>& vcf_files,
         const std::string& prefix,
         double min_anchor_coverage,
@@ -38,22 +38,25 @@ public:
         bool anchor_only
     );
 
-    std::vector<std::string> collapse_samples(const CollapseOpts& options) const;
+    std::vector<std::string> build_ctg_graph(const CollapseOpts& options) const;
 
     void rebuild_component_paths();
 
     // Normalize repeat-only bubbles from the final contig P-lines.
     size_t normalize_repeat_paths(const CollapseOpts& options, BubbleOpts bubble_options);
 
-    // Where collapse_contigs sends a contig, given a component: into it, or anywhere but there
+    // Where place_contigs sends a contig, given a component: into it, or anywhere but there
     enum class ContigTarget { into, away_from };
-    // Contig P line -> [begin, end) on the backbone of the component it goes into
-    using Windows = std::unordered_map<std::string, std::pair<uint64_t, uint64_t>>;
+    // Windows on the layout of a component (bp along its backbone): backbones and side stretches are cut to them alike
+    struct Windows {
+        std::unordered_map<std::string, std::pair<int64_t, int64_t>> queries;  // contig to place -> [begin, end)
+        std::unordered_map<std::string, std::pair<int64_t, bool>> layout;  // contig P line -> origin, and whether it runs against the layout: base x lies at origin + x, or at origin - 1 - x
+    };
 
-    // Collapses extra contigs, used in the misassembled contig ends and co-assembled contigs.
-    std::unordered_set<std::string> collapse_contigs(
+    // Places extra contigs, used in the misassembled contig ends and co-assembled contigs.
+    std::unordered_set<std::string> place_contigs(
         const std::unordered_map<std::string, uint32_t>& components,
-        ContigTarget target,
+        ContigTarget direction,
         const std::string& prefix,
         const Windows* windows = nullptr
     );
@@ -100,17 +103,18 @@ private:
         uint32_t beg{0}, end{0};
     };
 
-    struct ComponentBackbone {
+    // A path to align: a backbone, a slice of one, a side stretch, or a contig to place
+    struct AlignedPath {
         std::string name;
         std::string sequence;
         std::vector<PathPiece> pieces;
         uint32_t id{0};
         uint32_t sample{0};
-        uint32_t component{UINT32_MAX};  // its component, or its window when the placement has windows
-        uint32_t owner{UINT32_MAX};  // a side stretch: the backbone it branches off
+        uint32_t target{UINT32_MAX};  // its component, or its slice when the placement has windows
+        uint32_t owner{UINT32_MAX};  // a side stretch: the backbone it branches off (none when cut to windows)
     };
 
-    struct ComponentHit {
+    struct PathHit {
         uint32_t rid{0};
         uint32_t ref_beg{0}, ref_end{0};
         uint32_t query_beg{0}, query_end{0};
@@ -120,6 +124,21 @@ private:
         bool reverse{false};
         std::string cigar;
         std::vector<CIGAR::COp> ops;
+    };
+
+    // The hits of a query on one strand of a reference
+    struct PathPair {
+        uint32_t qid{0};
+        uint32_t rid{0};
+        uint32_t query_beg{UINT32_MAX}, query_end{0};
+        uint32_t raw_query_beg{UINT32_MAX}, raw_query_end{0};
+        uint32_t ref_beg{UINT32_MAX}, ref_end{0};
+        uint64_t span{0};
+        uint64_t matches{0};
+        uint64_t block_len{0};
+        bool short_component{false};
+        bool strong{false};  // sample mode: it joins the two components
+        std::vector<PathHit> hits;
     };
 
     std::vector<SegmentOrigin> origins_;
@@ -173,42 +192,49 @@ private:
         uint64_t* removed_cycle_edges = nullptr
     ) const;
     void append_component_paths_();
-    void collapse_backbone_samples_(
+    void merge_samples_(
         const std::vector<std::string>& files,
         const std::vector<std::string>& sample_names,
         const std::string& prefix,
         uint32_t short_contig_len,
         const std::string& command_line
     );
-    std::vector<ComponentBackbone> component_backbones_(
+    std::vector<AlignedPath> build_aligned_paths_(
         const std::vector<std::string>& sample_names,
-        const std::unordered_map<std::string, uint32_t>* queries = nullptr,
+        const std::unordered_map<std::string, uint32_t>* query_targets = nullptr,
         const Windows* windows = nullptr
     ) const;
-    void spell_backbone_(const GfaPath& path, ComponentBackbone& backbone, size_t first = 0, size_t last = SIZE_MAX) const;
+    void spell_path_(const GfaPath& path, AlignedPath& aligned, size_t first = 0, size_t last = SIZE_MAX) const;
     static uint32_t best_reference_sample_(
-        const std::vector<ComponentBackbone>& backbones,
+        const std::vector<AlignedPath>& aligned_paths,
         uint64_t& reference_n50
     );
-    std::vector<BubbleAlignment> align_component_backbones_(
-        const std::vector<ComponentBackbone>& backbones,
+    std::vector<BubbleAlignment> align_queries_(
+        const std::vector<AlignedPath>& aligned_paths,
         const std::vector<std::string>& sample_names,
         const std::string& prefix,
         uint32_t short_contig_len,
-        const std::unordered_map<std::string, uint32_t>* queries = nullptr,
-        ContigTarget target = ContigTarget::away_from
+        const std::unordered_map<std::string, uint32_t>* query_targets = nullptr,
+        ContigTarget direction = ContigTarget::away_from
     );
-    void apply_component_alignments_(const std::string& prefix);
-    std::vector<std::vector<ComponentHit>> select_component_hits_(
-        std::vector<std::vector<ComponentHit>> hits,
-        const std::vector<ComponentBackbone>& backbones,
-        uint32_t short_contig_len,
-        std::vector<uint32_t>& component_groups,
-        bool place_queries
+    void apply_path_alignments_(const std::string& prefix);
+    std::vector<PathPair> build_path_pairs_(
+        std::vector<std::vector<PathHit>> hits,
+        const std::vector<AlignedPath>& aligned_paths,
+        uint32_t short_contig_len
     ) const;
-    std::vector<BubbleAlignment> split_component_alignment_(
-        const ComponentBackbone& ref,
-        const ComponentBackbone& query,
+    std::vector<std::vector<PathHit>> select_sample_hits_(
+        std::vector<std::vector<PathHit>> hits,
+        const std::vector<AlignedPath>& aligned_paths,
+        uint32_t short_contig_len
+    ) const;
+    std::vector<std::vector<PathHit>> select_placement_hits_(
+        std::vector<std::vector<PathHit>> hits,
+        const std::vector<AlignedPath>& aligned_paths
+    ) const;
+    std::vector<BubbleAlignment> split_path_alignment_(
+        const AlignedPath& ref,
+        const AlignedPath& query,
         bool query_reverse,
         uint32_t ref_beg,
         uint32_t query_beg,

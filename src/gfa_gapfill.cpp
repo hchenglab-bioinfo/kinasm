@@ -987,7 +987,7 @@ GfaGapfill::CandidateBatch GfaGapfill::build_sample_candidates_(
             const uint32_t bridge_id = bridge_item.first;
             const Fragment& bridge = fragments_[bridge_id];
             if (bridge.sample == left.sample) continue;
-            const bool coasm = is_coassembly_sample(bridge.sample);  // a co-assembled contig may bridge a gap of any size
+            const bool coassembled = is_coassembly_sample(bridge.sample);  // a co-assembled contig may bridge a gap of any size
 
             /**************************** may have bugs ********************************/
             if (target_full_phase && !full_phase_samples_.count(bridge.sample)) continue;  // Skip non-full-phase bridges if the left contig is full-phase
@@ -1010,7 +1010,7 @@ GfaGapfill::CandidateBatch GfaGapfill::build_sample_candidates_(
 
                 // Left and right must belong to the same target path group.
                 if (right_id == left_id || right.sample != left.sample || right.component != left.component ||
-                    !ordered_pair_(left, right, include_long_gaps || coasm)) {
+                    !ordered_pair_(left, right, include_long_gaps || coassembled)) {
                     ++batch.wrong_group;
                     continue;
                 }
@@ -1046,7 +1046,7 @@ GfaGapfill::CandidateBatch GfaGapfill::build_sample_candidates_(
                 candidate.left = left_id;
                 candidate.right = right_id;
                 candidate.bridge = bridge_id;
-                candidate.coassembled = coasm;
+                candidate.coassembled = coassembled;
                 const int64_t target_gap = right.layout_start - left_end;
                 candidate.target_overlaps = target_gap < 0;
                 candidate.target_distance = static_cast<uint64_t>(target_gap < 0 ? -target_gap : target_gap);
@@ -1066,7 +1066,7 @@ GfaGapfill::CandidateBatch GfaGapfill::build_sample_candidates_(
                 }
                 // The gap fill size exceeds the allowed maximum. Skip this candidate.
                 const uint64_t fill_bp = candidate.right_boundary.bridge_cut_bp - candidate.left_boundary.bridge_cut_bp;
-                if (!include_long_gaps && !coasm && fill_bp > params_.max_gap) {
+                if (!include_long_gaps && !coassembled && fill_bp > params_.max_gap) {
                     ++batch.wrong_group;
                     continue;
                 }
@@ -2039,9 +2039,9 @@ bool GfaGapfill::resolve_fill_path_(
     const std::string bridge_source = bridge.sample + ".hap" + std::to_string(bridge.hap);
     const auto named_source = source_ids_.find(bridge_source);
     if (named_source != source_ids_.end()) options.preferred_source = named_source->second;
-    const bool coasm = is_coassembly_sample(bridge.sample);  // a co-assembled bridge may cross a gap of any size, and is a source of its walk
+    const bool coassembled = is_coassembly_sample(bridge.sample);  // a co-assembled bridge may cross a gap of any size, and is a source of its walk
     std::unordered_set<uint32_t> widened;
-    if (coasm && named_source != source_ids_.end()) {
+    if (coassembled && named_source != source_ids_.end()) {
         widened = source_scope_;
         widened.insert(named_source->second);
     }
@@ -2072,7 +2072,7 @@ bool GfaGapfill::resolve_fill_path_(
     options.soft_blocked = soft_blocked.empty() ? nullptr : &soft_blocked;
     options.soft_block_mask = soft_block_mask;
     options.max_depth = params_.max_depth;
-    options.max_bp = coasm ? UINT64_MAX : params_.max_gap;
+    options.max_bp = coassembled ? UINT64_MAX : params_.max_gap;
     options.max_states = params_.DFS_guard;
 
     const GfaSourceWalker::Result result = GfaSourceWalker(*this).walk(source, sink, options);
@@ -2095,7 +2095,7 @@ bool GfaGapfill::resolve_fill_path_(
         fill->left_cut = nodes_[Vertex::get_segment_id(source)].length;
         fill->right_cut = fill->length - nodes_[Vertex::get_segment_id(sink)].length;
     }
-    if (fill->left_cut > fill->right_cut || (!coasm && fill->right_cut - fill->left_cut > params_.max_gap) || fill->right_cut > fill->length || candidate.right_boundary.target_cut_bp > right.length) return false;
+    if (fill->left_cut > fill->right_cut || (!coassembled && fill->right_cut - fill->left_cut > params_.max_gap) || fill->right_cut > fill->length || candidate.right_boundary.target_cut_bp > right.length) return false;
 
     candidate.fill = std::move(fill);
     return true;

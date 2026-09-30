@@ -100,9 +100,9 @@ struct GfaComponentPath {
 // path segment structure (P-line)
 struct PathSegment { uint64_t node_id{0}; bool is_reverse{false}; };
 struct GfaPath {
-    std::string name;
+    std::string name;  // Path name, e.g., "3C.h1tg000001l"
     std::vector<PathSegment> segments;
-    std::string sample;  // Logical sample/haplotype derived from the original P-line name.
+    std::string sample;  // Sample name (include the haplotype), e.g., "3C.hap1"
 };
 
 // Sample msfix gives the co-assembly of a locus (coasm12: P lines coasm12.h1tg000001l): a bridge, never a sample
@@ -111,6 +111,7 @@ inline bool is_coassembly_sample(const std::string& sample) {
     return sample.size() > 5 && sample.starts_with("coasm") && std::all_of(sample.begin() + 5, sample.end(), [](unsigned char c) { return std::isdigit(c); });
 }
 inline bool is_coassembly_name(const std::string& name) { return is_coassembly_sample(name.substr(0, name.find('.'))); }  // a P line or SN
+inline bool is_coassembly_relay(const std::string& name) { return is_coassembly_name(name) && name.find('_') != std::string::npos; }  // coasm12.h1tg000001l_h2tg000003l
 
 // alignment structure (A-line)
 struct GfaAlignment {

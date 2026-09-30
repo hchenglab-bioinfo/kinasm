@@ -1,5 +1,20 @@
 # Changelog
 
+## v0.1.3-r37 (2026-09-30)
+
+### Changed
+
+- `msfix` cuts the contig stretches off the backbone to the windows of the co-assembled contigs by the layout of their contigs, as it cuts the backbones, so a contig with no node on the backbone is aligned to as well.
+- The `gapfill` HTML draws the co-assembled contigs but not their relays.
+- `msfix` replaces a low-confidence stretch by a haplotype of a complete sample, and by a co-assembled contig only when none spans it; on an open side of a region without a shared node the walk runs on to the end of that contig, which must reach as far as the contig of the stretch. In `out.msfix.tsv` the column `coasm` is now `source`, and the status `no_coasm` is `no_span`.
+- `msreads` also finds complete samples in regions open on a side, whose contigs reach the end of the region; those regions need no reads either.
+
+### Fixed
+
+- `msreads` took no reads when no contig name clashed across samples: CTG-mode `collapse` now always names segments `<sample>.<name>`.
+- CTG-mode `collapse` with VCFs for two or more samples renamed every segment `sample<k>.<name>` when merging the samples, since each sample named its VCF allele nodes `A<n>`; they are now `<sample>.A<n>`.
+- CTG-mode `collapse` with a VCF read past the end of its node origins when aligning the contigs without shared-read anchors.
+
 ## v0.1.3-r36 (2026-09-29)
 
 ### Added
