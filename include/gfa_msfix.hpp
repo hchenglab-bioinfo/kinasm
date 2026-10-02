@@ -21,7 +21,7 @@ public:
     void run(const std::string& command_line);
 
 private:
-    class Layout;  // contig layout of the graph before any edit
+    class Layout;  // contig layout of the graph, haploid chromosomes moved onto one haplotype
 
     // One haplotype of a locus on its contigs along the layout
     struct Haplotype {
@@ -37,8 +37,8 @@ private:
         uint32_t id{0}, component{0};
         int64_t begin{0}, end{0};  // layout interval
         uint32_t left{UINT32_MAX}, right{UINT32_MAX};  // anchor vertices before the collapse, UINT32_MAX on an open side
-        std::vector<Haplotype> haps;  // msreads rows: the two haplotypes of a sample are consecutive, hap1 first
-        std::vector<std::string> complete;  // samples whose two haplotypes cross it whole (msreads)
+        std::vector<Haplotype> haps;  // msreads rows: the haplotypes of a sample are consecutive, hap1 first
+        std::vector<std::string> complete;  // samples whose haplotypes (one on a haploid chromosome) cross it whole (msreads)
         std::vector<std::string> coassembled;  // P lines of its co-assembled contigs
     };
 
@@ -65,6 +65,7 @@ private:
     std::unordered_set<std::string> placed_;  // co-assembled contigs the collapse placed into a component
     std::unordered_map<std::string, size_t> path_of_;  // P line name -> index in paths_
     std::unordered_map<std::string, LayoutWalk> layout_walks_;  // P line name -> its walk along the layout
+    std::vector<std::vector<uint32_t>> duplicate_walks_;  // the copies the haploid duplicate removal gave up, removed with the replaced stretches
 
     void load_loci_();  // read -a and -l
     void add_coassembly_(Locus& locus, const std::vector<std::string>& gfas);

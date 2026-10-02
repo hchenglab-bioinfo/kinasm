@@ -20,6 +20,8 @@ namespace {
 GapfillOpts gapfill_options(const MsReadsOpts& options) {
     GapfillOpts base;
     base.min_contig = options.min_contig;
+    base.haploid_overlap = options.haploid_overlap;
+    base.haploid_dup = options.haploid_dup;
     base.threads = options.threads;
     return base;
 }
@@ -143,6 +145,7 @@ void GfaMsReads::find_loci_() {
     // ------------------------------------------ 1. Prepare Layout Information ------------------------------------------
     build_fragments_();  // Build the list of fragments, functions from GfaGapfill
     build_graph_order_();  // Build the order of the graph, functions from GfaGapfill
+    move_haploid_contigs_();  // Move each haploid chromosome split over two haplotypes onto one, functions from GfaGapfill
     samples_ = options_.input.sampleNames;
     for (uint32_t i = 0; i < fragments_.size(); ++i) fragment_of_.emplace(paths_[fragments_[i].path_id].name, i);
 
@@ -440,7 +443,7 @@ void GfaMsReads::anchor_loci_(bool extend) {
     log_stream() << "  - Loci after joining crossing anchors: " << loci_.size() << "\n\n";
 }
 
-// The first and last contig of each haplotype across each locus, and the samples crossing it whole on one contig
+// The first and last contig of each haplotype across each locus, and the samples crossing it whole on one contig, both haplotypes (one on a haploid chromosome)
 void GfaMsReads::place_haplotypes_() {
     const auto layout_end = [](const Fragment& fragment) { return fragment.layout_start + static_cast<int64_t>(fragment.length); };
     const auto crosses = [&](const Fragment& fragment, const Locus& locus) {  // as msfix places a haplotype: from anchor to anchor, or to the contig end on an open side
@@ -455,8 +458,12 @@ void GfaMsReads::place_haplotypes_() {
         return (locus.left.open() || fragment.path_bp[first + 1] <= bp(locus.begin)) && (locus.right.open() || bp(locus.end) <= fragment.path_bp[last]);  // anchors outside the locus
     };
     std::unordered_map<uint32_t, std::vector<uint32_t>> contigs;  // component -> its contigs
+    std::map<std::pair<uint32_t, std::string>, uint8_t> sample_haps;  // (component, sample) -> its haplotypes there: hap1 = 1 | hap2 = 2
     for (uint32_t i = 0; i < fragments_.size(); ++i) {
-        if (fragments_[i].eligible && fragments_[i].hap >= 1 && fragments_[i].hap <= 2) contigs[fragments_[i].component].push_back(i);
+        const Fragment& fragment = fragments_[i];
+        if (!fragment.eligible || fragment.hap < 1 || fragment.hap > 2) continue;
+        contigs[fragment.component].push_back(i);
+        sample_haps[{fragment.component, fragment.sample}] |= fragment.hap;
     }
 
     for (Locus& locus : loci_) {
@@ -469,19 +476,26 @@ void GfaMsReads::place_haplotypes_() {
             if (fragment.layout_start < fragments_[left].layout_start) left = contig;
             if (layout_end(fragment) > layout_end(fragments_[right])) right = contig;
         }
-        std::map<std::string, uint32_t> whole;  // sample -> haplotypes crossing the locus whole, in the order of the rows
+        std::map<std::string, uint8_t> whole;  // sample -> haplotypes crossing the locus whole: hap1 = 1 | hap2 = 2, in the order of the rows
         for (const auto& [haplotype, ends] : locus.contigs) {
             const Fragment& contig = fragments_[ends.first];
-            if (!locus.causes.count(haplotype) && ends.first == ends.second && crosses(contig, locus)) ++whole[haplotype.first];
+            if (!locus.causes.count(haplotype) && ends.first == ends.second && crosses(contig, locus)) whole[haplotype.first] |= haplotype.second;
         }
+        const bool haploid = haploid_components_.count(locus.component) > 0;
         for (const auto& [sample, haps] : whole) {
-            if (haps == 2) locus.complete.push_back(sample);
+            if (haps == (haploid ? sample_haps[{locus.component, sample}] : 3)) locus.complete.push_back(sample);  // both, or on a haploid chromosome those it has (one for a male)
         }
     }
 }
 
 
 // ================================================= Reads =================================================
+// The P line name of a contig named in the collapse maps or node names, which keep its name from before the haploid move
+const std::string& GfaMsReads::find_path_name_(const std::string& contig) const {
+    const auto found = moved_names_.find(contig);
+    return found == moved_names_.end() ? contig : found->second;
+}
+
 // Load reads from reads.map
 void GfaMsReads::load_reads_from_ctg_(const std::vector<std::string>& paths) {
     log_stream() << "Loading reads on contigs ...\n";
@@ -511,7 +525,7 @@ void GfaMsReads::load_reads_from_ctg_(const std::vector<std::string>& paths) {
 
             // Collapse puts "<sample>." before the read names, as before the segment names
             if (read.size() > sample.size() && read.starts_with(sample) && read[sample.size()] == '.') read.erase(0, sample.size() + 1);
-            contig_rows_[found->second][contig].emplace_back(std::move(read), Placement{0, contig_begin, contig_end, reverse});
+            contig_rows_[found->second][find_path_name_(contig)].emplace_back(std::move(read), Placement{0, contig_begin, contig_end, reverse});
             ++rows;
         }
         log_stream() << "  - " << path << ": " << rows << " records\n";
@@ -601,7 +615,8 @@ GfaMsReads::Lift GfaMsReads::lift_(const Anchor& anchor, const Sample& sample, u
     std::vector<Piece> lifted;
     std::string contig_sample;
     uint8_t contig_hap = 0;
-    const auto keep = [&](const std::string& contig, uint32_t begin, uint32_t end, bool reverse) {
+    const auto keep = [&](const std::string& map_name, uint32_t begin, uint32_t end, bool reverse) {
+        const std::string& contig = find_path_name_(map_name);
         if (sample.contig_reads.count(contig) && parse_path_name_(contig, contig_sample, contig_hap) && contig_hap == hap) {
             lifted.push_back({contig, begin, end, reverse});
         }
@@ -749,8 +764,9 @@ void GfaMsReads::add_contig_reads_(const Locus& locus, size_t index, const Sampl
     std::unordered_map<std::string, ContigWindow> parts;
     const auto cut = [&](const ContigWindow& window, bool left) {
         const auto found = fragment_of_.find(window.contig);
-        const uint32_t length = found == fragment_of_.end() ? UINT32_MAX : static_cast<uint32_t>(fragments_[found->second].length);
-        ContigWindow& part = parts.try_emplace(window.contig, ContigWindow{window.contig, 0, length, window.reverse}).first->second;
+        const Fragment* fragment = found == fragment_of_.end() ? nullptr : &fragments_[found->second];
+        const uint32_t begin = fragment ? static_cast<uint32_t>(fragment->trimmed_bp) : 0, end = fragment ? static_cast<uint32_t>(fragment->trimmed_bp + fragment->length) : UINT32_MAX;
+        ContigWindow& part = parts.try_emplace(window.contig, ContigWindow{window.contig, begin, end, window.reverse}).first->second;
         if (left != window.reverse) part.begin = std::max(part.begin, window.begin);  // the locus follows the left anchor
         else part.end = std::min(part.end, window.end);                               // and precedes the right one
     };
@@ -766,9 +782,8 @@ void GfaMsReads::add_contig_reads_(const Locus& locus, size_t index, const Sampl
         const int64_t from = std::max<int64_t>(0, begin - fragment.layout_start);
         const int64_t to = std::min<int64_t>(static_cast<int64_t>(fragment.length), end - fragment.layout_start);
         if (from >= to) continue;
-        const uint32_t length = static_cast<uint32_t>(fragment.length);
-        const uint32_t part_begin = static_cast<uint32_t>(fragment.reverse ? length - to : from);
-        const uint32_t part_end = static_cast<uint32_t>(fragment.reverse ? length - from : to);
+        const uint32_t part_begin = static_cast<uint32_t>(fragment.contig_bp(fragment.reverse ? to : from));
+        const uint32_t part_end = static_cast<uint32_t>(fragment.contig_bp(fragment.reverse ? from : to));
         const std::string& name = paths_[fragment.path_id].name;
         parts.try_emplace(name, ContigWindow{name, part_begin, part_end, fragment.reverse});  // an anchor cut takes precedence
     }
@@ -850,5 +865,5 @@ std::string GfaMsReads::contig_point_(uint32_t fragment, int64_t position) const
     const Fragment& contig = fragments_[fragment];
     const int64_t length = static_cast<int64_t>(contig.length);
     const int64_t offset = std::clamp<int64_t>(position - contig.layout_start, 0, length);
-    return paths_[contig.path_id].name + ':' + std::to_string(contig.reverse ? length - offset : offset) + (contig.reverse ? '-' : '+');
+    return paths_[contig.path_id].name + ':' + std::to_string(contig.contig_bp(offset)) + (contig.reverse ? '-' : '+');
 }

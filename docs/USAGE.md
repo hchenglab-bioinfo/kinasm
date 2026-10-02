@@ -140,10 +140,12 @@ With the default prefix, the report is `out.gapfill.tsv`. The command also write
 | `--phase_len INT` `[10]` | Use only bubbles whose every internal path is at most this many bp. | Normally leave unchanged. |
 | `--phase_win` | Local window used once for bubble phase evidence. | Defaults to 500 kb; a boundary with no bubble evidence is reported as `.`. |
 | `--dedup_sim FLOAT` `[0.95]` | Similarity threshold for removing redundant contigs/components. | Lower only if legitimate near-duplicate contigs must be retained. |
+| `--haploid_overlap FLOAT` `[0]` | Moves a chrX/chrY split over two haplotypes onto the longer one, as `msreads` does (`0` disables). | Not needed after `msfix`; set it, e.g. `0.5`, for other graphs. |
+| `--haploid_dup FLOAT` `[0.999]` | Removes or trims the duplicate contigs the move leaves, as `msreads` does (`0` disables). | Normally leave unchanged. |
 
 ## `msreads`: extract reads of low-confidence regions
 
-`msreads` uses the final CTG-mode graph to find gaps and low-confidence regions, and extracts the reads of every sample in each region from its unitigs, for local co-assembly. No low-confidence interval is kept where a gap lies, since the missing haplotype lowers the support of the others. A region where some sample has both haplotypes crossing it whole needs no co-assembly: it is bounded by the nearest nodes shared by all haplotypes, the loci table lists such samples in `complete`, and no reads are taken. `-m` takes all maps written by `collapse`, including `out.reads.map`.
+`msreads` uses the final CTG-mode graph to find gaps and low-confidence regions, and extracts the reads of every sample in each region from its unitigs, for local co-assembly. No low-confidence interval is kept where a gap lies, since the missing haplotype lowers the support of the others. A region where some sample has all its haplotypes (one on a haploid chromosome) crossing it whole needs no co-assembly: it is bounded by the nearest nodes shared by all haplotypes, the loci table lists such samples in `complete`, and no reads are taken. `-m` takes all maps written by `collapse`, including `out.reads.map`.
 
 ```bash
 liftasm msreads -t 16 -g out.iter3.collapse.gfa -i samples.ctg.tsv -m out.*.map
@@ -157,6 +159,8 @@ Outputs: `out.msreads.loci.tsv` (regions), `out.msreads.samples.tsv` (per sample
 | `--win` `[100kb]`, `--step` `[20kb]`, `--frac` `[0.5]` | Low-confidence search: each contig is checked in windows of `--win` bp, one every `--step` bp; a window is low-confidence when weakly supported nodes make up at least `--frac` of it. |
 | `--min_contig INT` `[1Mb]` | Contigs shorter than this are left out; give `msfix` and `gapfill` the same value. |
 | `--flank INT` `[1Mb]` | A region that needs reads is widened on each side by this much sequence that all haplotypes share, so its co-assembly overlaps them. |
+| `--haploid_overlap FLOAT` `[0.5]` | Moves a chrX/chrY split over two haplotypes onto the longer one, renamed `<sample>.h<hap>mv<number>l` (`0` disables); give `msfix` the same value. |
+| `--haploid_dup FLOAT` `[0.999]` | Where two contigs of a moved chrX/chrY share nodes with this similarity, the shorter one is removed when it lies inside the longer one, or trimmed when they overlap end to end (`0` disables); give `msfix` the same value. |
 
 ## `msfix`: prepare msreads regions for gapfill
 

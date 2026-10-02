@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.1.3-r38 (2026-10-01)
+
+### Added
+
+- Added `--haploid_overlap` to `msreads`, `msfix` and `gapfill`: a chrX/chrY split over the two haplotypes of a sample moves onto the longer one, renamed `<sample>.h<hap>mv<number>l`. On (0.5) in `msreads` and `msfix`, off (0) in `gapfill`. Where two contigs of the moved chromosome then share nodes with `--haploid_dup` (0.999) similarity, the shorter one is removed or trimmed.
+
+### Changed
+
+- On a moved chrX/chrY, `msreads` counts a sample with one haplotype as complete.
+
 ## v0.1.3-r37 (2026-09-30)
 
 ### Changed

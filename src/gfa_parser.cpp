@@ -87,7 +87,8 @@ static std::string gfa_sample_name_from_p_path_(const std::string& name) {
     const std::pair<const char*, const char*> markers[] = {
         {".h1tg",  ".hap1"}, {".h2tg",  ".hap2"},
         {".h1ms",  ".hap1"}, {".h2ms",  ".hap2"},
-        {".h1gf",  ".hap1"}, {".h2gf",  ".hap2"}
+        {".h1gf",  ".hap1"}, {".h2gf",  ".hap2"},
+        {".h1mv",  ".hap1"}, {".h2mv",  ".hap2"}
     };
     for (const auto& [marker, suffix] : markers) {
         const size_t pos = name.find(marker);

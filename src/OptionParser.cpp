@@ -893,6 +893,10 @@ static void validate_and_print(int argc, char** argv, AppConfig& cfg) {
                 "--dedup_component must be > 0"
             );
             ensure(
+                cfg.gapfill.haploid_overlap >= 0.0 && cfg.gapfill.haploid_overlap <= 1.0 && cfg.gapfill.haploid_dup >= 0.0 && cfg.gapfill.haploid_dup <= 1.0,
+                "--haploid_overlap and --haploid_dup must be in [0,1]"
+            );
+            ensure(
                 cfg.gapfill.min_match >= 0.0 && cfg.gapfill.min_match <= 1.0,
                 "--min_match must be in [0,1]"
             );
@@ -944,6 +948,10 @@ static void validate_and_print(int argc, char** argv, AppConfig& cfg) {
                 cfg.msreads.lift.hops >= 1 && cfg.msreads.lift.branch >= 1 && cfg.msreads.lift.max_steps >= 1,
                 "--lift_hops, --lift_branch and --lift_max_steps must be >= 1"
             );
+            ensure(
+                cfg.msreads.haploid_overlap >= 0.0 && cfg.msreads.haploid_overlap <= 1.0 && cfg.msreads.haploid_dup >= 0.0 && cfg.msreads.haploid_dup <= 1.0,
+                "--haploid_overlap and --haploid_dup must be in [0,1]"
+            );
             break;
 
         case ToolMode::msfix:
@@ -956,6 +964,7 @@ static void validate_and_print(int argc, char** argv, AppConfig& cfg) {
             ensure(cfg.collapse.min_ali_ratios.back() >= 0.0 && cfg.collapse.min_ali_ratios.back() <= 1.0, "--min_ali_ratio must be in [0,1]");
             ensure(cfg.collapse.trim_max_overlap >= 0.0 && cfg.collapse.trim_max_overlap <= 1.0, "--trim_ovlp must be in [0,1]");
             ensure(cfg.collapse.min_eqs.back() >= 1, "--min_eq must be >= 1");
+            ensure(cfg.msfix.haploid_overlap >= 0.0 && cfg.msfix.haploid_overlap <= 1.0 && cfg.msfix.haploid_dup >= 0.0 && cfg.msfix.haploid_dup <= 1.0, "--haploid_overlap and --haploid_dup must be in [0,1]");
             break;
     }
 }
@@ -3714,6 +3723,13 @@ void help_gapfill(char** argv, bool advanced) {
     
     hp.blank();
 
+    hp.section("Haploid chromosome options");
+    hp.line("--haploid_overlap", "FLOAT", "move a sample's shorter haplotype into the longer when less than FLOAT of it overlaps the other; 0 disables [" + format_double_(GapfillOpts().haploid_overlap) + "]");
+    hp.note(" * not needed after msfix, which keeps the msreads move; set --haploid_overlap (e.g. 0.5) for other graphs");
+    hp.line("--haploid_dup", "FLOAT", "remove or trim the shorter of two moved contigs that share nodes with FLOAT similarity; 0 disables [" + format_double_(GapfillOpts().haploid_dup) + "]");
+
+    hp.blank();
+
     hp.section("General Options");
     hp.line("-t, --threads", "INT", "number of threads [" + std::to_string(GlobalOpts().threads) + "]");
     if (advanced) hp.line("-d, --debug", "", "debug mode");
@@ -3771,6 +3787,9 @@ AppConfig main_gapfill(int argc, char** argv) {
 
         {"max_mf",                 required_argument, nullptr, 8001},
         {"flank",                  required_argument, nullptr, 8002},
+
+        {"haploid_overlap",        required_argument, nullptr, 9001},
+        {"haploid_dup",            required_argument, nullptr, 9002},
 
         {"threads",                required_argument, nullptr, 't'},
         {"debug",                  no_argument,       nullptr, 'd'},
@@ -3928,6 +3947,14 @@ AppConfig main_gapfill(int argc, char** argv) {
                 cfg.gapfill.mosaic_flank = parse_size_arg_u64_(optarg, argc, argv, optind, "--flank");
                 break;
             }
+            case 9001: {
+                cfg.gapfill.haploid_overlap = std::stod(optarg);
+                break;
+            }
+            case 9002: {
+                cfg.gapfill.haploid_dup = std::stod(optarg);
+                break;
+            }
 
             case 't': {
                 cfg.global.threads = std::max(1, std::stoi(optarg)); 
@@ -3977,7 +4004,6 @@ void help_msreads(char** argv, bool advanced) {
     hp.line("-m, --map", "FILE ...", "all .map files from collapse, including <prefix>.reads.map");
     hp.line("-p, --prefix", "STR", "output prefix [" + MsReadsOpts().prefix + "]");
     hp.note(" * <prefix>.msreads.loci.tsv: the regions found and their boundaries");
-    hp.note(" * complete in it: samples whose two haplotypes cross the region whole; msfix and gapfill fill the others from them, so no reads are taken");
     hp.note(" * <prefix>.msreads.samples.tsv: for each region needing a co-assembly, sample and haplotype, where the reads came from");
     hp.note(" * <prefix>.msreads.unitigs.tsv: the unitigs used for each region needing a co-assembly");
     hp.note(" * <prefix>.msreads.reads.tsv: the read names of each region needing a co-assembly, per sample");
@@ -4011,6 +4037,13 @@ void help_msreads(char** argv, bool advanced) {
         help_lift_options_(hp, MsReadsOpts().lift, true, false);
         hp.blank();
     }
+
+    hp.section("Haploid chromosome options");
+    hp.line("--haploid_overlap", "FLOAT", "move a sample's shorter haplotype into the longer when less than FLOAT of it overlaps the other; 0 disables [" + format_double_(MsReadsOpts().haploid_overlap) + "]");
+    hp.line("--haploid_dup", "FLOAT", "remove or trim the shorter of two moved contigs that share nodes with FLOAT similarity; 0 disables [" + format_double_(MsReadsOpts().haploid_dup) + "]");
+    hp.note(" * for a single-copy chrX/chrY split by the assembler; give msfix the same values");
+
+    hp.blank();
 
     hp.section("General options");
     hp.line("-t, --threads", "INT", "number of threads [" + std::to_string(GlobalOpts().threads) + "]");
@@ -4047,6 +4080,9 @@ AppConfig main_msreads(int argc, char** argv) {
         {"lift_hops",      required_argument, nullptr, 4001},
         {"lift_branch",    required_argument, nullptr, 4002},
         {"lift_max_steps", required_argument, nullptr, 4003},
+
+        {"haploid_overlap", required_argument, nullptr, 5001},
+        {"haploid_dup",     required_argument, nullptr, 5002},
 
         {"threads",    required_argument, nullptr, 't'},
         {"help",       no_argument,       nullptr, 'h'},
@@ -4125,6 +4161,14 @@ AppConfig main_msreads(int argc, char** argv) {
             }
             case 4003: {
                 cfg.msreads.lift.max_steps = parse_size_arg_u32_(optarg, argc, argv, optind, "--lift_max_steps");
+                break;
+            }
+            case 5001: {
+                cfg.msreads.haploid_overlap = std::stod(optarg);
+                break;
+            }
+            case 5002: {
+                cfg.msreads.haploid_dup = std::stod(optarg);
                 break;
             }
             case 't': {
@@ -4216,6 +4260,12 @@ void help_msfix(char** argv, bool advanced) {
 
     hp.blank();
 
+    hp.section("Haploid chromosome options");
+    hp.line("--haploid_overlap", "FLOAT", "move the haploid chromosomes as msreads did; use the value given to msreads [" + format_double_(MsFixOpts().haploid_overlap) + "]");
+    hp.line("--haploid_dup", "FLOAT", "remove the duplicates of the moved contigs as msreads did; use the value given to msreads [" + format_double_(MsFixOpts().haploid_dup) + "]");
+
+    hp.blank();
+
     hp.section("General options");
     hp.line("-t, --threads", "INT", "number of threads [" + std::to_string(GlobalOpts().threads) + "]");
     hp.line("-h, --help", "", "show basic options");
@@ -4262,6 +4312,9 @@ AppConfig main_msfix(int argc, char** argv) {
         {"max_iters",     required_argument, nullptr, 3005},
         {"abnormal_cut",  required_argument, nullptr, 3006},
         {"min_trans_len", required_argument, nullptr, 3007},
+
+        {"haploid_overlap", required_argument, nullptr, 4001},
+        {"haploid_dup",     required_argument, nullptr, 4002},
 
         {"threads",       required_argument, nullptr, 't'},
         {"help",          no_argument,       nullptr, 'h'},
@@ -4374,6 +4427,14 @@ AppConfig main_msfix(int argc, char** argv) {
             }
             case 3007: {
                 cfg.collapse.min_trans_len = parse_size_arg_u32_(optarg, argc, argv, optind, "--min_trans_len");
+                break;
+            }
+            case 4001: {
+                cfg.msfix.haploid_overlap = std::stod(optarg);
+                break;
+            }
+            case 4002: {
+                cfg.msfix.haploid_dup = std::stod(optarg);
                 break;
             }
             case 't': {

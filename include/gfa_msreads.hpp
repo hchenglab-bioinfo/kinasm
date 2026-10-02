@@ -15,8 +15,8 @@
  *                                           MISASSEMBLY READS START
  * ================================================================================================================= */
 // Extracts, for every sample, the reads of low-confidence loci of the final collapsed graph.
-//   1.    Loci: Gap and low-confidence windows between the contigs of one haplotype; no low-confidence window is kept where a gap lies.
-//   2. Anchors: On each side of a locus, the nearest node shared by all haplotypes in the component; a locus that no sample crosses whole on both haplotypes reaches --flank bp further out.
+//   1.    Loci: Gap and low-confidence windows between the contigs of one haplotype, once each haploid chromosome split over two haplotypes is moved onto one (--haploid_overlap); no low-confidence window is kept where a gap lies.
+//   2. Anchors: On each side of a locus, the nearest node shared by all haplotypes in the component; a locus that no sample crosses whole on all its haplotypes reaches --flank bp further out.
 //   3.   Reads: All of the reads which are located in the gap/low-confidence region, for the loci no sample is complete in.
 class GfaMsReads : public GfaGapfill {
 public:
@@ -49,7 +49,7 @@ private:
         std::map<Haplotype, uint8_t> causes;  // haplotype -> GAP | LOWCONF found on it
         Anchor left, right;
         std::map<Haplotype, std::pair<uint32_t, uint32_t>> contigs;  // haplotype -> its first and last contig across the locus
-        std::vector<std::string> complete;  // samples whose two haplotypes cross the locus whole: msfix fills the others from them, so no reads are needed
+        std::vector<std::string> complete;  // samples whose haplotypes (one on a haploid chromosome) cross the locus whole: msfix fills the others from them, so no reads are needed
     };
 
     /**
@@ -150,6 +150,7 @@ private:
     static void absorb_(Locus& into, const Locus& from);
 
     // ================================================= Reads =================================================
+    const std::string& find_path_name_(const std::string& contig) const;
     void load_reads_from_ctg_(const std::vector<std::string>& paths);
     void load_reads_from_utg_(size_t index, Sample& sample);
     Lift lift_(const Anchor& anchor, const Sample& sample, uint8_t hap) const;

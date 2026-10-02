@@ -95,31 +95,25 @@ uint32_t vertex_of(const PathSegment& segment) {
     return Vertex::make_vertex(static_cast<uint32_t>(segment.node_id), segment.is_reverse);
 }
 
-// P line segments of a walk along the layout; reverse writes it against the layout
-std::vector<PathSegment> to_segments(const std::vector<uint32_t>& walk, bool reverse) {
-    std::vector<PathSegment> segments;
-    segments.reserve(walk.size());
-    for (size_t i = 0; i < walk.size(); ++i) {
-        const uint32_t vertex = reverse ? walk[walk.size() - 1 - i] ^ 1u : walk[i];
-        segments.push_back({Vertex::get_segment_id(vertex), Vertex::get_is_reverse(vertex)});
-    }
-    return segments;
-}
-
 }  // namespace
 
 
 // ================================================= Layout =================================================
-// The contig layout of the graph before any edit, as gapfill and msreads place it; it borrows the graph until release()
+// The contig layout as gapfill and msreads place it, haploid chromosomes moved onto one haplotype; it borrows the graph until release(), which keeps the move
 class GfaMsFix::Layout : public GfaGapfill {
 public:
-    Layout(GfaGraph&& graph, uint64_t min_contig) : GfaGapfill(GapfillOpts{.min_contig = min_contig}) {
+    Layout(GfaGraph&& graph, const MsFixOpts& options)
+        : GfaGapfill(GapfillOpts{.min_contig = options.min_contig, .haploid_overlap = options.haploid_overlap, .haploid_dup = options.haploid_dup}) {
         static_cast<GfaGraph&>(*this) = std::move(graph);
         build_fragments_();
         build_graph_order_();
+        move_haploid_contigs_();
     }
 
     GfaGraph release() { return std::move(static_cast<GfaGraph&>(*this)); }
+
+    // The copies the haploid duplicate removal gave up, along the layout
+    std::vector<std::vector<uint32_t>> take_duplicate_walks() { return std::move(duplicate_walks_); }
 
     // Vertex of an anchor written "name+" or "name-"; none when the graph has no such node
     std::optional<uint32_t> anchor_vertex(const std::string& anchor) const {
@@ -198,7 +192,9 @@ void GfaMsFix::run(const std::string& command_line) {
         component = locus.component;
         replace_lowconf_(locus, replacements);
     }
-    remove_unused_(apply_replacements_(replacements));
+    std::vector<std::vector<uint32_t>> vacated = apply_replacements_(replacements);
+    vacated.insert(vacated.end(), duplicate_walks_.begin(), duplicate_walks_.end());  // and the copies the haploid duplicate removal gave up
+    remove_unused_(vacated);
     save_report_(replacements);
     save_to_disk(options_.prefix + ".msfix.gfa", true, false, true, command_line);
     save_to_disk(options_.prefix + ".msfix.noseq.gfa", true, false, false, command_line);
@@ -227,7 +223,7 @@ void GfaMsFix::load_loci_() {
 
     // ------------------------------------------ 2. msreads Loci Table (-l) ------------------------------------------
     {
-        Layout layout(std::move(static_cast<GfaGraph&>(*this)), options_.min_contig);
+        Layout layout(std::move(static_cast<GfaGraph&>(*this)), options_);
         const std::string& path = options_.loci_file;
         const auto contig_of = [](const std::string& point) { return point.substr(0, point.rfind(':')); };  // "contig:bp+" -> contig
         const std::vector<std::string> columns = {"locus", "component", "layout_beg", "layout_end", "left_anchor", "right_anchor", "complete", "sample", "hap", "type", "left", "right"};
@@ -259,12 +255,13 @@ void GfaMsFix::load_loci_() {
             hap.hap = static_cast<uint8_t>(to_number(field("hap"), "hap", path));
             hap.type = field("type");
             if (!layout.locate(locus, contig_of(field("left")), contig_of(field("right")), hap)) {
-                error_stream() << "Contigs of " << haplotype_sn(hap.sample, hap.hap) << " at locus " << id << " differ from the msreads table; give the graph and --min_contig msreads used\n";
+                error_stream() << "Contigs of " << haplotype_sn(hap.sample, hap.hap) << " at locus " << id << " differ from the msreads table; give the graph, --min_contig and --haploid_* msreads used\n";
                 std::exit(1);
             }
             locus.haps.push_back(std::move(hap));
         });
         windows_.layout = layout.contig_layout();
+        duplicate_walks_ = layout.take_duplicate_walks();
         static_cast<GfaGraph&>(*this) = layout.release();
     }
     // ------------------------------------------ 3. Add Co-assembled Contigs to the Graph ------------------------------------------

@@ -18,6 +18,8 @@ class GfaGapfillMisassembly;
 
 // Contig name written by gapfill and msfix: h<hap><kind><6-digit number>l, e.g. h1gf000001l.
 std::string numbered_contig_name(uint8_t hap, const char* kind, size_t number);
+// P line segments of a walk along the layout; reverse writes it against the layout
+std::vector<PathSegment> to_segments(const std::vector<uint32_t>& walk, bool reverse);
 
 
 /* =================================================================================================================
@@ -112,6 +114,7 @@ protected:
         uint32_t component{UINT32_MAX};  // graph component
         uint8_t hap{0};  // haplotype
         uint64_t length{0};  // path length
+        uint64_t trimmed_bp{0};  // bp the haploid duplicate removal cut off the start of the P line
         int64_t layout_start{0};  // position after layout
         bool reverse{false};  // path was reversed
         bool eligible{true};  // long enough for gapfill
@@ -122,6 +125,9 @@ protected:
         std::vector<uint32_t> bubble_positions;  // bubble node positions
         std::vector<uint64_t> path_bp;  // cumulative path bp
         std::vector<uint64_t> bubble_bp;  // cumulative bubble bp
+
+        // Position on the contig as reads.map counts it (before any trim) of the point layout_bp past the layout start
+        uint64_t contig_bp(uint64_t layout_bp) const { return trimmed_bp + (reverse ? length - layout_bp : layout_bp); }
     };
 
     struct PathOverlap {
@@ -246,6 +252,9 @@ protected:
     std::unordered_set<uint32_t> source_scope_;
     std::unordered_map<uint64_t, std::vector<uint32_t>> source_transitions_; // oriented P-path edge -> source IDs
     std::vector<Fragment> fragments_;
+    std::unordered_map<std::string, std::string> moved_names_;  // contig moved onto the other haplotype -> its new name
+    std::unordered_set<uint32_t> haploid_components_;  // components where a haploid chromosome was moved onto one haplotype
+    std::vector<std::vector<uint32_t>> duplicate_walks_;  // the copies the haploid duplicate removal gave up, along the layout
     std::unordered_map<uint32_t, uint64_t> backbone_bp_;  // component -> backbone path length
     std::map<std::string, std::array<std::vector<Chain>, 2>> sample_chains_;  // sample -> haplotype -> chains
     std::vector<GapRecord> records_;
@@ -261,6 +270,8 @@ protected:
     void index_bubble_nodes_(const std::vector<GfaBubble::Bubble>& bubbles);
     void build_fragments_();
     void build_graph_order_();
+    void move_haploid_contigs_();
+    std::pair<size_t, size_t> remove_duplicate_copies_(size_t first, size_t last, uint32_t to_id);
     void index_source_transitions_();
     static bool parse_path_name_(const std::string& name, std::string& sample, uint8_t& hap);
     void rebuild_fragment_index_(Fragment& fragment) const;

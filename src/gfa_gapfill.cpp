@@ -99,6 +99,12 @@ struct PlotRelation {
     std::vector<std::pair<uint64_t, uint64_t>> anchors;  // shared graph-node offsets on contig a and b
 };
 
+std::string format_decimal(double value, int digits) {
+    std::ostringstream out;
+    out << std::fixed << std::setprecision(digits) << value;
+    return out.str();
+}
+
 int64_t layout_median(std::vector<int64_t>& values) {
     if (values.empty()) return 0;
     const size_t mid = values.size() / 2;
@@ -118,6 +124,17 @@ std::string numbered_contig_name(uint8_t hap, const char* kind, size_t number) {
     std::ostringstream name;
     name << 'h' << static_cast<uint32_t>(hap) << kind << std::setw(6) << std::setfill('0') << number << 'l';
     return name.str();
+}
+
+// P line segments of a walk along the layout; reverse writes it against the layout
+std::vector<PathSegment> to_segments(const std::vector<uint32_t>& walk, bool reverse) {
+    std::vector<PathSegment> segments;
+    segments.reserve(walk.size());
+    for (size_t i = 0; i < walk.size(); ++i) {
+        const uint32_t vertex = reverse ? walk[walk.size() - 1 - i] ^ 1u : walk[i];
+        segments.push_back({Vertex::get_segment_id(vertex), Vertex::get_is_reverse(vertex)});
+    }
+    return segments;
 }
 
 
@@ -188,9 +205,15 @@ size_t GfaGapfill::gapfill(const std::vector<GfaBubble::Bubble>& bubbles) {
 }
 
 std::vector<GfaGapfill::MisassemblyContig> GfaGapfill::prepare_misassemblies() {
-    log_stream() << "Detecting terminal misassemblies before gap filling ...\n\n";
     clear_state_();
     bubble_nodes_.assign(getNumNodes(), 0);
+    if (params_.haploid_overlap > 0.0) {  // haploid chromosomes move first, so the ends cut off them are named after their new haplotype
+        build_fragments_();
+        build_graph_order_();
+        move_haploid_contigs_();
+        clear_state_();
+    }
+    log_stream() << "Detecting terminal misassemblies before gap filling ...\n\n";
     build_fragments_();
     return GfaGapfillMisassembly(*this).run();
 }
@@ -457,6 +480,167 @@ void GfaGapfill::build_graph_order_() {
     log_stream() << "  - Contigs ordered from shared graph nodes: " << layout.size() << "\n\n";
 }
 
+// Moves each haploid chromosome (chrX/chrY of a male) that the assembler split over two haplotypes into the longer one, and removes the duplicates this leaves
+void GfaGapfill::move_haploid_contigs_() {
+    if (params_.haploid_overlap <= 0.0) return;
+    log_stream() << "Moving haploid chromosomes split over two haplotypes onto one (overlap below " << static_cast<int>(params_.haploid_overlap * 100 + 0.5) << "% of the shorter"
+                 << (params_.haploid_dup > 0.0 ? "; duplicates at similarity >= " + format_decimal(params_.haploid_dup, 4) : "") << ") ...\n";
+
+    // ------------------------------------------------ Contigs of each sample in each component ------------------------------------------------
+    std::vector<std::pair<size_t, size_t>> groups;  // [first, last) of fragments_, which run by sample, component and layout start
+    for (size_t first = 0, last = 0; first < fragments_.size(); first = last) {
+        while (last < fragments_.size() && fragments_[last].sample == fragments_[first].sample && fragments_[last].component == fragments_[first].component) ++last;
+        if (!is_coassembly_sample(fragments_[first].sample)) groups.emplace_back(first, last);
+    }
+    std::sort(groups.begin(), groups.end(), [&](const auto& a, const auto& b) {  // listed by component
+        return std::tie(fragments_[a.first].component, fragments_[a.first].sample) < std::tie(fragments_[b.first].component, fragments_[b.first].sample);
+    });
+
+    size_t chromosomes = 0, moved = 0, removed = 0, trimmed = 0;
+    for (const auto& [first, last] : groups) {
+        // ------------------------------------------------ Layout bp each haplotype covers ------------------------------------------------
+        // [0] is what either haplotype covers, [1] and [2] what hap1 and hap2 do: two copies lie over each other, a split one tiles
+        int64_t reach[3] = {INT64_MIN, INT64_MIN, INT64_MIN};
+        uint64_t covered[3] = {0, 0, 0};
+        for (size_t i = first; i < last; ++i) {
+            const Fragment& fragment = fragments_[i];
+            if (!fragment.eligible) continue;
+            const int64_t begin = fragment.layout_start, end = begin + static_cast<int64_t>(fragment.length);
+            for (const uint8_t hap : {uint8_t{0}, fragment.hap}) {
+                covered[hap] += static_cast<uint64_t>(std::max<int64_t>(0, end - std::max(begin, reach[hap])));
+                reach[hap] = std::max(reach[hap], end);
+            }
+        }
+        const uint64_t overlap = covered[1] + covered[2] - covered[0], shorter = std::min(covered[1], covered[2]);
+        if (shorter == 0 || static_cast<double>(overlap) >= params_.haploid_overlap * static_cast<double>(shorter)) continue;  // one haplotype, or two copies
+
+        // ------------------------------------------------ Move the shorter haplotype into the longer one ------------------------------------------------
+        const std::string& sample = fragments_[first].sample;
+        const uint32_t component = fragments_[first].component;
+        const uint8_t to = covered[1] >= covered[2] ? 1 : 2, from = static_cast<uint8_t>(3 - to);
+        const std::string from_hap = "hap" + std::to_string(from), to_hap = "hap" + std::to_string(to);
+        const uint32_t from_id = SN_id_or_add_(sample + '.' + from_hap), to_id = SN_id_or_add_(sample + '.' + to_hap);
+        log_stream() << "  - " << sample << ", component " << component << ": " << from_hap << " into " << to_hap << " (overlap: " << overlap * 100 / shorter << "% of " << from_hap << ")\n";
+        haploid_components_.insert(component);
+        for (size_t i = first; i < last; ++i) {
+            Fragment& fragment = fragments_[i];
+            if (fragment.hap != from) continue;
+            GfaPath& path = paths_[fragment.path_id];
+            const std::string name = sample + ".h" + std::to_string(to) + "mv" + path.name.substr(sample.size() + 5);  // 3C.h2tg000190l -> 3C.h1mv000190l, unique as hifiasm numbers each haplotype
+            const std::string where = fragment.eligible ? " at " + format_decimal(fragment.layout_start / 1e6, 2) + '-' + format_decimal((fragment.layout_start + static_cast<int64_t>(fragment.length)) / 1e6, 2) + " Mb" : ", shorter than --min_contig";
+            log_stream() << "    - " << path.name << " (" << format_decimal(fragment.length / 1e6, 2) << " Mb" << where << ") -> " << name << '\n';
+            moved_names_.emplace(path.name, name);
+            path.name = name;
+            path.sample = sample + '.' + to_hap;
+            fragment.hap = to;
+            for (const PathSegment& segment : path.segments) {
+                std::vector<uint32_t>& ids = nodes_[segment.node_id].sample_ids;
+                std::erase(ids, from_id);
+                const auto pos = std::lower_bound(ids.begin(), ids.end(), to_id);
+                if (pos == ids.end() || *pos != to_id) ids.insert(pos, to_id);
+            }
+            ++moved;
+        }
+        ++chromosomes;
+        if (params_.haploid_dup <= 0.0) continue;
+        const auto [group_removed, group_trimmed] = remove_duplicate_copies_(first, last, to_id);
+        removed += group_removed;
+        trimmed += group_trimmed;
+    }
+
+    // ------------------------------------------------ Drop the contigs removed whole ------------------------------------------------
+    if (removed > 0) {
+        std::vector<uint8_t> gone(paths_.size(), 0);
+        for (const Fragment& fragment : fragments_) gone[fragment.path_id] = fragment.vertices.empty();
+        std::erase_if(fragments_, [](const Fragment& fragment) { return fragment.vertices.empty(); });
+        std::vector<size_t> new_id(paths_.size());
+        std::vector<GfaPath> remaining;
+        remaining.reserve(paths_.size());
+        for (size_t i = 0; i < paths_.size(); ++i) {
+            new_id[i] = remaining.size();
+            if (!gone[i]) remaining.push_back(std::move(paths_[i]));
+        }
+        paths_ = std::move(remaining);
+        for (Fragment& fragment : fragments_) fragment.path_id = new_id[fragment.path_id];
+    }
+    log_stream() << "  - Haploid chromosomes moved: " << chromosomes << " in " << haploid_components_.size() << " components (" << moved << " contigs); duplicate copies removed: "
+                 << removed << ", trimmed: " << trimmed << "\n\n";
+}
+
+// Removes the shorter of two moved-haplotype contigs when it lies inside the longer one, or trims it where they overlap end to end
+std::pair<size_t, size_t> GfaGapfill::remove_duplicate_copies_(size_t first, size_t last, uint32_t to_id) {
+    size_t removed = 0, trimmed = 0;
+    const size_t first_walk = duplicate_walks_.size();  // the duplicates given up here
+    for (size_t i = first; i < last; ++i) {
+        for (size_t j = i + 1; j < last; ++j) {
+            // ------------------------------------------------ Nodes the pair shares ------------------------------------------------
+            const bool i_shorter = fragments_[i].length <= fragments_[j].length;
+            Fragment& copy = fragments_[i_shorter ? i : j];  // the shorter one gives up its copy
+            const Fragment& kept = fragments_[i_shorter ? j : i];
+            if (!copy.eligible || !kept.eligible || copy.vertices.empty() || kept.vertices.empty()) continue;
+            PathOverlap overlap;  // a is the copy, b the contig kept
+            for (uint32_t p = 0; p < copy.vertices.size(); ++p) {
+                const uint32_t segment = Vertex::get_segment_id(copy.vertices[p]);
+                const auto it = std::lower_bound(kept.vertex_index.begin(), kept.vertex_index.end(), std::make_pair(Vertex::make_vertex(segment, false), 0u));
+                if (it == kept.vertex_index.end() || Vertex::get_segment_id(it->first) != segment) continue;  // on either strand
+                overlap.bp += nodes_[segment].length;
+                ++overlap.nodes;
+                overlap.a_begin = std::min(overlap.a_begin, p);
+                overlap.a_end = std::max(overlap.a_end, p);
+                overlap.b_begin = std::min(overlap.b_begin, it->second);
+                overlap.b_end = std::max(overlap.b_end, it->second);
+            }
+            const OverlapSupport support = overlap_support_(copy, kept, overlap);
+            if (support.similarity < params_.haploid_dup) continue;
+
+            // ------------------------------------------------ The shorter one gives up the shared stretch ------------------------------------------------
+            const bool inside = overlap.a_begin == 0 && overlap.a_end + 1 == copy.vertices.size();  // removed whole
+            const bool tail = overlap.a_end + 1 == copy.vertices.size() && overlap.b_begin == 0;  // its tail is the head of the longer one
+            const bool head = overlap.a_begin == 0 && overlap.b_end + 1 == kept.vertices.size();  // its head is the tail of the longer one
+            if (!inside && !tail && !head) continue;  // a stretch inside both is no duplicate end
+            const size_t rest_begin = head && !inside ? overlap.a_end + 1 : 0, rest_end = inside ? 0 : tail ? overlap.a_begin : copy.vertices.size();  // what the copy keeps
+            const uint64_t duplicate_bp = copy.path_bp[rest_begin] + copy.length - copy.path_bp[rest_end];
+            const uint64_t start_bp = copy.reverse ? copy.length - copy.path_bp[rest_end] : copy.path_bp[rest_begin];  // of it off the start of the P line
+            const std::string similarity = format_decimal(support.similarity, 4);
+            if (inside) log_stream() << "    - " << paths_[copy.path_id].name << " (" << format_decimal(copy.length / 1e6, 2) << " Mb) removed: inside " << paths_[kept.path_id].name << " (similarity " << similarity << ")\n";
+            else log_stream() << "    - " << paths_[copy.path_id].name << " trimmed by " << duplicate_bp << " bp at its " << (start_bp > 0 ? "start" : "end") << ": overlaps " << paths_[kept.path_id].name << " (similarity " << similarity << ")\n";
+
+            std::vector<uint32_t>& duplicate = duplicate_walks_.emplace_back(copy.vertices.begin(), copy.vertices.begin() + rest_begin);
+            duplicate.insert(duplicate.end(), copy.vertices.begin() + rest_end, copy.vertices.end());
+            std::vector<uint32_t> rest(copy.vertices.begin() + rest_begin, copy.vertices.begin() + rest_end);
+            paths_[copy.path_id].segments = to_segments(rest, copy.reverse);  // in its own direction, which may run against the layout
+            copy.trimmed_bp += start_bp;
+            copy.layout_start += static_cast<int64_t>(copy.path_bp[rest_begin]);
+            copy.vertices = std::move(rest);
+            if (inside) {
+                ++removed;
+                continue;
+            }
+            rebuild_fragment_index_(copy);
+            copy.eligible = copy.length >= params_.min_contig;  // as build_fragments_ judges it when it reads the P line again
+            ++trimmed;
+        }
+    }
+    if (removed + trimmed == 0) return {0, 0};
+
+    // ------------------------------------------------ SN tags of the duplicates ------------------------------------------------
+    // Nodes the haplotype walks no more lose its tag
+    std::unordered_set<uint32_t> walked;
+    for (size_t i = first; i < last; ++i) {
+        for (uint32_t vertex : fragments_[i].vertices) walked.insert(Vertex::get_segment_id(vertex));
+    }
+    for (size_t w = first_walk; w < duplicate_walks_.size(); ++w) {
+        for (uint32_t vertex : duplicate_walks_[w]) {
+            if (!walked.count(Vertex::get_segment_id(vertex))) std::erase(nodes_[Vertex::get_segment_id(vertex)].sample_ids, to_id);
+        }
+    }
+
+    // ------------------------------------------------ Contigs in layout order ------------------------------------------------
+    // A trimmed head moves a contig along the layout
+    std::sort(fragments_.begin() + first, fragments_.begin() + last, [](const Fragment& a, const Fragment& b) { return std::tie(a.layout_start, a.path_id) < std::tie(b.layout_start, b.path_id); });
+    return {removed, trimmed};
+}
+
 void GfaGapfill::index_source_transitions_() {
     log_stream() << "Indexing haplotype-supported graph transitions ...\n";
 
@@ -487,10 +671,10 @@ void GfaGapfill::index_source_transitions_() {
     log_stream() << "  - Oriented transitions indexed: " << source_transitions_.size() << "\n\n";
 }
 
-// hifiasm contigs (tg), relocated misassemblies (ms) and filled gaps (gf) name the haplotype after the sample.
+// hifiasm contigs (tg), relocated misassemblies (ms), filled gaps (gf) and moved haploid contigs (mv) name the haplotype after the sample.
 bool GfaGapfill::parse_path_name_(const std::string& name, std::string& sample, uint8_t& hap) {
     static const std::pair<const char*, uint8_t> markers[] = {
-        {".h1tg", 1}, {".h2tg", 2}, {".h1ms", 1}, {".h2ms", 2}, {".h1gf", 1}, {".h2gf", 2}
+        {".h1tg", 1}, {".h2tg", 2}, {".h1ms", 1}, {".h2ms", 2}, {".h1gf", 1}, {".h2gf", 2}, {".h1mv", 1}, {".h2mv", 2}
     };
     for (const auto& [marker, marker_hap] : markers) {
         const size_t pos = name.find(marker);

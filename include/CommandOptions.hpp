@@ -329,6 +329,10 @@ struct GapfillOpts {
     uint64_t min_overlap = 1'000'000;
     double min_similarity = 0.7;
 
+    // haploid chromosomes (chrX/chrY of a male)
+    double haploid_overlap = 0.0;  // a sample whose two haplotypes overlap on less than this fraction of the shorter one has one copy split over them, moved into the longer one; 0 disables
+    double haploid_dup = 0.999;  // the shorter of two moved contigs sharing nodes with this similarity is removed or trimmed; 0 disables
+
     // misassembly detection
     uint64_t ms_len = 10'000'000;  // minimum contiguous low-support run at a contig end
     double min_jaccard = 0.7;      // fraction of a contig end one other component covers, to relocate it there
@@ -371,6 +375,10 @@ struct MsReadsOpts {
 
     // boundary liftover through the collapse maps; unlike other commands, short indirect matches are kept
     LiftOpts lift{.min_len = 1, .min_frac = 0.0};
+
+    // haploid chromosomes (chrX/chrY of a male)
+    double haploid_overlap = 0.5;  // a sample whose two haplotypes overlap on less than this fraction of the shorter one has one copy, moved into the longer one; give msfix the same value
+    double haploid_dup = 0.999;  // the shorter of two moved contigs sharing nodes with this similarity is removed or trimmed; give msfix the same value
     uint32_t threads = 1;
 
     static bool is_reads_map(const std::string& path) { return path.ends_with(".reads.map"); }
@@ -383,6 +391,8 @@ struct MsFixOpts {
     std::string prefix = "out";
 
     uint64_t min_contig = 1'000'000;  // contigs placed on the layout; the value msreads used
+    double haploid_overlap = 0.5;  // haploid chromosomes moved onto one haplotype; the value msreads used
+    double haploid_dup = 0.999;  // duplicates of the moved contigs removed; the value msreads used
     uint64_t flank = 2'000'000;  // co-assembled contigs are aligned to the backbone within this many bp of their region
 
     // msfix defaults: an alignment stops where haplotypes part, so the rest aligns to a stretch of the other haplotype
