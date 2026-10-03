@@ -1,10 +1,12 @@
 # Changelog
 
+Main work of this branch (v0.1.3 to v0.2): `collapse` gains CTG mode, which collapses the hap1/hap2 contigs of every sample into one graph. `msreads` then extracts the reads of the low-confidence and gap regions, the user co-assembles them, `msfix` brings the co-assemblies into the graph, and `gapfill` fills the contig gaps.
+
 ## v0.2-r39 (2026-10-03)
 
 ### Changed
 
-- `collapse`, `gapfill` and `bubble` keep at most `--max_paths` paths per bubble, by default (`auto`) two per sample of the graph and at least 20; `gapfill` and `bubble` kept 20 whatever the sample count.
+- `collapse`, `gapfill` and `bubble` keep at most `--max_paths` paths per bubble, by default (`auto`) two per sample of the graph and at least 20. Before, `gapfill` and `bubble` always kept 20, whatever the number of samples.
 
 ### Fixed
 

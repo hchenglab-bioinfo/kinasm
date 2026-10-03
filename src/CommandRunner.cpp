@@ -392,17 +392,6 @@ void run_gapfill(int argc, char** argv, const std::string& command_line)
     cleanup_gapfill_intermediates();
 }
 
-void run_clean(int argc, char** argv, const std::string& command_line)
-{
-    AppConfig cfg = main_clean(argc, argv);
-    GfaCleaner G(cfg.clean);
-    G.load_from_GFA({cfg.clean.utg_file});
-    G.clean(cfg.clean.ctg_files);
-    G.save_read_placements(cfg.clean.prefix + ".clean.reads.tsv");
-    G.save_to_disk(cfg.clean.prefix + ".clean.gfa", /*write_paths=*/true, /*write_align=*/true, /*write_seq=*/true, command_line);
-    G.save_to_disk(cfg.clean.prefix + ".clean.noseq.gfa", /*write_paths=*/true, /*write_align=*/true, /*write_seq=*/false, command_line);
-}
-
 void run_file2map(int argc, char** argv, const std::string& command_line)
 {
     AppConfig cfg = main_file2map(argc, argv);
@@ -435,6 +424,17 @@ void run_liftover(int argc, char** argv, const std::string& command_line)
     cfg.liftover.threads = cfg.global.threads;
     std::vector<std::string> blocks = liftover::liftover(cfg.liftover);
     liftover::save_liftover_results(cfg.liftover.outFile, blocks);
+}
+
+void run_clean(int argc, char** argv, const std::string& command_line)
+{
+    AppConfig cfg = main_clean(argc, argv);
+    GfaCleaner G(cfg.clean);
+    G.load_from_GFA({cfg.clean.utg_file});
+    G.clean(cfg.clean.ctg_files);
+    G.save_read_placements(cfg.clean.prefix + ".clean.reads.tsv");
+    G.save_to_disk(cfg.clean.prefix + ".clean.gfa", /*write_paths=*/true, /*write_align=*/true, /*write_seq=*/true, command_line);
+    G.save_to_disk(cfg.clean.prefix + ".clean.noseq.gfa", /*write_paths=*/true, /*write_align=*/true, /*write_seq=*/false, command_line);
 }
 
 void run_stat(int argc, char** argv, const std::string& command_line)
@@ -621,10 +621,6 @@ int run_command(
         run_gapfill(argc, argv, command_line);
         return 0;
     }
-    if (subcommand == "clean") {
-        run_clean(argc, argv, command_line);
-        return 0;
-    }
     if (subcommand == "file2map") {
         run_file2map(argc, argv, command_line);
         return 0;
@@ -635,6 +631,10 @@ int run_command(
     }
     if (subcommand == "liftover") {
         run_liftover(argc, argv, command_line);
+        return 0;
+    }
+    if (subcommand == "clean") {
+        run_clean(argc, argv, command_line);
         return 0;
     }
     if (subcommand == "stat") {

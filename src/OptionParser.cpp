@@ -51,10 +51,10 @@ static void validate_and_print(int argc, char** argv, AppConfig& cfg) {
         cfg.mode == ToolMode::msreads    ? "msreads" :
         cfg.mode == ToolMode::msfix      ? "msfix" :
         cfg.mode == ToolMode::gapfill    ? "gapfill" :
-        cfg.mode == ToolMode::clean      ? "clean" :
         cfg.mode == ToolMode::file2map   ? "file2map" :
         cfg.mode == ToolMode::mapq_boost ? "mapq_boost" :
         cfg.mode == ToolMode::liftover   ? "liftover" :
+        cfg.mode == ToolMode::clean      ? "clean" :
         cfg.mode == ToolMode::stat       ? "stat" :
         cfg.mode == ToolMode::seq        ? "seq" :
         cfg.mode == ToolMode::bubble     ? "bubble" :
@@ -445,33 +445,6 @@ static void validate_and_print(int argc, char** argv, AppConfig& cfg) {
             );
             break;
 
-        case ToolMode::clean:
-            ensure(
-                !cfg.clean.utg_file.empty(),
-                "-g/--gfa is required"
-            );
-            ensure(
-                !cfg.clean.ctg_files.empty(),
-                "-c/--ctg is required"
-            );
-            ensure(
-                !cfg.clean.prefix.empty(),
-                "-p/--prefix is required"
-            );
-            ensure(
-                cfg.clean.min_reads >= 1,
-                "--min_reads must be >= 1"
-            );
-            ensure(
-                cfg.clean.min_purity >= 0.0 && cfg.clean.min_purity <= 1.0,
-                "--min_purity must be in [0,1]"
-            );
-            ensure(
-                cfg.clean.min_comp_overlap >= 0.0 && cfg.clean.min_comp_overlap <= 1.0,
-                "--min_comp_overlap must be in [0,1]"
-            );
-            break;
-
         case ToolMode::file2map:
             ensure(
                 !cfg.file2map.input_files.empty(),
@@ -640,6 +613,33 @@ static void validate_and_print(int argc, char** argv, AppConfig& cfg) {
             ensure(
                 cfg.liftover.lift.max_steps >= 1,
                 "--lift_max_steps must be >= 1"
+            );
+            break;
+
+        case ToolMode::clean:
+            ensure(
+                !cfg.clean.utg_file.empty(),
+                "-g/--gfa is required"
+            );
+            ensure(
+                !cfg.clean.ctg_files.empty(),
+                "-c/--ctg is required"
+            );
+            ensure(
+                !cfg.clean.prefix.empty(),
+                "-p/--prefix is required"
+            );
+            ensure(
+                cfg.clean.min_reads >= 1,
+                "--min_reads must be >= 1"
+            );
+            ensure(
+                cfg.clean.min_purity >= 0.0 && cfg.clean.min_purity <= 1.0,
+                "--min_purity must be in [0,1]"
+            );
+            ensure(
+                cfg.clean.min_comp_overlap >= 0.0 && cfg.clean.min_comp_overlap <= 1.0,
+                "--min_comp_overlap must be in [0,1]"
             );
             break;
 
@@ -961,7 +961,8 @@ void help(char** argv, bool advanced) {
     HelpPrinter hp;
     std::cerr
         << "Usage: " << argv[0] << " <subcommand> [options]\n\n"
-        << program::description << "\n\n"
+        << program::description << "\n"
+        << "Typical run: collapse -> msreads -> (co-assemble the extracted reads) -> msfix -> gapfill\n\n"
         << "Version: " << program::version << "\n"
         << "Date:    " << program::build_date << "\n";
 
@@ -971,21 +972,31 @@ void help(char** argv, bool advanced) {
 
     hp.blank();
 
-    hp.section("Subcommands");
+    hp.section("Main pipeline (run in this order)");
     hp.line("collapse", "", "de-overlap and collapse homologous sequences into single nodes");
     hp.line("msreads", "", "extract every sample's reads of low-confidence regions for re-assembly");
     hp.line("msfix", "", "replace msreads low-confidence stretches and collapse co-assemblies in");
     hp.line("gapfill", "", "fill sample contig gaps with source-aware graph walks");
-    hp.line("clean", "", "remove weak UTG links using contig read components (beta)");
+
+    hp.blank();
+
+    hp.section("Coordinate maps");
     hp.line("file2map", "", "convert GFA/PAF to map format for liftover");
     hp.line("mapq_boost", "", "raise MAPQ for alignments in homologous regions using a coordinate map");
     hp.line("liftover", "", "liftover coordinates using a coordinate map");
+
+    hp.blank();
+
+    hp.section("Graph tools");
+    hp.line("clean", "", "remove weak UTG links using contig read components (beta)");
     hp.line("stat", "", "collect statistics about a GFA file");
     hp.line("seq", "", "extract sequences along paths from a GFA");
     hp.line("bubble", "", "detect bubbles in a GFA");
     hp.line("augment", "", "augment a GFA with VCF alleles as variant bubbles");
 
     if (advanced) {
+        hp.blank();
+        hp.section("Advanced");
         hp.line("deoverlap", "", "convert an overlap-based GFA to a non-overlap GFA");
         hp.line("gfa2fa", "", "export all segments to FASTA with two-sided extension for short nodes");
         hp.line("depth", "", "compute depth information from sequencing data for a GFA");
@@ -2313,115 +2324,6 @@ AppConfig main_gapfill(int argc, char** argv) {
     return cfg;
 }
 
-void help_clean(char** argv, bool advanced) {
-    HelpPrinter hp;
-    std::cerr
-        << "Usage: " << argv[0] << " " << argv[1] << " -g UTG.gfa -c CTG1.gfa CTG2.gfa [options]\n\n"
-        << "Remove weak UTG links using read components from contig GFAs (beta)\n";
-
-    hp.blank();
-
-    hp.section("Input/Output");
-    hp.line("-g, --gfa", "FILE", "input UTG GFA containing read A-lines");
-    hp.line("-c, --ctg", "FILE ...", "contig GFA file(s) used together to build read components");
-    hp.line("-p, --prefix", "STR", "output prefix [" + CleanOpts().prefix + "]");
-    hp.note(" * <prefix>.clean.{gfa,noseq.gfa,reads.tsv}");
-
-    hp.blank();
-
-    hp.section("Cleaning options");
-    hp.line("--min_reads", "INT", "remove a link only when INT or more labeled reads reach each end [" + std::to_string(CleanOpts().min_reads) + "]");
-    hp.line("--min_purity", "FLOAT", "and FLOAT of them come from one contig component, a different one at each end [" + format_double_(CleanOpts().min_purity) + "]");
-    hp.line("--min_comp_overlap", "FLOAT", "and those two components share less than FLOAT of the smaller one's unitigs [" + format_double_(CleanOpts().min_comp_overlap) + "]");
-
-    hp.blank();
-
-    hp.section("General options");
-    if (advanced) hp.line("-d, --debug", "", "debug mode (forces threads=1)");
-    hp.line("-h, --help", "", "show basic options");
-    hp.line("-H, --advanced", "", "show advanced options");
-
-    hp.blank();
-}
-
-AppConfig main_clean(int argc, char** argv) {
-    if (argc < 3) { help_clean(argv); std::exit(1); }
-
-    AppConfig cfg;
-    cfg.mode = ToolMode::clean;
-
-    const struct option long_opts[] = {
-        {"gfa",              required_argument, nullptr, 'g'},
-        {"ctg",              required_argument, nullptr, 'c'},
-        {"prefix",           required_argument, nullptr, 'p'},
-
-        {"min_reads",        required_argument, nullptr, 1001},
-        {"min_purity",       required_argument, nullptr, 1002},
-        {"min_comp_overlap", required_argument, nullptr, 1003},
-
-        {"debug",            no_argument,  nullptr, 'd'},
-        {"help",             no_argument,   nullptr, 'h'},
-        {"advanced",         no_argument,   nullptr, 'H'},
-        {0,0,0,0}
-    };
-    const char* short_opts = "g:c:p:dhH";
-
-    int idx = 0;
-    int c = 0;
-    while ((c = getopt_long(argc, argv, short_opts, long_opts, &idx)) != -1) {
-        switch (c) {
-            case 'g': {
-                cfg.clean.utg_file = optarg;
-                break;
-            }
-            case 'c':{
-                cfg.clean.ctg_files.emplace_back(optarg);
-                while (optind < argc && !is_flag_(argv[optind])) {
-                    cfg.clean.ctg_files.emplace_back(argv[optind++]);
-                }
-                break;
-            }
-            case 'p': {
-                cfg.clean.prefix = optarg;
-                break;
-            }
-
-            case 1001: {
-                cfg.clean.min_reads = static_cast<uint32_t>(std::stoul(optarg));
-                break;
-            }
-            case 1002: {
-                cfg.clean.min_purity = std::stod(optarg);
-                break;
-            }
-            case 1003: {
-                cfg.clean.min_comp_overlap = std::stod(optarg);
-                break;
-            }
-
-            case 'd': {
-                cfg.global.debug = true;
-                break;
-            }
-            case 'h': {
-                help_clean(argv);
-                std::exit(0);
-            }
-            case 'H': {
-                help_clean(argv, true);
-                std::exit(0);
-            }
-            default: {
-                help_clean(argv);
-                std::exit(1);
-            }
-        }
-    }
-
-    validate_and_print(argc, argv, cfg);
-    return cfg;
-}
-
 void help_file2map(char** argv) {
     HelpPrinter hp;
     std::cerr
@@ -3050,6 +2952,115 @@ AppConfig main_liftover(int argc, char** argv) {
 
     validate_and_print(argc, argv, cfg);
 
+    return cfg;
+}
+
+void help_clean(char** argv, bool advanced) {
+    HelpPrinter hp;
+    std::cerr
+        << "Usage: " << argv[0] << " " << argv[1] << " -g UTG.gfa -c CTG1.gfa CTG2.gfa [options]\n\n"
+        << "Remove weak UTG links using read components from contig GFAs (beta)\n";
+
+    hp.blank();
+
+    hp.section("Input/Output");
+    hp.line("-g, --gfa", "FILE", "input UTG GFA containing read A-lines");
+    hp.line("-c, --ctg", "FILE ...", "contig GFA file(s) used together to build read components");
+    hp.line("-p, --prefix", "STR", "output prefix [" + CleanOpts().prefix + "]");
+    hp.note(" * <prefix>.clean.{gfa,noseq.gfa,reads.tsv}");
+
+    hp.blank();
+
+    hp.section("Cleaning options");
+    hp.line("--min_reads", "INT", "remove a link only when INT or more labeled reads reach each end [" + std::to_string(CleanOpts().min_reads) + "]");
+    hp.line("--min_purity", "FLOAT", "and FLOAT of them come from one contig component, a different one at each end [" + format_double_(CleanOpts().min_purity) + "]");
+    hp.line("--min_comp_overlap", "FLOAT", "and those two components share less than FLOAT of the smaller one's unitigs [" + format_double_(CleanOpts().min_comp_overlap) + "]");
+
+    hp.blank();
+
+    hp.section("General options");
+    if (advanced) hp.line("-d, --debug", "", "debug mode (forces threads=1)");
+    hp.line("-h, --help", "", "show basic options");
+    hp.line("-H, --advanced", "", "show advanced options");
+
+    hp.blank();
+}
+
+AppConfig main_clean(int argc, char** argv) {
+    if (argc < 3) { help_clean(argv); std::exit(1); }
+
+    AppConfig cfg;
+    cfg.mode = ToolMode::clean;
+
+    const struct option long_opts[] = {
+        {"gfa",              required_argument, nullptr, 'g'},
+        {"ctg",              required_argument, nullptr, 'c'},
+        {"prefix",           required_argument, nullptr, 'p'},
+
+        {"min_reads",        required_argument, nullptr, 1001},
+        {"min_purity",       required_argument, nullptr, 1002},
+        {"min_comp_overlap", required_argument, nullptr, 1003},
+
+        {"debug",            no_argument,  nullptr, 'd'},
+        {"help",             no_argument,   nullptr, 'h'},
+        {"advanced",         no_argument,   nullptr, 'H'},
+        {0,0,0,0}
+    };
+    const char* short_opts = "g:c:p:dhH";
+
+    int idx = 0;
+    int c = 0;
+    while ((c = getopt_long(argc, argv, short_opts, long_opts, &idx)) != -1) {
+        switch (c) {
+            case 'g': {
+                cfg.clean.utg_file = optarg;
+                break;
+            }
+            case 'c':{
+                cfg.clean.ctg_files.emplace_back(optarg);
+                while (optind < argc && !is_flag_(argv[optind])) {
+                    cfg.clean.ctg_files.emplace_back(argv[optind++]);
+                }
+                break;
+            }
+            case 'p': {
+                cfg.clean.prefix = optarg;
+                break;
+            }
+
+            case 1001: {
+                cfg.clean.min_reads = static_cast<uint32_t>(std::stoul(optarg));
+                break;
+            }
+            case 1002: {
+                cfg.clean.min_purity = std::stod(optarg);
+                break;
+            }
+            case 1003: {
+                cfg.clean.min_comp_overlap = std::stod(optarg);
+                break;
+            }
+
+            case 'd': {
+                cfg.global.debug = true;
+                break;
+            }
+            case 'h': {
+                help_clean(argv);
+                std::exit(0);
+            }
+            case 'H': {
+                help_clean(argv, true);
+                std::exit(0);
+            }
+            default: {
+                help_clean(argv);
+                std::exit(1);
+            }
+        }
+    }
+
+    validate_and_print(argc, argv, cfg);
     return cfg;
 }
 

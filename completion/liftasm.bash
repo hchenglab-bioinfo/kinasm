@@ -11,10 +11,10 @@ _liftasm_completion()
             msreads
             msfix
             gapfill
-            clean
             file2map
             mapq_boost
             liftover
+            clean
             stat
             seq
             bubble

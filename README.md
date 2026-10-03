@@ -1,13 +1,16 @@
 # liftasm
 
-`liftasm` is a toolkit for de-overlapping and collapsing [hifiasm](https://github.com/chhylp123/hifiasm) assembly graphs. It works directly with `hifiasm` GFA output and can merge multiple GFA graphs, especially assemblies from different tissues of the same individual.
+`liftasm` merges the [hifiasm](https://github.com/chhylp123/hifiasm) assembly graphs of several tissues or samples of one individual into one graph, where the sequence they share becomes shared nodes. On that graph it finds the regions that no sample assembled well and extracts their reads, so you can re-assemble them, for example with hifiasm. It then brings these assemblies into the graph and fills the gaps in each sample's contigs with sequence the other samples support.
 
-The central `collapse` command reads a header-driven sample/GFA table and selects one of two modes from its columns:
+The main pipeline:
 
-- **p_utg mode:** every row contains a sample name and one `p_utg` GFA. The graphs are de-overlapped when necessary and homologous graph sequence is collapsed.
-- **p_ctg mode:** every row contains a sample name, its `p_utg` GFA, and its paired haplotype-contig (`p_ctg`) GFAs. The final combined graph can be passed to `gapfill` to fill supported gaps and identify variants between haplotypes or tissues.
+1. `collapse` merges the graphs.
+2. `msreads` finds the low-confidence and gap regions and lists their reads.
+3. You assemble the reads of each region, for example with hifiasm.
+4. `msfix` brings these co-assemblies into the graph.
+5. `gapfill` fills the contig gaps and writes the final haplotypes.
 
-liftasm also writes coordinate maps that can be used for `mapq_boost` and `liftover`.
+`collapse` also writes coordinate maps between the input contigs and the merged graph. Use them with `liftover` to move BED intervals, or with `mapq_boost` to fix the MAPQ of reads aligned to a diploid genome.
 
 ## Installation
 
@@ -21,65 +24,22 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j 8
 ```
 
-The executable is `build/liftasm`. On a dedicated machine, add `-DLIFTASM_ENABLE_NATIVE=ON` to the CMake command to enable CPU-specific optimization.
-Use `-DLIFTASM_ENABLE_CURL=OFF` to disable HTSlib remote URL access explicitly.
+The executable is `build/liftasm`. On a dedicated machine, add `-DLIFTASM_ENABLE_NATIVE=ON` to the CMake command for CPU-specific optimization. Add `-DLIFTASM_ENABLE_CURL=OFF` to turn off remote URL access.
 
-### Bash completion
-
-To enable Bash completion, add the following lines to `~/.bashrc`. Replace `/path/to/liftasm` with the absolute path to this repository:
+To complete subcommands with <kbd>Tab</kbd>, add these lines to `~/.bashrc`, with `/path/to/liftasm` replaced by the path of this repository, then run `source ~/.bashrc`:
 
 ```bash
 export PATH="/path/to/liftasm/build:$PATH"
-
-# liftasm Bash completion
-_liftasm_completion_file="/path/to/liftasm/completion/liftasm.bash"
-if [[ -f "$_liftasm_completion_file" ]]; then
-    source "$_liftasm_completion_file"
-fi
-unset _liftasm_completion_file
+source /path/to/liftasm/completion/liftasm.bash
 ```
 
-Reload the configuration with `source ~/.bashrc`. You can then type `liftasm` followed by <kbd>Tab</kbd> to complete subcommands.
+## Quick start
 
-## Collapse input table
+This example has two tissues, `blood` and `heart`. Each has a hifiasm `p_utg` graph and its hap1 and hap2 `p_ctg` graphs.
 
-`collapse -i FILE` requires a header. The first non-empty, non-comment line is the header, and its lowercase column names may appear in any order. Input may be separated by spaces or tabs; tabs are recommended. Blank lines and lines beginning with `#` are ignored.
+### 1. Collapse the graphs
 
-| Column | Meaning |
-| --- | --- |
-| `sample` | Unique sample name; required in every mode. |
-| `utg` | `p_utg` GFA; required in every mode. |
-| `ctg1` | Haplotype-1 `p_ctg` GFA in CTG mode. |
-| `ctg2` | Haplotype-2 `p_ctg` GFA in CTG mode. |
-| `vcf` | Optional per-sample VCF in CTG mode. Use `.` when a sample has no VCF. |
-
-The accepted header combinations are `sample + utg` for UTG mode and `sample + utg + ctg1 + ctg2 [+ vcf]` for CTG mode. `ctg1` and `ctg2` must appear together, and `vcf` is not supported in UTG mode. Unknown or duplicate columns, missing required columns, repeated sample names, and rows whose field count differs from the header are reported with the file and line number.
-
-## Quick start: collapse a p_utg graph
-
-Use **UTG mode** when the input is one or more `p_utg`-style GFA graphs. You can pass the original overlap graph directly: `collapse` de-overlaps it internally when necessary. Running `deoverlap` first is optional, not required.
-
-Create an input table containing the `sample` and `utg` columns:
-
-```text
-sample    utg
-blood     blood.p_utg.gfa
-heart     heart.p_utg.gfa
-```
-
-The same input table can be generated from the shell:
-
-```bash
-{ printf "sample\tutg\n"; for s in blood heart; do printf "%s\t%s/%s.p_utg.gfa\n" "$s" "$PWD" "$s"; done; } > samples.utg.tsv
-```
-
-```bash
-liftasm collapse -t 16 -i samples.utg.tsv
-```
-
-## Quick start: collapse haplotype contigs, then fill gaps
-
-Use **CTG mode** when each tissue or sample has paired haplotype-contig GFAs. The `p_utg` GFA, haplotype 1, and haplotype 2 are on the same row:
+List the graphs in a table with a header line:
 
 ```text
 sample    utg                  ctg1                         ctg2
@@ -87,129 +47,123 @@ blood     blood.p_utg.gfa      blood.hap1.p_ctg.gfa         blood.hap2.p_ctg.gfa
 heart     heart.p_utg.gfa      heart.hap1.p_ctg.gfa         heart.hap2.p_ctg.gfa
 ```
 
-The same input table can be generated from the shell:
-
-```bash
-{ printf "sample\tutg\tctg1\tctg2\n"; for s in blood heart; do printf "%s\t%s/%s.p_utg.gfa\t%s/%s.hap1.p_ctg.gfa\t%s/%s.hap2.p_ctg.gfa\n" "$s" "$PWD" "$s" "$PWD" "$s" "$PWD" "$s"; done; } > samples.ctg.tsv
-```
-
 ```bash
 liftasm collapse -t 16 -i samples.ctg.tsv
 ```
 
-To add variants, include a `vcf` column. Every row must still contain the same number of fields; use `.` for samples without a VCF:
+The merged graph is `out.iter3.collapse.gfa`, from the last of three rounds. The `out.*.map` files link it to the input contigs. `collapse` can need about 5 GB of memory per thread.
 
-```text
-sample    utg                  ctg1                         ctg2                         vcf
-blood     blood.p_utg.gfa      blood.hap1.p_ctg.gfa         blood.hap2.p_ctg.gfa         blood.vcf.gz
-heart     heart.p_utg.gfa      heart.hap1.p_ctg.gfa         heart.hap2.p_ctg.gfa         .
-```
-
-Run gap filling on the final CTG-mode graph:
-
-```bash
-liftasm gapfill -t 16 -g out.iter3.collapse.gfa
-```
-
-`gapfill` writes haplotype-specific GFAs for each input tissue or sample, primary haplotype GFAs, primary-coordinate bubble VCFs for hap1 and hap2, and reports named `out.gapfill.tsv`, `out.gapfill.relocations.tsv`, and `out.gapfill.html`.
-
-To extract the reads of gaps and low-confidence regions for local re-assembly:
+### 2. Find the regions to re-assemble
 
 ```bash
 liftasm msreads -t 16 -g out.iter3.collapse.gfa -i samples.ctg.tsv -m out.*.map
 ```
 
-After assembling the reads of each region without a complete sample (for example with hifiasm), patch the graph. `coasm.tsv` has the columns `locus`, `ctg1` and `ctg2`, the hap1 and hap2 p_ctg GFA of each region:
+`out.msreads.loci.tsv` lists the regions. `out.msreads.reads.tsv` lists the reads of each region that needs re-assembly, from all samples (columns `locus`, `sample`, `read`). A region where some sample already has a complete copy needs no reads. If no region is found, skip to step 5 and use `out.iter3.collapse.gfa`.
+
+### 3. Co-assemble each region
+
+Assemble the reads of each region from all samples together, and list the hap1 and hap2 `p_ctg` graphs of each region in `coasm.tsv`. For example, with seqkit and hifiasm:
+
+```bash
+mkdir -p coasm && printf "locus\tctg1\tctg2\n" > coasm.tsv
+for L in $(awk -F'\t' 'NR > 1 { print $1 }' out.msreads.reads.tsv | sort -nu); do
+    awk -F'\t' -v L=$L 'NR > 1 && $1 == L { print $3 }' out.msreads.reads.tsv > coasm/locus$L.names
+    seqkit grep -f coasm/locus$L.names blood.hifi.fq.gz heart.hifi.fq.gz -o coasm/locus$L.fq.gz
+    hifiasm -t 16 -o coasm/locus$L coasm/locus$L.fq.gz
+    printf "%s\t%s\t%s\n" $L $PWD/coasm/locus$L.bp.hap1.p_ctg.gfa $PWD/coasm/locus$L.bp.hap2.p_ctg.gfa >> coasm.tsv
+done
+```
+
+### 4. Patch the graph
 
 ```bash
 liftasm msfix -t 16 -g out.iter3.collapse.gfa -l out.msreads.loci.tsv -a coasm.tsv
 ```
 
-## Main commands
+`msfix` replaces each low-confidence stretch with the haplotype of a complete sample, or else with a co-assembled contig, and writes the patched graph `out.msfix.gfa`. If you changed `--min_contig`, `--haploid_overlap` or `--haploid_dup` in `msreads`, give `msfix` the same values.
 
-### `collapse`
-
-This is the central command. It searches graph bubbles and longer homologous paths, then merges supported equivalent sequence into shared nodes.
-
-The most useful controls are `--iterations` (how many rounds to run), `--min_match` and `--min_ali_ratio` (how strict alignments must be), `--min_mapq` (minimum alignment confidence), `--min_eq` (minimum exact-match length used to create segment cut points), `--max_depth` and `--max_paths` (how broadly bubbles are explored), and `--ctg_min_len` (ignore short contigs in CTG mode). The default `--min_eq 1000,3,3` uses a conservative first round, then allows shorter exact matches in later rounds to refine the graph.
-
-### `msreads`
-
-Uses the collapsed graph to find gaps and low-confidence regions, then extracts the reads of every sample in each region without a complete sample from its unitigs, for downstream local co-assembly.
-
-### `msfix`
-
-Replaces the low-confidence stretches of each msreads region and collapses the co-assembled contigs into the graph, as bridges for `gapfill`.
-
-### `gapfill`
-
-This command is intended for the final graph from CTG-mode `collapse`. A real spanning contig first establishes the connection and trusted shared-node boundaries; the gap sequence is then chosen by a source-aware node walk rather than copied from that contig. `--full_phase` lists samples with chromosome-scale phase information. Their haplotypes may be paired across a gap using local bubble phase, and only listed full-phase samples can support those connections. Other samples are joined within each haplotype.
-
-Before filling gaps, long low-support contig ends are checked against trusted haplotypes from other components. `--misasm_haps` sets the support threshold per component, and `--min_jaccard` requires one other component to cover the end by itself.
-
-### `file2map` and `liftover`
-
-`liftover` moves BED intervals through one or more map files. Maps can come from `collapse`, `file2map`, or `deoverlap`.
+### 5. Fill the gaps
 
 ```bash
-liftasm liftover \
-  -t 8 \
-  -m out.iter1.collapse.map out.iter2.collapse.map out.iter3.collapse.map \
-  -b regions.bed \
-  -o regions.lifted.bed
+liftasm gapfill -t 16 -g out.msfix.gfa
 ```
 
-To lift between assemblies or to a reference, first convert a `minimap2` PAF. Generate PAF with `-c` so that it contains CIGAR information.
+The main outputs:
+
+- `out.<sample>.hap1.gapfill.gfa` and `hap2`: the gap-filled haplotypes of each sample.
+- `out.primary.hap1.gapfill.gfa` and `hap2`: one assembly that takes, for each chromosome, the haplotypes of the best sample. Their variants are in `out.primary.hap1.gapfill.bubbles.vcf` and `hap2`.
+- `out.gapfill.tsv` and `out.gapfill.html`: which gaps were filled, and how.
+
+## The input table
+
+`collapse -i` reads a table with a header line. Columns may come in any order, separated by tabs or spaces. Lines starting with `#` are ignored.
+
+| Column | Meaning |
+| --- | --- |
+| `sample` | Sample name, unique in the table. |
+| `utg` | The sample's `p_utg` GFA. |
+| `ctg1`, `ctg2` | The sample's hap1 and hap2 `p_ctg` GFAs. |
+| `vcf` | Optional: a VCF of the sample's variants, added to its graph. Use `.` for a sample without one. |
+
+With `sample` and `utg` only, `collapse` runs in UTG mode. With `ctg1` and `ctg2` as well, it runs in CTG mode, which the main pipeline needs.
+
+## Other uses
+
+### Collapse `p_utg` graphs only
+
+```text
+sample    utg
+blood     blood.p_utg.gfa
+heart     heart.p_utg.gfa
+```
+
+```bash
+liftasm collapse -t 16 -i samples.utg.tsv
+```
+
+The original overlap graphs can be given directly; `collapse` removes the overlaps itself. `deoverlap` does this alone, when you need a non-overlap GFA for another tool:
+
+```bash
+liftasm deoverlap -t 16 -g blood.p_utg.gfa -n blood
+```
+
+### Move BED intervals with `liftover`
+
+`liftover` moves BED intervals through one or more `.map` files, for example between the input contigs and the merged graph:
+
+```bash
+liftasm liftover -t 8 -m out.iter1.collapse.map out.iter2.collapse.map out.iter3.collapse.map -b regions.bed -o regions.lifted.bed
+```
+
+To reach another assembly or a reference, align to it with minimap2 `-c` and convert the PAF with `file2map`. The two sides must not use the same sequence names.
 
 ```bash
 minimap2 -cx asm5 --secondary=no -o aln.paf reference.fa assembly.fa
 liftasm file2map -i aln.paf -o aln.paf.map
-
-liftasm liftover \
-  -t 8 \
-  -m graph.map aln.paf.map \
-  --paf aln.paf \
-  -b regions.bed -o regions.reference.bed
+liftasm liftover -t 8 -m graph.map aln.paf.map --paf aln.paf -b regions.bed -o regions.reference.bed
 ```
 
-### `mapq_boost`
+### Fix MAPQ with `mapq_boost`
 
-`mapq_boost` is used when reads are aligned to their own diploid genome and homologous sequence between haplotypes causes MAPQ to fall to 0. It uses a homology map to correct this homology-driven ambiguity. The input must contain all secondary alignments for each read, either as separate secondary records or in alternative-alignment tags such as BWA's `XA`. Alignments for the same read must be adjacent; use `samtools sort -n` if necessary.
+When reads are aligned to a diploid genome (hap1 + hap2), reads from sequence the two haplotypes share get MAPQ 0. `mapq_boost` uses a map between the haplotypes to raise the MAPQ of these reads. The input must keep all secondary alignments of each read, as separate records or as tags like BWA's `XA`, with the alignments of a read next to each other (`samtools sort -n`).
 
 ```bash
-# Align hap2 to hap1 and convert the PAF to a homology map
-minimap2 -t8 --eqx -cx asm5 --secondary=no hap1.fa hap2.fa -o hap1_hap2.paf
+minimap2 -t 8 --eqx -cx asm5 --secondary=no hap1.fa hap2.fa -o hap1_hap2.paf
 liftasm file2map -i hap1_hap2.paf -o hap1_hap2.map
-
-# Sort the read alignments by read name, then boost MAPQ
 samtools sort -n -@ 8 -o reads.namesort.bam reads.bam
-liftasm mapq_boost \
-  -t 8 --io_threads 8 --name_check \
-  -m hap1_hap2.map \
-  -i reads.namesort.bam \
-  -o reads.boosted.bam
+liftasm mapq_boost -t 8 --name_check -m hap1_hap2.map -i reads.namesort.bam -o reads.boosted.bam
 ```
 
-It only changes alignments at or below `--mapq_low` (default: 3), never raises them beyond `--mapq_cap` (default: 60), and leaves unsupported ambiguous mappings unchanged.
+Only alignments with MAPQ at most 3 are raised, to at most 60 (`--mapq_low`, `--mapq_cap`).
 
-### `deoverlap`
+## Help and documentation
 
-Use `deoverlap` when you need a non-overlap GFA as a standalone output, for another tool, or for inspection. It is not a prerequisite for UTG-mode `collapse`.
-
-```bash
-liftasm deoverlap \
-  -t 16 \
-  -g blood.p_utg.gfa \
-  -n blood
-```
-
-## Further reading
-
-[`docs/USAGE.md`](docs/USAGE.md) provides a detailed introduction to every `liftasm` subcommand and its parameters.
+`liftasm <command> -h` shows the main options of a command, and `-H` shows all of them. [`docs/USAGE.md`](docs/USAGE.md) explains each command and the options worth changing.
 
 ## Limitations
 
-The complexity of a collapsed graph depends strongly on the original assembly graph. When multiple `p_utg` graphs are merged, some regions may form tangles. Improving these complex regions is ongoing work.
+How clean the merged graph is depends on the input assemblies. When many `p_utg` graphs are merged, some regions can stay tangled; improving them is ongoing work.
 
 ## License
 

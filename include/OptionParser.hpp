@@ -20,10 +20,6 @@ void help_msfix(char** argv, bool advanced=false);
 AppConfig main_gapfill(int argc, char** argv);
 void help_gapfill(char** argv, bool advanced=false);
 
-// remove weak UTG links using contig read components
-AppConfig main_clean(int argc, char** argv);
-void help_clean(char** argv, bool advanced=false);
-
 // convert GFA/PAF to map format
 AppConfig main_file2map(int argc, char** argv);
 void help_file2map(char** argv);
@@ -35,6 +31,10 @@ void help_mapq_boost(char** argv, bool advanced=false);
 // Liftover coordinates using a mapping file
 AppConfig main_liftover(int argc, char** argv);
 void help_liftover(char** argv, bool advanced=false);
+
+// remove weak UTG links using contig read components
+AppConfig main_clean(int argc, char** argv);
+void help_clean(char** argv, bool advanced=false);
 
 // statistics about a GFA file
 AppConfig main_stat(int argc, char** argv);

@@ -213,17 +213,6 @@ struct GapfillOpts {
     std::string html_file;
 };
 
-struct CleanOpts {
-    std::string utg_file;
-    std::vector<std::string> ctg_files;
-    std::string prefix = "out";
-
-    // Read-component support
-    uint32_t min_reads = 5;
-    double min_purity = 0.8;
-    double min_comp_overlap = 0.05;
-};
-
 struct File2mapOpts {
     std::vector<std::string> input_files;
     std::string output_file;
@@ -296,6 +285,17 @@ struct LiftoverOpts {
     // Map search
     LiftOpts lift;
     int threads = 1;
+};
+
+struct CleanOpts {
+    std::string utg_file;
+    std::vector<std::string> ctg_files;
+    std::string prefix = "out";
+
+    // Read-component support
+    uint32_t min_reads = 5;
+    double min_purity = 0.8;
+    double min_comp_overlap = 0.05;
 };
 
 struct StatOpts {
@@ -405,10 +405,10 @@ enum class ToolMode {
     msreads,    // extract reads from low-confidence intervals
     msfix,      // replace msreads low-confidence stretches and collapse co-assemblies in, for gapfill
     gapfill,    // fill sample contig gaps from cross-sample paths
-    clean,      // remove weak UTG links using contig read components
     file2map,   // convert GFA/PAF to map format
     mapq_boost, // adjust mapping quality
     liftover,   // Liftover coordinates using a mapping file
+    clean,      // remove weak UTG links using contig read components
     stat,       // print graph statistics
     seq,        // Extract sequences along paths from a GFA
     bubble,     // identify bubble in graph
@@ -429,10 +429,10 @@ struct AppConfig {
     MsReadsOpts      msreads;
     MsFixOpts        msfix;
     GapfillOpts      gapfill;
-    CleanOpts        clean;
     File2mapOpts     file2map;
     MapqBoostOpts    homq;
     LiftoverOpts     liftover;
+    CleanOpts        clean;
     StatOpts         stat;
     SeqOpts          seq;
     BubbleOpts       bubble;
