@@ -47,8 +47,20 @@ static bool is_haplotype_sample(const GfaGraph& graph, uint32_t sample)
         });
 }
 
+// The options with --max_paths auto (0) resolved: two haplotypes per sample of the graph (SN <sample>.hap<N>, co-assemblies left out), at least 20
+static BubbleOpts resolve_max_paths(const GfaGraph& graph, BubbleOpts params)
+{
+    if (params.max_paths != 0) return params;
+    std::unordered_set<std::string> samples;
+    for (const std::string& name : graph.getSampleNames()) {
+        if (!is_coassembly_name(name)) samples.insert(name.substr(0, name.rfind(".hap")));
+    }
+    params.max_paths = static_cast<uint16_t>(std::clamp<size_t>(2 * samples.size(), 20, UINT16_MAX));
+    return params;
+}
+
 GfaBubbleFinder::GfaBubbleFinder(const GfaGraph& graph, BubbleOpts params)
-    : params_(std::move(params)), graph_(graph), path_walker_(graph),
+    : params_(resolve_max_paths(graph, std::move(params))), graph_(graph), path_walker_(graph),
       mm_opt_{/*k=*/params_.homo_k, /*w=*/params_.homo_w, /*seek_reverse=*/false, /*seed=*/0x8a5cd789635d2dffULL}
 {}
 
@@ -191,7 +203,7 @@ void GfaBubbleFinder::collect_strict_sources_tips_()
 
 void GfaBubbleFinder::find_bubbles()
 {
-    log_stream() << "Detecting bubbles ...\n";
+    log_stream() << "Detecting bubbles (at most " << params_.max_paths << " paths each) ...\n";
     bubbles_.clear();
     bubble_branch_pairs_ = {};
 
@@ -523,7 +535,7 @@ std::vector<std::vector<uint32_t>> GfaBubbleFinder::enumerate_bubble_paths_(
     if (samples.empty()) {
         return graph_.enumerate_paths_greedy_DFS(
             source, sink, region_set, max_depth,
-            params_.max_paths, params_.skip_comp, hit_limits, params_.DFS_guard, params_.stall_round_limit
+            params_.max_paths, params_.skip_comp, hit_limits, params_.max_states, params_.stall_round_limit
         );
     }
 
@@ -536,7 +548,7 @@ std::vector<std::vector<uint32_t>> GfaBubbleFinder::enumerate_bubble_paths_(
         bool sample_hit_limits = false;
         candidates.push_back(graph_.enumerate_paths_greedy_DFS(
             source, sink, region_set, max_depth,
-            params_.max_paths, params_.skip_comp, sample_hit_limits, params_.DFS_guard, params_.stall_round_limit, sample
+            params_.max_paths, params_.skip_comp, sample_hit_limits, params_.max_states, params_.stall_round_limit, sample
         ));
         hit_limits = hit_limits || sample_hit_limits;
         rounds = std::max(rounds, candidates.back().size());
@@ -563,7 +575,7 @@ std::vector<std::vector<uint32_t>> GfaBubbleFinder::enumerate_bubble_paths_(
     bool legacy_hit_limits = false;
     std::vector<std::vector<uint32_t>> legacy = graph_.enumerate_paths_greedy_DFS(
         source, sink, region_set, max_depth,
-        params_.max_paths, params_.skip_comp, legacy_hit_limits, params_.DFS_guard, params_.stall_round_limit
+        params_.max_paths, params_.skip_comp, legacy_hit_limits, params_.max_states, params_.stall_round_limit
     );
     hit_limits = hit_limits || legacy_hit_limits;
     return legacy;
@@ -603,7 +615,7 @@ std::vector<std::vector<uint32_t>> GfaBubbleFinder::enumerate_vcf_paths_(
         bool sample_hit_limits = false;
         std::vector<std::vector<uint32_t>> sample_paths = graph_.enumerate_paths_greedy_DFS(
             source, sink, region_set, max_depth, max_paths, params_.skip_comp,
-            sample_hit_limits, params_.DFS_guard, params_.stall_round_limit, sample
+            sample_hit_limits, params_.max_states, params_.stall_round_limit, sample
         );
         hit_limits = hit_limits || sample_hit_limits;
 
@@ -893,13 +905,13 @@ GfaBubble::BubbleBranchPairs_ GfaBubbleFinder::build_bubble_branch_pairs_() cons
 
 void GfaBubbleFinder::save_bubble_as_gfa(
     const std::string& output_file,
-    const uint32_t min_len,
-    const uint32_t min_num,
+    const uint32_t min_bubble_len,
+    const uint32_t min_bubble_nodes,
     bool write_seq,
     const std::string& command_line
 ) const {
     BubbleWriter(graph_, bubbles_, homologous_paths_).save_gfa(
-        output_file, min_len, min_num, write_seq, command_line
+        output_file, min_bubble_len, min_bubble_nodes, write_seq, command_line
     );
 }
 
@@ -913,7 +925,7 @@ std::vector<MosaicSite> GfaBubbleFinder::save_bubble_as_vcf(
 ) const {
     return BubbleWriter(graph_, bubbles_, homologous_paths_).save_vcf(
         output_prefix, paf_file, ref_file, min_mapq, min_aln_len,
-        reference_paths, params_.max_mosaic_freq
+        reference_paths, params_.mosaic_freq
     );
 }
 
@@ -1922,8 +1934,8 @@ HomologousPathEnumerator::HomologousPathEnumerator(
       params_(params),
       bubble_pairs_(bubble_pairs)
 {
-    DFS_DEPTH_ = finder_.params_.max_depth * 10;
-    DFS_GUARD_ = finder_.params_.DFS_guard * 10;
+    max_depth_ = finder_.params_.max_depth * 10;
+    max_states_ = finder_.params_.max_states * 10;
 }
 
 HomologousPath HomologousPathEnumerator::run()
@@ -1983,7 +1995,7 @@ HomologousPath HomologousPathEnumerator::run()
     uint64_t dfs_states = 0;
 
     // ------------------------------------------------ DFS exploration ------------------------------------------------
-    while (dfs_step < DFS_DEPTH_) {
+    while (dfs_step < max_depth_) {
         collect_alive_active_(alive_idx, active_idx);
 
         if (alive_idx.size() < 2) {
@@ -1996,7 +2008,7 @@ HomologousPath HomologousPathEnumerator::run()
             break;
         }
 
-        if (++dfs_states > DFS_GUARD_) {
+        if (++dfs_states > max_states_) {
             break;
         }
 
@@ -2294,8 +2306,8 @@ bool HomologousPathEnumerator::initialize_states_()
 
     // ------------------------------------------------ Bloom filter initialization ------------------------------------------------
     fastbloom::BloomOptions bloom_opt;
-    bloom_opt.bits = finder_.params_.homo_bloom_bits;
-    bloom_opt.hashes = finder_.params_.homo_bloom_hash;
+    bloom_opt.bits = finder_.params_.homo_bits;
+    bloom_opt.hashes = finder_.params_.homo_hashes;
     bloom_opt.use_simd = true;
 
     sketches_.clear();
@@ -2389,7 +2401,7 @@ bool HomologousPathEnumerator::extend_path_(size_t i, bool include_current)
         return include_current;
     }
 
-    if (include_current && finder_.params_.homo_extend_bp > 0 && current_len >= finder_.params_.homo_extend_bp) {
+    if (include_current && finder_.params_.homo_extend > 0 && current_len >= finder_.params_.homo_extend) {
         add_to_sketch(current_seq);
         ends_[i] = cur_[i];
         log_.sequence(std::to_string(current_seq.size()));
@@ -2409,17 +2421,17 @@ bool HomologousPathEnumerator::extend_path_(size_t i, bool include_current)
 
     if (use_p_paths_) {
         std::vector<uint32_t> path = finder_.path_walker_.extend(
-            next_cursor, finder_.params_.homo_extend_bp
+            next_cursor, finder_.params_.homo_extend
         );
         if (!path.empty()) paths.push_back(std::move(path));
     } else {
         paths = graph_.open_walk(
             cur_[i].vertex_id(),
             region_set,
-            DFS_DEPTH_,
+            max_depth_,
             finder_.params_.skip_comp,
-            DFS_GUARD_,
-            finder_.params_.homo_extend_bp,
+            max_states_,
+            finder_.params_.homo_extend,
             &visited_seg_[i],
             required_samples_[i]
         );
@@ -2949,9 +2961,9 @@ HomologousPath HomologousPathEnumerator::emit_result_()
         static const std::unordered_set<uint32_t> empty_region;
 
         const std::unordered_set<uint32_t>& visited_set = params_.type == Type::DiffSource ?
-            visited_[i] : (finder_.params_.homo_num == 1 ? visited_[i] : empty_region);
+            visited_[i] : (finder_.params_.homo_paths == 1 ? visited_[i] : empty_region);
 
-        uint32_t eff_max_depth = DFS_DEPTH_;
+        uint32_t eff_max_depth = max_depth_;
 
         if (!visited_set.empty()) {
             const uint32_t limit = static_cast<uint32_t>(visited_set.size()) + finder_.DEPTH_MARGIN_;
@@ -2968,10 +2980,10 @@ HomologousPath HomologousPathEnumerator::emit_result_()
             ends_[i].vertex_id(),
             visited_set,
             eff_max_depth,
-            finder_.params_.homo_num,
+            finder_.params_.homo_paths,
             finder_.params_.skip_comp,
             hit_limits,
-            DFS_GUARD_,
+            max_states_,
             finder_.params_.stall_round_limit,
             required_samples_[i]
         );
@@ -3820,8 +3832,8 @@ BubbleWriter::BubbleWriter(
 
 void BubbleWriter::save_gfa(
     const std::string& output_file,
-    const uint32_t min_len,
-    const uint32_t min_num,
+    const uint32_t min_bubble_len,
+    const uint32_t min_bubble_nodes,
     bool write_seq,
     const std::string& command_line
 ) const {
@@ -3891,8 +3903,8 @@ void BubbleWriter::save_gfa(
             inner_bp += graph_.getNodeLength(sid);
         }
 
-        const bool pass_nodes = (min_num == 0 || inner_nodes >= min_num);
-        const bool pass_bp    = (min_len == 0 || inner_bp    >= min_len);
+        const bool pass_nodes = (min_bubble_nodes == 0 || inner_nodes >= min_bubble_nodes);
+        const bool pass_bp    = (min_bubble_len == 0 || inner_bp    >= min_bubble_len);
         if (!pass_nodes || !pass_bp) continue;
         const std::string variant_types = collect_variant_types_(inner_segs);
 
@@ -3946,8 +3958,8 @@ void BubbleWriter::save_gfa(
             inner_bp += graph_.getNodeLength(sid);
         }
 
-        const bool pass_nodes = (min_num == 0 || inner_nodes >= min_num);
-        const bool pass_bp    = (min_len == 0 || inner_bp    >= min_len);
+        const bool pass_nodes = (min_bubble_nodes == 0 || inner_nodes >= min_bubble_nodes);
+        const bool pass_bp    = (min_bubble_len == 0 || inner_bp    >= min_bubble_len);
         if (!pass_nodes || !pass_bp) continue;
         const std::string variant_types = collect_variant_types_(inner_segs);
 
@@ -4503,7 +4515,7 @@ std::vector<MosaicSite> BubbleWriter::save_vcf(
     uint32_t min_mapq,
     uint32_t min_aln_len,
     const std::vector<ReferencePath>* reference_paths,
-    double max_mosaic_freq
+    double mosaic_freq
 ) const
 {
     // ------------------------------------------------ Initialization ------------------------------------------------
@@ -5025,7 +5037,7 @@ std::vector<MosaicSite> BubbleWriter::save_vcf(
     }
     vcf_records.resize(kept);
 
-    BubbleAnnotation annotation(sample_names, max_mosaic_freq);
+    BubbleAnnotation annotation(sample_names, mosaic_freq);
     std::vector<MosaicSite> mosaic_sites;
     for (size_t i = 0; i < vcf_records.size(); ++i) {
         normalize_vcf_record_(vcf_records, i);

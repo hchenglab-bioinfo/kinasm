@@ -41,262 +41,33 @@ static void validate_and_print(int argc, char** argv, AppConfig& cfg) {
         ensure(cfg.global.kmerLen > 0 && cfg.global.kmerLen <= 28, "k-mer length must be in [1,28] when using mm2");
     }
     ensure(cfg.global.minimizerW >= 1 && cfg.global.minimizerW < 256, "minimizer window must be in (0,256)");
-    if (cfg.mode == ToolMode::deoverlap || cfg.mode == ToolMode::collapse || cfg.mode == ToolMode::gapfill || cfg.mode == ToolMode::msfix) {
+    if (cfg.mode == ToolMode::collapse || cfg.mode == ToolMode::msfix || cfg.mode == ToolMode::gapfill || cfg.mode == ToolMode::deoverlap) {
         ensure(cfg.map.minimizer_freq >= 0.0 && cfg.map.minimizer_freq < 1.0, "--min_freq must be in [0,1)");
         ensure(cfg.map.max_occ >= 1, "--max_occ must be >= 1");
     }
 
     const char* mode =
-        cfg.mode == ToolMode::stat       ? "stat" :
-        cfg.mode == ToolMode::bubble     ? "bubble" :
-        cfg.mode == ToolMode::seq        ? "seq" :
-        cfg.mode == ToolMode::depth      ? "depth" :
-        cfg.mode == ToolMode::deoverlap  ? "deoverlap" :
         cfg.mode == ToolMode::collapse   ? "collapse" :
-        cfg.mode == ToolMode::align      ? "align" :
-        cfg.mode == ToolMode::gfa2fa     ? "gfa2fa" :
-        cfg.mode == ToolMode::file2map   ? "file2map" :
-        cfg.mode == ToolMode::liftover   ? "liftover" :
-        cfg.mode == ToolMode::mapq_boost ? "mapq_boost" :
-        cfg.mode == ToolMode::ressit     ? "ressit" :
-        cfg.mode == ToolMode::split      ? "split" :
-        cfg.mode == ToolMode::augment    ? "augment" :
-        cfg.mode == ToolMode::clean      ? "clean" :
-        cfg.mode == ToolMode::gapfill    ? "gapfill" :
         cfg.mode == ToolMode::msreads    ? "msreads" :
         cfg.mode == ToolMode::msfix      ? "msfix" :
+        cfg.mode == ToolMode::gapfill    ? "gapfill" :
+        cfg.mode == ToolMode::clean      ? "clean" :
+        cfg.mode == ToolMode::file2map   ? "file2map" :
+        cfg.mode == ToolMode::mapq_boost ? "mapq_boost" :
+        cfg.mode == ToolMode::liftover   ? "liftover" :
+        cfg.mode == ToolMode::stat       ? "stat" :
+        cfg.mode == ToolMode::seq        ? "seq" :
+        cfg.mode == ToolMode::bubble     ? "bubble" :
+        cfg.mode == ToolMode::augment    ? "augment" :
+        cfg.mode == ToolMode::deoverlap  ? "deoverlap" :
+        cfg.mode == ToolMode::gfa2fa     ? "gfa2fa" :
+        cfg.mode == ToolMode::depth      ? "depth" :
+        cfg.mode == ToolMode::align      ? "align" :
+        cfg.mode == ToolMode::ressit     ? "ressit" :
+        cfg.mode == ToolMode::split      ? "split" :
         "unknown";
 
     switch (cfg.mode) {
-        case ToolMode::stat:
-            ensure(
-                !cfg.stat.gfaFiles.empty(),
-                "-g/--gfa is required"
-            );
-            break;
-
-        case ToolMode::seq:
-            ensure(
-                !cfg.seq.gfaFiles.empty(),
-                "-g/--gfa is required"
-            );
-            ensure(
-                !cfg.seq.pathFile.empty(), 
-                "-p/--path is required"
-            );
-            break;
-
-        case ToolMode::gfa2fa:
-            ensure(
-                !cfg.gfa2fa.gfaFiles.empty(), 
-                "-g/--gfa is required"
-            );
-            ensure(
-                cfg.gfa2fa.min_len_xbp >= 0, 
-                "--min_len must be >= 0"
-            );
-            ensure(
-                cfg.gfa2fa.extend_ybp >= 0, 
-                "--extend must be >= 0"
-            );
-            ensure(
-                cfg.gfa2fa.wrap_width >= 0, 
-                "--wrap must be >= 0"
-            );
-            break;
-
-        case ToolMode::depth:
-            ensure(
-                !cfg.depth.gfaFiles.empty(), 
-                "-g/--gfa is required"
-            );
-            ensure(
-                !(!cfg.depth.gafFile.empty() && !cfg.depth.reads.empty()), 
-                "Options --gaf and -r/--read are mutually exclusive"
-            );
-            ensure(
-                cfg.depth.min_frac >= 0.0 && cfg.depth.min_frac <= 1.0,
-                "--min_frac must be in [0,1]"
-            );
-            ensure(
-                cfg.depth.min_mapq >= 0 && cfg.depth.min_mapq <= 60,
-                "--min_mapq must be in [0,60]"
-            );
-            break;
-
-        case ToolMode::bubble:
-            ensure(
-                !cfg.bubble.gfaFiles.empty(),
-                "-g/--gfa is required"
-            );
-            ensure(
-                !cfg.bubble.out_prefix.empty(), 
-                "-p/--prefix is required"
-            );
-            if (cfg.bubble.write_vcf) {
-                ensure(
-                    cfg.bubble.ali_min_len >= 0,
-                    "--ali_min_len must be >= 0"
-                );
-                ensure(
-                    cfg.bubble.ali_min_mapq >= 0,
-                    "--ali_min_mapq must be >= 0"
-                );
-            }
-            ensure(
-                cfg.bubble.max_depth >= 1,
-                "--depth must be >= 1"
-            );
-            ensure(
-                cfg.bubble.max_paths >= 1,
-                "--paths must be >= 1"
-            );
-            ensure(
-                cfg.bubble.DFS_guard >= 1,
-                "--DFS_guard must be >= 1"
-            );
-            ensure(
-                cfg.bubble.cx_branch_degree >= 3,
-                "--cx_branch_deg must be >= 3"
-            );
-            ensure(
-                cfg.bubble.cx_hub_degree >= cfg.bubble.cx_branch_degree,
-                "--cx_hub_deg must be >= --cx_branch_deg"
-            );
-            ensure(
-                cfg.bubble.cx_min_nodes >= 1,
-                "--cx_min_nodes must be >= 1"
-            );
-            ensure(
-                cfg.bubble.cx_min_branches >= 1,
-                "--cx_min_branches must be >= 1"
-            );
-            ensure(
-                cfg.bubble.path_sim >= 0.0 && cfg.bubble.path_sim <= 1.0,
-                "--path_sim must be in [0,1]"
-            );
-            ensure(
-                cfg.bubble.stall_round_limit >= 0, 
-                "--stall_rounds must be >= 0"
-            );
-            ensure(
-                cfg.bubble.max_mosaic_freq >= 0.0 && cfg.bubble.max_mosaic_freq < 0.5,
-                "--max_mf must be in [0,0.5)"
-            );
-            ensure(
-                cfg.bubble.min_len >= 0,
-                "--min_len must be >= 0"
-            );
-            ensure(
-                cfg.bubble.min_num >= 0,
-                "--min_num must be >= 0"
-            );
-            ensure(
-                cfg.bubble.same_sim >= 0.0 && cfg.bubble.same_sim <= 1.0, 
-                "--same_sim must be in [0,1]"
-            );
-            ensure(
-                cfg.bubble.same_min_len >= 0,
-                "--same_min_len must be >= 0"
-            );
-            ensure(
-                cfg.bubble.diff_min_src >= 0,
-                "--diff_min_src must be >= 0"
-            );
-            ensure(
-                cfg.bubble.homo_num >= 1,
-                "--hnum must be >= 1"
-            );
-            ensure(
-                cfg.bubble.diff_sim >= 0.0 && cfg.bubble.diff_sim <= 1.0, 
-                "--diff_sim must be in [0,1]"
-            );
-            ensure(
-                cfg.bubble.diff_min_len >= 0,
-                "--diff_min_len must be >= 0"
-            );
-            ensure(
-                cfg.bubble.homo_k >= 1 && cfg.bubble.homo_k <= 28, 
-                "--hk must be in [1,28]"
-            );
-            ensure(
-                cfg.bubble.homo_w > 0, 
-                "--hw must be > 0"
-            );
-            ensure(
-                cfg.bubble.homo_extend_bp > 0, 
-                "--hextend must be > 0"
-            );
-            ensure(
-                cfg.bubble.homo_bloom_bits > 0, 
-                "--hbits must be > 0"
-            );
-            ensure(
-                cfg.bubble.homo_bloom_hash > 0, 
-                "--hhash must be > 0"
-            );
-
-            break;
-
-        case ToolMode::deoverlap:
-            ensure(
-                !cfg.collapse.gfaFiles.empty(), 
-                "-g/--gfa is required"
-            );
-            ensure(
-                !cfg.collapse.prefix.empty(),
-                "-p/--prefix is required"
-            );
-            ensure(
-                cfg.collapse.min_eq >= 1,
-                "--min_eq must be >= 1"
-            );
-            ensure(
-                cfg.collapse.max_iters >= 1,
-                "--max_iters must be >= 1"
-            );
-            ensure(
-                cfg.collapse.min_abnormal_cut_count >= 0,
-                "--abnormal_cut MAX_LEN should be >= 0"
-            );
-            ensure(
-                cfg.collapse.max_abnormal_cut_len >= 0,
-                "--abnormal_cut MIN_COUNT should be >= 0"
-            );
-            ensure(
-                cfg.collapse.min_trans_len >= 0,
-                "--min_trans_len must be >= 0"
-            );
-            ensure(
-                cfg.map.zdrop >= 0,
-                "--zdrop must be >= 0"
-            );
-            ensure(
-                cfg.collapse.min_match_ratio >= 0.0 && cfg.collapse.min_match_ratio <= 1.0,
-                "--min_match must be in [0,1]"
-            );
-            ensure(
-                cfg.collapse.min_ali_ratio >= 0.0 && cfg.collapse.min_ali_ratio <= 1.0,
-                "--min_ali_ratio must be in [0,1]"
-            );
-            ensure(
-                cfg.collapse.min_mapq <= 60,
-                "--min_mapq must be <= 60"
-            );
-            ensure(
-                cfg.collapse.trim_min_len > 0,
-                "--trim_len must be > 0"
-            );
-            ensure(
-                cfg.collapse.trim_max_overlap >= 0.0 && cfg.collapse.trim_max_overlap <= 1.0,
-                "--trim_ovlp must be in [0,1]"
-            );
-            ensure(
-                cfg.collapse.mm2_preset == "asm5" || cfg.collapse.mm2_preset == "asm10" || cfg.collapse.mm2_preset == "asm20" || cfg.collapse.mm2_preset == "sr" || cfg.collapse.mm2_preset == "lr:hq",
-                "-x/--preset must be one of: asm5, asm10, asm20, sr, lr:hq"
-            );
-            break;
-
         case ToolMode::collapse:
             ensure(
                 !cfg.collapse.configFile.empty(),
@@ -337,7 +108,7 @@ static void validate_and_print(int argc, char** argv, AppConfig& cfg) {
                 "--anchor_only is only supported in CTG mode"
             );
             ensure(
-                !cfg.collapse.prefix.empty(), 
+                !cfg.collapse.prefix.empty(),
                 "-p/--prefix is required"
             );
             ensure(
@@ -355,17 +126,17 @@ static void validate_and_print(int argc, char** argv, AppConfig& cfg) {
                 );
             }
             ensure(
-                !cfg.collapse.min_eqs.empty(), 
+                !cfg.collapse.min_eqs.empty(),
                 "--min_eq must contain at least one value"
             );
             for (int x : cfg.collapse.min_eqs) {
                 ensure(
-                    x > 0, 
+                    x > 0,
                     "--min_eq values must be positive"
                 );
             }
             ensure(
-                cfg.collapse.max_iters >= 1, 
+                cfg.collapse.max_iters >= 1,
                 "--max_iters must be >= 1"
             );
             ensure(
@@ -401,16 +172,12 @@ static void validate_and_print(int argc, char** argv, AppConfig& cfg) {
                 "--min_trans_len must be >= 0"
             );
             ensure(
-                cfg.bubble.max_depth >= 1, 
-                "--depth must be >= 1"
+                cfg.bubble.max_depth >= 1,
+                "--max_depth must be >= 1"
             );
             ensure(
-                cfg.bubble.max_paths >= 1, 
-                "--paths must be >= 1"
-            );
-            ensure(
-                cfg.bubble.DFS_guard >= 1, 
-                "--DFS_guard must be >= 1"
+                cfg.bubble.max_states >= 1,
+                "--max_states must be >= 1"
             );
             ensure(
                 cfg.bubble.cx_branch_degree >= 3,
@@ -433,7 +200,7 @@ static void validate_and_print(int argc, char** argv, AppConfig& cfg) {
                 "--path_sim must be in [0,1]"
             );
             ensure(
-                cfg.bubble.stall_round_limit >= 0, 
+                cfg.bubble.stall_round_limit >= 0,
                 "--stall_rounds must be >= 0"
             );
             ensure(
@@ -455,8 +222,8 @@ static void validate_and_print(int argc, char** argv, AppConfig& cfg) {
                 "--diff_src_len must contain at least one value"
             );
             ensure(
-                cfg.bubble.homo_num >= 1,
-                "--hnum must be >= 1"
+                cfg.bubble.homo_paths >= 1,
+                "--homo_paths must be >= 1"
             );
             ensure(
                 !cfg.collapse.diff_sims.empty(),
@@ -473,24 +240,24 @@ static void validate_and_print(int argc, char** argv, AppConfig& cfg) {
                 "--diff_len must contain at least one value"
             );
             ensure(
-                cfg.bubble.homo_k >= 1 && cfg.bubble.homo_k <= 28, 
-                "--hk must be in [1,28]"
+                cfg.bubble.homo_k >= 1 && cfg.bubble.homo_k <= 28,
+                "--homo_k must be in [1,28]"
             );
             ensure(
-                cfg.bubble.homo_w > 0, 
-                "--hw must be > 0"
+                cfg.bubble.homo_w > 0,
+                "--homo_w must be > 0"
             );
             ensure(
-                cfg.bubble.homo_extend_bp > 0,
-                "--hextend must be > 0"
+                cfg.bubble.homo_extend > 0,
+                "--homo_extend must be > 0"
             );
             ensure(
-                cfg.bubble.homo_bloom_bits > 0,
-                "--hbits must be > 0"
+                cfg.bubble.homo_bits > 0,
+                "--homo_bits must be > 0"
             );
             ensure(
-                cfg.bubble.homo_bloom_hash > 0,
-                "--hhash must be > 0"
+                cfg.bubble.homo_hashes > 0,
+                "--homo_hashes must be > 0"
             );
             ensure(
                 cfg.map.zdrop >= 0,
@@ -531,382 +298,6 @@ static void validate_and_print(int argc, char** argv, AppConfig& cfg) {
             ensure(
                 cfg.collapse.mm2_preset == "asm5" || cfg.collapse.mm2_preset == "asm10" || cfg.collapse.mm2_preset == "asm20" || cfg.collapse.mm2_preset == "sr" || cfg.collapse.mm2_preset == "lr:hq",
                 "-x/--preset must be one of: asm5, asm10, asm20, sr, lr:hq"
-            );
-            break;
-
-        case ToolMode::file2map:
-            ensure(
-                !cfg.file2map.input_files.empty(),
-                "-i/--input is required"
-            );
-            ensure(
-                cfg.file2map.min_len >= 0, 
-                "--min_len must be >= 0"
-            );
-            ensure(
-                cfg.file2map.min_mapq >= 0 && cfg.file2map.min_mapq <= 60, 
-                "--min_mapq must be in [0,60]"
-            );
-            break;
-
-        case ToolMode::liftover:
-            ensure(
-                !cfg.liftover.mapFiles.empty(), 
-                "-m/--map is required"
-            );
-            if (cfg.liftover.do_check) {
-                ensure(
-                    !cfg.liftover.referenceFile.empty(), 
-                    "-r/--ref is required when using --check"
-                );
-            } else {
-                ensure(
-                    !cfg.liftover.bedFile.empty(), 
-                    "-b/--bed is required when not using --check"
-                );
-            }
-            ensure(
-                cfg.liftover.min_frac >= 0.0 && cfg.liftover.min_frac <= 1.0, 
-                "--min_frac must be in [0,1]"
-            );
-            ensure(
-                cfg.liftover.flank_win >= 1, 
-                "--flank_win must be >= 1"
-            );
-            ensure(
-                cfg.liftover.max_flank >= 1, 
-                "--max_flank must be >= 1"
-            );
-            ensure(
-                cfg.liftover.max_gap >= 0, 
-                "--max_gap must be >= 0"
-            );
-            ensure(
-                cfg.liftover.max_hit >= 1, 
-                "--max_hit must be >= 1"
-            );
-            ensure(
-                cfg.liftover.min_len >= 0, 
-                "--min_len must be >= 0"
-            );
-            ensure(
-                cfg.liftover.min_mapq >= 0 && cfg.liftover.min_mapq <= 60, 
-                "--min_mapq must be in [0,60]"
-            );
-            ensure(
-                cfg.liftover.win >= 1, 
-                "-w/--win must be >= 1"
-            );
-            ensure(
-                cfg.liftover.step >= 1, 
-                "-s/--step must be >= 1"
-            );
-            ensure(
-                cfg.liftover.max_examples >= 1, 
-                "--max_examples must be >= 1"
-            );
-            ensure(
-                cfg.liftover.lift.hops >= 1, 
-                "--lift_hops must be >= 1"
-            );
-            ensure(
-                cfg.liftover.lift.branch >= 1, 
-                "--lift_branch must be >= 1"
-            );
-            ensure(
-                cfg.liftover.lift.min_len >= 1, 
-                "--lift_min_len must be >= 1"
-            );
-            ensure(
-                cfg.liftover.lift.min_frac >= 0.0 && cfg.liftover.lift.min_frac <= 1.0, 
-                "--lift_min_frac must be in [0,1]"
-            );
-            ensure(
-                cfg.liftover.lift.max_steps >= 1, 
-                "--lift_max_steps must be >= 1"
-            );
-            break;
-
-        case ToolMode::mapq_boost:
-            ensure(
-                !cfg.homq.mapFiles.empty(),
-                "-m/--map is required"
-            );
-            ensure(
-                !cfg.homq.in_bam.empty(),
-                "-i/--in is required"
-            );
-            ensure(
-                !cfg.homq.out_bam.empty(),
-                "-o/--out is required"
-            );
-            ensure(
-                cfg.homq.batch_size >= 1,
-                "--batch must be >= 1"
-            );
-            ensure(
-                cfg.homq.mapq_low >= 0 && cfg.homq.mapq_low <= 255,
-                "--mapq_low must be in [0,255]"
-            );
-            ensure(
-                cfg.homq.mapq_cap >= 0 && cfg.homq.mapq_cap <= 255,
-                "--mapq_cap must be in [0,255]"
-            );
-            ensure(
-                cfg.homq.lift.hops >= 1, 
-                "--lift_hops must be >= 1"
-            );
-            ensure(
-                cfg.homq.lift.branch >= 1, 
-                "--lift_branch must be >= 1"
-            );
-            ensure(
-                cfg.homq.lift.min_len >= 1, 
-                "--lift_min_len must be >= 1"
-            );
-            ensure(
-                cfg.homq.lift.min_frac >= 0.0 && cfg.homq.lift.min_frac <= 1.0, 
-                "--lift_min_frac must be in [0,1]"
-            );
-            ensure(
-                cfg.homq.lift.max_steps >= 1, 
-                "--lift_max_steps must be >= 1"
-            );
-            ensure(
-                cfg.homq.sub_ovlp_frac >= 0.0 && cfg.homq.sub_ovlp_frac <= 1.0, 
-                "--sub_ovlp_frac must be in [0,1]"
-            );
-            ensure(
-                cfg.homq.close_as_eps > 0.0 && cfg.homq.close_as_eps <= 1.0, 
-                "--close_as_eps must be in (0,1]"
-            );
-            ensure(
-                cfg.global.threads >= 1,
-                "-t/--threads must be >= 1"
-            );
-            ensure(
-                cfg.global.IOthreads >= 1,
-                "--io_threads must be >= 1"
-            );
-            if ((!cfg.ressit.genome_file.empty() || cfg.ressit.enzymes.size() > 0)) {
-                ensure(!cfg.ressit.genome_file.empty(), "-g/--genome is required");
-                ensure(!cfg.ressit.enzymes.empty(), "-e/--enzyme is required");
-                for (size_t i = 0; i < cfg.ressit.enzymes.size(); ++i) {
-                    const auto& ez = cfg.ressit.enzymes[i];
-                    ensure(
-                        !ez.empty(), 
-                        "empty enzyme spec found"
-                    );
-                    ensure(
-                        (std::count(ez.begin(), ez.end(), '^') == 1), 
-                        "enzyme spec must contain exactly one '^': " + ez
-                    );
-                }
-            }
-            break;
-
-        case ToolMode::align:
-            ensure(
-                !cfg.map.gfaFiles.empty(), 
-                "-g/--gfa is required"
-            );
-            ensure(
-                !cfg.map.reads.empty(),
-                "-r/--read is required"
-            );
-            ensure(
-                cfg.map.sec_pri_ratio > 0.0 && cfg.map.sec_pri_ratio <= 1.0, 
-                "--secondary must be in (0,1]"
-            );
-            ensure(
-                cfg.map.sec_pri_num >= 0, 
-                "-N must be >= 0"
-            );
-            break;
-
-        case ToolMode::ressit:
-            ensure(
-                !cfg.ressit.genome_file.empty(), 
-                "-g/--genome is required"
-            );
-            ensure(
-                !cfg.ressit.enzymes.empty(), 
-                "-e/--enzyme is required"
-            );
-            for (size_t i = 0; i < cfg.ressit.enzymes.size(); ++i) {
-                const auto& ez = cfg.ressit.enzymes[i];
-                ensure(
-                    !ez.empty(), 
-                    "empty enzyme spec found"
-                );
-                ensure(
-                    (std::count(ez.begin(), ez.end(), '^') == 1), 
-                    "enzyme spec must contain exactly one '^': " + ez
-                );
-            }
-            break;
-
-        case ToolMode::split:
-            ensure(
-                !cfg.split.gfaFiles.empty(),
-                "-g/--gfa is required"
-            );
-            ensure(
-                cfg.split.gfaNames.empty() || cfg.split.gfaNames.size() == cfg.split.gfaFiles.size(),
-                "-n/--name must have the same number of values as -g/--gfa"
-            );
-            break;
-
-        case ToolMode::augment:
-            ensure(
-                !cfg.augment.gfa_file.empty(),
-                "-g/--gfa is required"
-            );
-            ensure(
-                !cfg.augment.vcf_file.empty(),
-                "-v/--vcf is required"
-            );
-            ensure(
-                !cfg.augment.prefix.empty(), 
-                "-p/--prefix is required"
-            );
-            ensure(
-                cfg.collapse.min_match_ratio >= 0.0 && cfg.collapse.min_match_ratio <= 1.0,
-                "--min_match must be in [0,1]"
-            );
-            ensure(
-                cfg.collapse.min_ali_ratio >= 0.0 && cfg.collapse.min_ali_ratio <= 1.0,
-                "--min_ali_ratio must be in [0,1]"
-            );
-            ensure(
-                cfg.collapse.min_eq >= 1, 
-                "--min_eq must be >= 1"
-            );
-            ensure(
-                cfg.collapse.max_iters >= 1, 
-                "--max_iters must be >= 1"
-            );
-            ensure(
-                cfg.collapse.mm2_preset == "asm5" || cfg.collapse.mm2_preset == "asm10" || cfg.collapse.mm2_preset == "asm20" || cfg.collapse.mm2_preset == "sr" || cfg.collapse.mm2_preset == "lr:hq",
-                "-x/--preset must be one of: asm5, asm10, asm20, sr, lr:hq"
-            );
-            break;
-
-        case ToolMode::clean:
-            ensure(
-                !cfg.clean.utg_file.empty(), 
-                "-g/--gfa is required"
-            );
-            ensure(
-                !cfg.clean.ctg_files.empty(), 
-                "-c/--ctg is required"
-            );
-            ensure(
-                !cfg.clean.prefix.empty(), 
-                "-p/--prefix is required"
-            );
-            ensure(
-                cfg.clean.min_reads >= 1, 
-                "--min_reads must be >= 1"
-            );
-            ensure(
-                cfg.clean.min_purity >= 0.0 && cfg.clean.min_purity <= 1.0,
-                "--min_purity must be in [0,1]"
-            );
-            ensure(
-                cfg.clean.min_comp_overlap >= 0.0 && cfg.clean.min_comp_overlap <= 1.0,
-                "--min_comp_overlap must be in [0,1]"
-            );
-            break;
-
-        case ToolMode::gapfill:
-            ensure(
-                !cfg.gapfill.gfa_file.empty(),
-                "-g/--gfa is required"
-            );
-            ensure(
-                !cfg.gapfill.prefix.empty(), 
-                "-p/--prefix is required"
-            );
-            ensure(
-                cfg.gapfill.max_depth >= 1, 
-                "--depth must be >= 1"
-            );
-            ensure(
-                cfg.gapfill.max_paths >= 1, 
-                "--paths must be >= 1"
-            );
-            ensure(
-                cfg.gapfill.DFS_guard >= 1, 
-                "--DFS_guard must be >= 1"
-            );
-            ensure(
-                cfg.gapfill.path_sim >= 0.0 && cfg.gapfill.path_sim <= 1.0,
-                "--path_sim must be in [0,1]"
-            );
-            ensure(
-                cfg.gapfill.max_mosaic_freq >= 0.0 && cfg.gapfill.max_mosaic_freq < 0.5,
-                "--max_mf must be in [0,0.5)"
-            );
-            ensure(
-                cfg.gapfill.phase_path_len > 0,
-                "--phase_len must be > 0"
-            );
-            ensure(
-                cfg.gapfill.phase_win > 0,
-                "--phase_win must be > 0"
-            );
-            ensure(
-                cfg.gapfill.min_overlap > 0, 
-                "--min_overlap must be > 0"
-            );
-            ensure(
-                cfg.gapfill.min_contig > 0, 
-                "--min_contig must be > 0"
-            );
-            ensure(
-                cfg.gapfill.max_gap > 0, 
-                "--max_gap must be > 0"
-            );
-            ensure(
-                cfg.gapfill.max_discard > 0,
-                "--max_discard must be > 0"
-            );
-            ensure(
-                cfg.gapfill.min_similarity >= 0.0 && cfg.gapfill.min_similarity <= 1.0,
-                "--min_similarity must be in [0,1]"
-            );
-            ensure(
-                cfg.gapfill.max_overlap >= 0.0 && cfg.gapfill.max_overlap <= 1.0,
-                "--max_overlap must be in [0,1]"
-            );
-            ensure(
-                cfg.gapfill.min_jaccard >= 0.0 && cfg.gapfill.min_jaccard <= 1.0,
-                "--min_jaccard must be in [0,1]"
-            );
-            ensure(
-                cfg.gapfill.dedup_similarity >= 0.0 && cfg.gapfill.dedup_similarity <= 1.0,
-                "--dedup_sim must be in [0,1]"
-            );
-            ensure(
-                cfg.gapfill.dedup_component > 0,
-                "--dedup_component must be > 0"
-            );
-            ensure(
-                cfg.gapfill.haploid_overlap >= 0.0 && cfg.gapfill.haploid_overlap <= 1.0 && cfg.gapfill.haploid_dup >= 0.0 && cfg.gapfill.haploid_dup <= 1.0,
-                "--haploid_overlap and --haploid_dup must be in [0,1]"
-            );
-            ensure(
-                cfg.gapfill.min_match >= 0.0 && cfg.gapfill.min_match <= 1.0,
-                "--min_match must be in [0,1]"
-            );
-            ensure(
-                cfg.gapfill.min_ali_ratio >= 0.0 && cfg.gapfill.min_ali_ratio <= 1.0,
-                "--min_ali_ratio must be in [0,1]"
-            );
-            ensure(
-                cfg.gapfill.mm2_preset == "asm5" || cfg.gapfill.mm2_preset == "asm10" || cfg.gapfill.mm2_preset == "asm20" || cfg.gapfill.mm2_preset == "sr" || cfg.gapfill.mm2_preset == "lr:hq",
-                "--preset must be asm5, asm10, asm20, sr, or lr:hq"
             );
             break;
 
@@ -966,12 +357,609 @@ static void validate_and_print(int argc, char** argv, AppConfig& cfg) {
             ensure(cfg.collapse.min_eqs.back() >= 1, "--min_eq must be >= 1");
             ensure(cfg.msfix.haploid_overlap >= 0.0 && cfg.msfix.haploid_overlap <= 1.0 && cfg.msfix.haploid_dup >= 0.0 && cfg.msfix.haploid_dup <= 1.0, "--haploid_overlap and --haploid_dup must be in [0,1]");
             break;
+
+        case ToolMode::gapfill:
+            ensure(
+                !cfg.gapfill.gfa_file.empty(),
+                "-g/--gfa is required"
+            );
+            ensure(
+                !cfg.gapfill.prefix.empty(),
+                "-p/--prefix is required"
+            );
+            ensure(
+                cfg.gapfill.max_depth >= 1,
+                "--max_depth must be >= 1"
+            );
+            ensure(
+                cfg.gapfill.max_states >= 1,
+                "--max_states must be >= 1"
+            );
+            ensure(
+                cfg.gapfill.path_sim >= 0.0 && cfg.gapfill.path_sim <= 1.0,
+                "--path_sim must be in [0,1]"
+            );
+            ensure(
+                cfg.gapfill.mosaic_freq >= 0.0 && cfg.gapfill.mosaic_freq < 0.5,
+                "--mosaic_freq must be in [0,0.5)"
+            );
+            ensure(
+                cfg.gapfill.phase_path_len > 0,
+                "--phase_len must be > 0"
+            );
+            ensure(
+                cfg.gapfill.phase_win > 0,
+                "--phase_win must be > 0"
+            );
+            ensure(
+                cfg.gapfill.min_overlap > 0,
+                "--min_overlap must be > 0"
+            );
+            ensure(
+                cfg.gapfill.min_contig > 0,
+                "--min_contig must be > 0"
+            );
+            ensure(
+                cfg.gapfill.max_gap > 0,
+                "--max_gap must be > 0"
+            );
+            ensure(
+                cfg.gapfill.max_discard > 0,
+                "--max_discard must be > 0"
+            );
+            ensure(
+                cfg.gapfill.min_similarity >= 0.0 && cfg.gapfill.min_similarity <= 1.0,
+                "--min_similarity must be in [0,1]"
+            );
+            ensure(
+                cfg.gapfill.max_overlap >= 0.0 && cfg.gapfill.max_overlap <= 1.0,
+                "--max_overlap must be in [0,1]"
+            );
+            ensure(
+                cfg.gapfill.min_jaccard >= 0.0 && cfg.gapfill.min_jaccard <= 1.0,
+                "--min_jaccard must be in [0,1]"
+            );
+            ensure(
+                cfg.gapfill.dedup_similarity >= 0.0 && cfg.gapfill.dedup_similarity <= 1.0,
+                "--dedup_sim must be in [0,1]"
+            );
+            ensure(
+                cfg.gapfill.dedup_component > 0,
+                "--dedup_component must be > 0"
+            );
+            ensure(
+                cfg.gapfill.haploid_overlap >= 0.0 && cfg.gapfill.haploid_overlap <= 1.0 && cfg.gapfill.haploid_dup >= 0.0 && cfg.gapfill.haploid_dup <= 1.0,
+                "--haploid_overlap and --haploid_dup must be in [0,1]"
+            );
+            ensure(
+                cfg.gapfill.min_match >= 0.0 && cfg.gapfill.min_match <= 1.0,
+                "--min_match must be in [0,1]"
+            );
+            ensure(
+                cfg.gapfill.min_ali_ratio >= 0.0 && cfg.gapfill.min_ali_ratio <= 1.0,
+                "--min_ali_ratio must be in [0,1]"
+            );
+            ensure(
+                cfg.gapfill.mm2_preset == "asm5" || cfg.gapfill.mm2_preset == "asm10" || cfg.gapfill.mm2_preset == "asm20" || cfg.gapfill.mm2_preset == "sr" || cfg.gapfill.mm2_preset == "lr:hq",
+                "--preset must be asm5, asm10, asm20, sr, or lr:hq"
+            );
+            break;
+
+        case ToolMode::clean:
+            ensure(
+                !cfg.clean.utg_file.empty(),
+                "-g/--gfa is required"
+            );
+            ensure(
+                !cfg.clean.ctg_files.empty(),
+                "-c/--ctg is required"
+            );
+            ensure(
+                !cfg.clean.prefix.empty(),
+                "-p/--prefix is required"
+            );
+            ensure(
+                cfg.clean.min_reads >= 1,
+                "--min_reads must be >= 1"
+            );
+            ensure(
+                cfg.clean.min_purity >= 0.0 && cfg.clean.min_purity <= 1.0,
+                "--min_purity must be in [0,1]"
+            );
+            ensure(
+                cfg.clean.min_comp_overlap >= 0.0 && cfg.clean.min_comp_overlap <= 1.0,
+                "--min_comp_overlap must be in [0,1]"
+            );
+            break;
+
+        case ToolMode::file2map:
+            ensure(
+                !cfg.file2map.input_files.empty(),
+                "-i/--input is required"
+            );
+            ensure(
+                cfg.file2map.min_ali_len >= 0,
+                "--min_ali_len must be >= 0"
+            );
+            ensure(
+                cfg.file2map.min_mapq >= 0 && cfg.file2map.min_mapq <= 60,
+                "--min_mapq must be in [0,60]"
+            );
+            break;
+
+        case ToolMode::mapq_boost:
+            ensure(
+                !cfg.homq.mapFiles.empty(),
+                "-m/--map is required"
+            );
+            ensure(
+                !cfg.homq.in_bam.empty(),
+                "-i/--in is required"
+            );
+            ensure(
+                !cfg.homq.out_bam.empty(),
+                "-o/--out is required"
+            );
+            ensure(
+                cfg.homq.batch_size >= 1,
+                "--batch must be >= 1"
+            );
+            ensure(
+                cfg.homq.mapq_low >= 0 && cfg.homq.mapq_low <= 255,
+                "--mapq_low must be in [0,255]"
+            );
+            ensure(
+                cfg.homq.mapq_cap >= 0 && cfg.homq.mapq_cap <= 255,
+                "--mapq_cap must be in [0,255]"
+            );
+            ensure(
+                cfg.homq.lift.hops >= 1,
+                "--lift_hops must be >= 1"
+            );
+            ensure(
+                cfg.homq.lift.branch >= 1,
+                "--lift_branch must be >= 1"
+            );
+            ensure(
+                cfg.homq.lift.min_len >= 1,
+                "--lift_min_len must be >= 1"
+            );
+            ensure(
+                cfg.homq.lift.min_frac >= 0.0 && cfg.homq.lift.min_frac <= 1.0,
+                "--lift_min_frac must be in [0,1]"
+            );
+            ensure(
+                cfg.homq.lift.max_steps >= 1,
+                "--lift_max_steps must be >= 1"
+            );
+            ensure(
+                cfg.homq.sub_ovlp_frac >= 0.0 && cfg.homq.sub_ovlp_frac <= 1.0,
+                "--sub_ovlp_frac must be in [0,1]"
+            );
+            ensure(
+                cfg.homq.close_as_eps > 0.0 && cfg.homq.close_as_eps <= 1.0,
+                "--close_as_eps must be in (0,1]"
+            );
+            ensure(
+                cfg.global.threads >= 1,
+                "-t/--threads must be >= 1"
+            );
+            ensure(
+                cfg.global.IOthreads >= 1,
+                "--io_threads must be >= 1"
+            );
+            if ((!cfg.ressit.genome_file.empty() || cfg.ressit.enzymes.size() > 0)) {
+                ensure(!cfg.ressit.genome_file.empty(), "-g/--genome is required");
+                ensure(!cfg.ressit.enzymes.empty(), "-e/--enzyme is required");
+                for (size_t i = 0; i < cfg.ressit.enzymes.size(); ++i) {
+                    const auto& ez = cfg.ressit.enzymes[i];
+                    ensure(
+                        !ez.empty(),
+                        "empty enzyme spec found"
+                    );
+                    ensure(
+                        (std::count(ez.begin(), ez.end(), '^') == 1),
+                        "enzyme spec must contain exactly one '^': " + ez
+                    );
+                }
+            }
+            break;
+
+        case ToolMode::liftover:
+            ensure(
+                !cfg.liftover.mapFiles.empty(),
+                "-m/--map is required"
+            );
+            if (cfg.liftover.do_check) {
+                ensure(
+                    !cfg.liftover.referenceFile.empty(),
+                    "-r/--ref is required when using --check"
+                );
+            } else {
+                ensure(
+                    !cfg.liftover.bedFile.empty(),
+                    "-b/--bed is required when not using --check"
+                );
+            }
+            ensure(
+                cfg.liftover.min_frac >= 0.0 && cfg.liftover.min_frac <= 1.0,
+                "--min_frac must be in [0,1]"
+            );
+            ensure(
+                cfg.liftover.flank_win >= 1,
+                "--flank_win must be >= 1"
+            );
+            ensure(
+                cfg.liftover.max_flank >= 1,
+                "--max_flank must be >= 1"
+            );
+            ensure(
+                cfg.liftover.max_gap >= 0,
+                "--max_gap must be >= 0"
+            );
+            ensure(
+                cfg.liftover.max_hit >= 1,
+                "--max_hit must be >= 1"
+            );
+            ensure(
+                cfg.liftover.min_ali_len >= 0,
+                "--min_ali_len must be >= 0"
+            );
+            ensure(
+                cfg.liftover.min_mapq >= 0 && cfg.liftover.min_mapq <= 60,
+                "--min_mapq must be in [0,60]"
+            );
+            ensure(
+                cfg.liftover.check_win >= 1,
+                "--check_win must be >= 1"
+            );
+            ensure(
+                cfg.liftover.check_step >= 1,
+                "--check_step must be >= 1"
+            );
+            ensure(
+                cfg.liftover.max_examples >= 1,
+                "--max_examples must be >= 1"
+            );
+            ensure(
+                cfg.liftover.lift.hops >= 1,
+                "--lift_hops must be >= 1"
+            );
+            ensure(
+                cfg.liftover.lift.branch >= 1,
+                "--lift_branch must be >= 1"
+            );
+            ensure(
+                cfg.liftover.lift.min_len >= 1,
+                "--lift_min_len must be >= 1"
+            );
+            ensure(
+                cfg.liftover.lift.min_frac >= 0.0 && cfg.liftover.lift.min_frac <= 1.0,
+                "--lift_min_frac must be in [0,1]"
+            );
+            ensure(
+                cfg.liftover.lift.max_steps >= 1,
+                "--lift_max_steps must be >= 1"
+            );
+            break;
+
+        case ToolMode::stat:
+            ensure(
+                !cfg.stat.gfaFiles.empty(),
+                "-g/--gfa is required"
+            );
+            break;
+
+        case ToolMode::seq:
+            ensure(
+                !cfg.seq.gfaFiles.empty(),
+                "-g/--gfa is required"
+            );
+            ensure(
+                !cfg.seq.pathFile.empty(),
+                "-p/--path is required"
+            );
+            break;
+
+        case ToolMode::bubble:
+            ensure(
+                !cfg.bubble.gfaFiles.empty(),
+                "-g/--gfa is required"
+            );
+            ensure(
+                !cfg.bubble.out_prefix.empty(),
+                "-p/--prefix is required"
+            );
+            if (cfg.bubble.write_vcf) {
+                ensure(
+                    cfg.bubble.min_ali_len >= 0,
+                    "--min_ali_len must be >= 0"
+                );
+                ensure(
+                    cfg.bubble.min_mapq >= 0,
+                    "--min_mapq must be >= 0"
+                );
+            }
+            ensure(
+                cfg.bubble.max_depth >= 1,
+                "--max_depth must be >= 1"
+            );
+            ensure(
+                cfg.bubble.max_states >= 1,
+                "--max_states must be >= 1"
+            );
+            ensure(
+                cfg.bubble.cx_branch_degree >= 3,
+                "--cx_branch_deg must be >= 3"
+            );
+            ensure(
+                cfg.bubble.cx_hub_degree >= cfg.bubble.cx_branch_degree,
+                "--cx_hub_deg must be >= --cx_branch_deg"
+            );
+            ensure(
+                cfg.bubble.cx_min_nodes >= 1,
+                "--cx_min_nodes must be >= 1"
+            );
+            ensure(
+                cfg.bubble.cx_min_branches >= 1,
+                "--cx_min_branches must be >= 1"
+            );
+            ensure(
+                cfg.bubble.path_sim >= 0.0 && cfg.bubble.path_sim <= 1.0,
+                "--path_sim must be in [0,1]"
+            );
+            ensure(
+                cfg.bubble.stall_round_limit >= 0,
+                "--stall_rounds must be >= 0"
+            );
+            ensure(
+                cfg.bubble.mosaic_freq >= 0.0 && cfg.bubble.mosaic_freq < 0.5,
+                "--mosaic_freq must be in [0,0.5)"
+            );
+            ensure(
+                cfg.bubble.min_bubble_len >= 0,
+                "--min_bubble_len must be >= 0"
+            );
+            ensure(
+                cfg.bubble.min_bubble_nodes >= 0,
+                "--min_bubble_nodes must be >= 0"
+            );
+            ensure(
+                cfg.bubble.same_sim >= 0.0 && cfg.bubble.same_sim <= 1.0,
+                "--same_sim must be in [0,1]"
+            );
+            ensure(
+                cfg.bubble.same_min_len >= 0,
+                "--same_len must be >= 0"
+            );
+            ensure(
+                cfg.bubble.diff_min_src >= 0,
+                "--diff_src_len must be >= 0"
+            );
+            ensure(
+                cfg.bubble.homo_paths >= 1,
+                "--homo_paths must be >= 1"
+            );
+            ensure(
+                cfg.bubble.diff_sim >= 0.0 && cfg.bubble.diff_sim <= 1.0,
+                "--diff_sim must be in [0,1]"
+            );
+            ensure(
+                cfg.bubble.diff_min_len >= 0,
+                "--diff_len must be >= 0"
+            );
+            ensure(
+                cfg.bubble.homo_k >= 1 && cfg.bubble.homo_k <= 28,
+                "--homo_k must be in [1,28]"
+            );
+            ensure(
+                cfg.bubble.homo_w > 0,
+                "--homo_w must be > 0"
+            );
+            ensure(
+                cfg.bubble.homo_extend > 0,
+                "--homo_extend must be > 0"
+            );
+            ensure(
+                cfg.bubble.homo_bits > 0,
+                "--homo_bits must be > 0"
+            );
+            ensure(
+                cfg.bubble.homo_hashes > 0,
+                "--homo_hashes must be > 0"
+            );
+
+            break;
+
+        case ToolMode::augment:
+            ensure(
+                !cfg.augment.gfa_file.empty(),
+                "-g/--gfa is required"
+            );
+            ensure(
+                !cfg.augment.vcf_file.empty(),
+                "-v/--vcf is required"
+            );
+            ensure(
+                !cfg.augment.prefix.empty(),
+                "-p/--prefix is required"
+            );
+            ensure(
+                cfg.collapse.min_match_ratio >= 0.0 && cfg.collapse.min_match_ratio <= 1.0,
+                "--min_match must be in [0,1]"
+            );
+            ensure(
+                cfg.collapse.min_ali_ratio >= 0.0 && cfg.collapse.min_ali_ratio <= 1.0,
+                "--min_ali_ratio must be in [0,1]"
+            );
+            ensure(
+                cfg.collapse.min_eq >= 1,
+                "--min_eq must be >= 1"
+            );
+            ensure(
+                cfg.collapse.max_iters >= 1,
+                "--max_iters must be >= 1"
+            );
+            ensure(
+                cfg.collapse.mm2_preset == "asm5" || cfg.collapse.mm2_preset == "asm10" || cfg.collapse.mm2_preset == "asm20" || cfg.collapse.mm2_preset == "sr" || cfg.collapse.mm2_preset == "lr:hq",
+                "-x/--preset must be one of: asm5, asm10, asm20, sr, lr:hq"
+            );
+            break;
+
+        case ToolMode::deoverlap:
+            ensure(
+                !cfg.collapse.gfaFiles.empty(),
+                "-g/--gfa is required"
+            );
+            ensure(
+                !cfg.collapse.prefix.empty(),
+                "-p/--prefix is required"
+            );
+            ensure(
+                cfg.collapse.min_eq >= 1,
+                "--min_eq must be >= 1"
+            );
+            ensure(
+                cfg.collapse.max_iters >= 1,
+                "--max_iters must be >= 1"
+            );
+            ensure(
+                cfg.collapse.min_abnormal_cut_count >= 0,
+                "--abnormal_cut MAX_LEN should be >= 0"
+            );
+            ensure(
+                cfg.collapse.max_abnormal_cut_len >= 0,
+                "--abnormal_cut MIN_COUNT should be >= 0"
+            );
+            ensure(
+                cfg.collapse.min_trans_len >= 0,
+                "--min_trans_len must be >= 0"
+            );
+            ensure(
+                cfg.map.zdrop >= 0,
+                "--zdrop must be >= 0"
+            );
+            ensure(
+                cfg.collapse.min_match_ratio >= 0.0 && cfg.collapse.min_match_ratio <= 1.0,
+                "--min_match must be in [0,1]"
+            );
+            ensure(
+                cfg.collapse.min_ali_ratio >= 0.0 && cfg.collapse.min_ali_ratio <= 1.0,
+                "--min_ali_ratio must be in [0,1]"
+            );
+            ensure(
+                cfg.collapse.min_mapq <= 60,
+                "--min_mapq must be <= 60"
+            );
+            ensure(
+                cfg.collapse.trim_min_len > 0,
+                "--trim_len must be > 0"
+            );
+            ensure(
+                cfg.collapse.trim_max_overlap >= 0.0 && cfg.collapse.trim_max_overlap <= 1.0,
+                "--trim_ovlp must be in [0,1]"
+            );
+            ensure(
+                cfg.collapse.mm2_preset == "asm5" || cfg.collapse.mm2_preset == "asm10" || cfg.collapse.mm2_preset == "asm20" || cfg.collapse.mm2_preset == "sr" || cfg.collapse.mm2_preset == "lr:hq",
+                "-x/--preset must be one of: asm5, asm10, asm20, sr, lr:hq"
+            );
+            break;
+
+        case ToolMode::gfa2fa:
+            ensure(
+                !cfg.gfa2fa.gfaFiles.empty(),
+                "-g/--gfa is required"
+            );
+            ensure(
+                cfg.gfa2fa.min_len_xbp >= 0,
+                "--min_len must be >= 0"
+            );
+            ensure(
+                cfg.gfa2fa.extend_ybp >= 0,
+                "--extend must be >= 0"
+            );
+            ensure(
+                cfg.gfa2fa.wrap_width >= 0,
+                "--wrap must be >= 0"
+            );
+            break;
+
+        case ToolMode::depth:
+            ensure(
+                !cfg.depth.gfaFiles.empty(),
+                "-g/--gfa is required"
+            );
+            ensure(
+                !(!cfg.depth.gafFile.empty() && !cfg.depth.reads.empty()),
+                "Options --gaf and -r/--read are mutually exclusive"
+            );
+            ensure(
+                cfg.depth.min_frac >= 0.0 && cfg.depth.min_frac <= 1.0,
+                "--min_frac must be in [0,1]"
+            );
+            ensure(
+                cfg.depth.min_mapq >= 0 && cfg.depth.min_mapq <= 60,
+                "--min_mapq must be in [0,60]"
+            );
+            break;
+
+        case ToolMode::align:
+            ensure(
+                !cfg.map.gfaFiles.empty(),
+                "-g/--gfa is required"
+            );
+            ensure(
+                !cfg.map.reads.empty(),
+                "-r/--read is required"
+            );
+            ensure(
+                cfg.map.sec_pri_ratio > 0.0 && cfg.map.sec_pri_ratio <= 1.0,
+                "--secondary must be in (0,1]"
+            );
+            ensure(
+                cfg.map.sec_pri_num >= 0,
+                "-N must be >= 0"
+            );
+            break;
+
+        case ToolMode::ressit:
+            ensure(
+                !cfg.ressit.genome_file.empty(),
+                "-g/--genome is required"
+            );
+            ensure(
+                !cfg.ressit.enzymes.empty(),
+                "-e/--enzyme is required"
+            );
+            for (size_t i = 0; i < cfg.ressit.enzymes.size(); ++i) {
+                const auto& ez = cfg.ressit.enzymes[i];
+                ensure(
+                    !ez.empty(),
+                    "empty enzyme spec found"
+                );
+                ensure(
+                    (std::count(ez.begin(), ez.end(), '^') == 1),
+                    "enzyme spec must contain exactly one '^': " + ez
+                );
+            }
+            break;
+
+        case ToolMode::split:
+            ensure(
+                !cfg.split.gfaFiles.empty(),
+                "-g/--gfa is required"
+            );
+            ensure(
+                cfg.split.gfaNames.empty() || cfg.split.gfaNames.size() == cfg.split.gfaFiles.size(),
+                "-n/--name must have the same number of values as -g/--gfa"
+            );
+            break;
     }
 }
 
 void help(char** argv, bool advanced) {
-    HelpPrinter hp(std::cerr, 18, 0);
-    std::cerr 
+    HelpPrinter hp;
+    std::cerr
         << "Usage: " << argv[0] << " <subcommand> [options]\n\n"
         << program::description << "\n\n"
         << "Version: " << program::version << "\n"
@@ -982,1053 +970,168 @@ void help(char** argv, bool advanced) {
     }
 
     hp.blank();
-    
+
     hp.section("Subcommands");
+    hp.line("collapse", "", "de-overlap and collapse homologous sequences into single nodes");
+    hp.line("msreads", "", "extract every sample's reads of low-confidence regions for re-assembly");
+    hp.line("msfix", "", "replace msreads low-confidence stretches and collapse co-assemblies in");
+    hp.line("gapfill", "", "fill sample contig gaps with source-aware graph walks");
+    hp.line("clean", "", "remove weak UTG links using contig read components (beta)");
+    hp.line("file2map", "", "convert GFA/PAF to map format for liftover");
+    hp.line("mapq_boost", "", "raise MAPQ for alignments in homologous regions using a coordinate map");
+    hp.line("liftover", "", "liftover coordinates using a coordinate map");
     hp.line("stat", "", "collect statistics about a GFA file");
     hp.line("seq", "", "extract sequences along paths from a GFA");
     hp.line("bubble", "", "detect bubbles in a GFA");
     hp.line("augment", "", "augment a GFA with VCF alleles as variant bubbles");
-    hp.line("clean", "", "remove weak UTG links using contig read components (beta)");
-    hp.line("collapse", "", "de-overlap and collapse homologous sequences into single nodes");
-    hp.line("gapfill", "", "fill sample contig gaps with source-aware graph walks");
-    hp.line("msreads", "", "extract the reads of low-confidence intervals from every sample for re-assembly");
-    hp.line("msfix", "", "replace msreads low-confidence stretches and collapse co-assemblies in, for gapfill");
-    hp.line("file2map", "", "convert GFA/PAF to map format for liftover");
-    hp.line("liftover", "", "liftover coordinates using a coordinate map");
-    hp.line("mapq_boost", "", "raise MAPQ for alignments in homologous regions using a coordinate map");
 
     if (advanced) {
+        hp.line("deoverlap", "", "convert an overlap-based GFA to a non-overlap GFA");
         hp.line("gfa2fa", "", "export all segments to FASTA with two-sided extension for short nodes");
         hp.line("depth", "", "compute depth information from sequencing data for a GFA");
-        hp.line("deoverlap", "", "convert an overlap-based GFA to a non-overlap GFA");
         hp.line("align", "", "align sequencing data to a GFA (beta)");
         hp.line("ressit", "", "find restriction sites in a genome");
         hp.line("split", "", "split graph into multiple GFAs based on components");
     }
 
     hp.blank();
-    
-    hp.section("General Options");
+
+    hp.section("General options");
     hp.line("-h, --help", "", "show basic options");
     hp.line("-H, --advanced", "", "show advanced options");
     hp.line("-v, --version", "", "show version");
-    
+
     hp.blank();
 }
 
-void help_stat(char** argv) {
-    HelpPrinter hp(std::cerr, 13, 11);
-    std::cerr
-        << "Usage: " << argv[0] << " " << argv[1] << " -g FILE ...\n\n"
-        << "Collect statistics about GFA file\n";
-    
-    hp.blank();
-
-    hp.section("Input/Output");
-    hp.line("-g, --gfa", "FILE ...", "input GFA file(s)");
-    
-    hp.blank();
-    
-    hp.section("General Options");
-    hp.line("-h, --help", "", "show basic options");
-    
-    hp.blank();
-}
-
-AppConfig main_stat(int argc, char** argv) {
-    if (argc < 3) { help_stat(argv); std::exit(1); }
-
-    AppConfig cfg;
-    cfg.mode = ToolMode::stat;
-
-    const struct option long_opts[] = {
-        {"gfa",     required_argument, nullptr, 'g'},
-
-        {"help",    no_argument,       nullptr, 'h'},
-        {0,0,0,0}
-    };
-    const char* short_opts = "g:h";
-
-    int idx = 0, c;
-    while ((c = getopt_long(argc, argv, short_opts, long_opts, &idx)) != -1) {
-        switch (c) {
-            case 'g': {
-                cfg.stat.gfaFiles.emplace_back(optarg);
-                while (optind < argc && !is_flag_(argv[optind])) {
-                    cfg.stat.gfaFiles.emplace_back(argv[optind]);
-                    ++optind;
-                }
-                break;
-            }
-
-            case 'h': {
-                help_stat(argv);
-                std::exit(0);
-            }
-            default: {
-                help_stat(argv);
-                std::exit(1);
-            }
-        }
+// Map search options of the commands that lift coordinates through .map files; filters adds the length filters
+// for indirect matches.
+static void help_lift_options_(HelpPrinter& hp, const LiftOpts& defaults, bool advanced, bool filters) {
+    hp.line("--lift_hops", "INT", "chain at most INT map records to reach a contig [" + std::to_string(defaults.hops) + "]");
+    hp.note(" * 1: direct matches only; 2: also through one other contig");
+    if (!advanced) return;
+    hp.line("--lift_branch", "INT", "at each hop, go on only from the INT longest matches [" + std::to_string(defaults.branch) + "]");
+    if (filters) {
+        hp.line("--lift_min_len", "INT", "ignore indirect matches shorter than INT bp [" + format_size_arg_(defaults.min_len) + "]");
+        hp.line("--lift_min_frac", "FLOAT", "ignore indirect matches shorter than FLOAT of the interval they come from [" + format_double_(defaults.min_frac) + "]");
+        hp.note(" * indirect: found through another contig, from the second hop on");
     }
-    
-    validate_and_print(argc, argv, cfg);
-
-    return cfg;
-}
-
-void help_seq(char** argv) {
-    HelpPrinter hp(std::cerr, 16, 13);
-    std::cerr
-        << "Usage: " << argv[0] << " " << argv[1] << " -g FILE ... -p FILE [options]\n\n"
-        << "Extract sequences for compact marker paths or open walks (one record per line)\n";
-    
-    hp.blank();
-
-    hp.section("Input/Output");
-    hp.line("-g, --gfa", "FILE ...", "input GFA file(s)");
-    hp.line("-p, --path", "FILE", "text file of paths/open walks (one per line)");
-    hp.note(" * path format: '>S1<S2>S3' or 'S1+,S2-,S3+'");
-    hp.note(" * open-walk format: 'S1<TAB>+/-<TAB>LEN'");
-    hp.line("-o, --output", "FILE", "output file, fasta format [stdout]");
-    
-    hp.blank();
-    
-    hp.section("General Options");
-    hp.line("-h, --help", "", "show basic options");
-    
-    hp.blank();
-}
-
-AppConfig main_seq(int argc, char** argv) {
-    if (argc < 3) { help_seq(argv); std::exit(1); }
-
-    AppConfig cfg;
-    cfg.mode = ToolMode::seq;
-
-    const struct option long_opts[] = {
-        {"gfa",       required_argument, nullptr, 'g'},
-        {"path",      required_argument, nullptr, 'p'},
-        {"output",    required_argument, nullptr, 'o'},
-
-        {"help",      no_argument,       nullptr, 'h'},
-        {0,0,0,0}
-    };
-    const char* short_opts = "g:p:o:h";
-
-    int idx = 0, c;
-    while ((c = getopt_long(argc, argv, short_opts, long_opts, &idx)) != -1) {
-        switch (c) {
-            case 'g': {
-                cfg.seq.gfaFiles.emplace_back(optarg);
-                while (optind < argc && !is_flag_(argv[optind])) {
-                    cfg.seq.gfaFiles.emplace_back(argv[optind]);
-                    ++optind;
-                }
-                break;
-            }
-            case 'p': {
-                cfg.seq.pathFile = optarg;
-                break;
-            }
-            case 'o': {
-                cfg.seq.outFile = optarg;
-                break;
-            }
-
-            case 'h': {
-                help_seq(argv);
-                std::exit(0);
-            }
-            default: {
-                help_seq(argv);
-                std::exit(1);
-            }
-        }
-    }
-    
-    validate_and_print(argc, argv, cfg);
-
-    return cfg;
-}
-
-void help_gfa2fa(char** argv) {
-    HelpPrinter hp;
-    std::cerr
-        << "Usage: " << argv[0] << " " << argv[1] << " -g FILE ... [options]\n\n"
-        << "Export all segments of a GFA to FASTA, extending both ends by Y bp\n"
-        << "for segments whose effective length is shorter than X bp.\n";
-    
-    hp.blank();
-    
-    hp.section("Input/Output");
-    hp.line("-g, --gfa", "FILE ...", "input GFA file(s)");
-    hp.line("-o, --output", "FILE", "output FASTA file [stdout]");
-    
-    hp.blank();
-    
-    hp.section("Extension options");
-    hp.line("--min_len", "INT", "only extend nodes with len < X [" + std::to_string(Gfa2FaOpts().min_len_xbp) + "]");
-    hp.line("--extend", "INT", "extend Y bp on both sides [" + std::to_string(Gfa2FaOpts().extend_ybp) + "]");
-    hp.line("--wrap", "INT", "FASTA wrap width; 0 = no wrap [" + std::to_string(Gfa2FaOpts().wrap_width) + "]");
-    hp.line("--keep_unknown", "", "include nodes with '*' or zero length");
-    hp.note(" * by default such nodes are skipped");
-    
-    hp.blank();
-    
-    hp.section("General Options");
-    hp.line("-h, --help", "", "show basic options");
-    
-    hp.blank();
-}
-
-AppConfig main_gfa2fa(int argc, char** argv) {
-    if (argc < 3) { help_gfa2fa(argv); std::exit(1); }
-
-    AppConfig cfg;
-    cfg.mode = ToolMode::gfa2fa;
-
-    const struct option long_opts[] = {
-        {"gfa",         required_argument, nullptr, 'g'},
-        {"output",      required_argument, nullptr, 'o'},
-
-        {"min_len",     required_argument, nullptr, 1001},
-        {"extend",      required_argument, nullptr, 1002},
-        {"wrap",        required_argument, nullptr, 1003},
-        {"keep_unknown",no_argument,       nullptr, 1004},
-        
-        {"help",        no_argument,       nullptr, 'h'},
-        {0,0,0,0}
-    };
-    const char* short_opts = "g:o:h";
-
-    int idx = 0, c;
-    while ((c = getopt_long(argc, argv, short_opts, long_opts, &idx)) != -1) {
-        switch (c) {
-            case 'g': {
-                cfg.gfa2fa.gfaFiles.emplace_back(optarg);
-                while (optind < argc && !is_flag_(argv[optind])) {
-                    cfg.gfa2fa.gfaFiles.emplace_back(argv[optind]);
-                    ++optind;
-                }
-                break;
-            }
-            case 'o': {
-                cfg.gfa2fa.outFile = optarg;
-                break;
-            }
-            case 1001: {
-                cfg.gfa2fa.min_len_xbp = std::stoi(optarg);
-                break;
-            }
-            case 1002: {
-                cfg.gfa2fa.extend_ybp = std::stoi(optarg);
-                break;
-            }
-            case 1003: {
-                cfg.gfa2fa.wrap_width = std::stoi(optarg);
-                break;
-            }
-            case 1004: {  // include '*' or zero-len nodes
-                cfg.gfa2fa.skip_unknown = false;
-                break;
-            }
-            
-            case 'h': {
-                help_gfa2fa(argv);
-                std::exit(0);
-            }
-            default: {
-                help_gfa2fa(argv);
-                std::exit(1);
-            }
-        }
-    }
-
-    validate_and_print(argc, argv, cfg);
-
-    return cfg;
-}
-
-void help_depth(char** argv, bool advanced) {
-    HelpPrinter hp;
-    std::cerr
-        << "Usage: " << argv[0] << " " << argv[1] << " -g FILE ... [options]\n\n"
-        << "Compute node depth information from GFA (A-lines) / reads / GAF for a GFA graph\n\n"
-        << "Three ways to compute depth:\n"
-        << "  1. k-mer mode (provide -r):\n"
-        << "       " << argv[0] << " " << argv[1] << " -g graph.gfa -r reads.fq -o graph.depth\n"
-        << "  2. alignment mode (provide --gaf):\n"
-        << "       " << argv[0] << " " << argv[1] << " -g graph.gfa --gaf aln.gaf -o graph.depth\n"
-        << "  3. GFA-only mode (depth is calculated from 'A' lines in the GFA file):\n"
-        << "       " << argv[0] << " " << argv[1] << " -g graph.gfa -o graph.depth\n";
-    
-    hp.blank();
-    
-    hp.section("Input/Output");
-    hp.line("-g, --gfa", "FILE ...", "input GFA file(s)");
-    hp.line("-r, --read", "FILE", "input sequencing data file(s) for k-mer mode");
-    hp.note(" * depth calculated from k-mer coverage");
-    hp.line("--gaf", "FILE", "input GAF alignment file for alignment mode");
-    hp.note(" * depth calculated directly from alignment");
-    hp.line("-o, --output", "FILE", "output depth information to file [stdout]");
-    hp.line("--base_depth", "", "output per-base depth");
-    
-    hp.blank();
-    
-    hp.section("Index options");
-    hp.line("-k, --kmer", "INT", "k-mer length [" + std::to_string(GlobalOpts().kmerLen) + "]");
-    
-    hp.blank();
-    
-    hp.section("GFA loading options");
-    hp.line("--min_mapq", "INT", "minimum mapping quality (MAPQ) to keep [" + std::to_string(DepthOpts().min_mapq) + "]");
-    hp.line("--min_frac", "FLOAT", "minimum aligned-length / read-length ratio to keep [" + format_double_(DepthOpts().min_frac) + "]");
-    
-    hp.blank();
-    
-    hp.section("General Options");
-    hp.line("-t, --threads", "INT", "number of threads [" + std::to_string(GlobalOpts().threads) + "]");
-    if (advanced) hp.line("-d, --debug", "", "debug mode (forces threads=1)");
-    hp.line("-h, --help", "", "show basic options");
-    hp.line("-H, --advanced", "", "show advanced options");
-    
-    hp.blank();
-}
-
-AppConfig main_depth(int argc, char** argv) {
-    if (argc < 3) { help_depth(argv); std::exit(1); }
-
-    AppConfig cfg;
-    cfg.mode = ToolMode::depth;
-
-    const struct option long_opts[] = {
-        {"gfa",        required_argument, nullptr, 'g'},
-        {"read",       required_argument, nullptr, 'r'},
-        {"gaf",        required_argument, nullptr, 0001},
-        {"output",     required_argument, nullptr, 'o'},
-        {"base_depth", no_argument,       nullptr, 0002},
-
-        {"kmer",       required_argument, nullptr, 'k'},
-
-        {"min_mapq",   required_argument, nullptr, 2001},
-        {"min_frac",   required_argument, nullptr, 2002},
-
-        {"threads",    required_argument, nullptr, 't'},
-        {"debug",      no_argument,       nullptr, 'd'},
-        {"help",       no_argument,       nullptr, 'h'},
-        {"advanced",   no_argument,       nullptr, 'H'},
-        {0,0,0,0}
-    };
-    const char* short_opts = "g:r:o:k:t:dhH";
-
-    int idx = 0, c;
-    while ((c = getopt_long(argc, argv, short_opts, long_opts, &idx)) != -1) {
-        switch (c) {
-            case 'g': {
-                cfg.depth.gfaFiles.emplace_back(optarg);
-                while (optind < argc && !is_flag_(argv[optind])) {
-                    cfg.depth.gfaFiles.emplace_back(argv[optind]);
-                    ++optind;
-                }
-                break;
-            }
-            case 'r': {
-                cfg.depth.reads.emplace_back(optarg);
-                while (optind < argc && !is_flag_(argv[optind])) {
-                    cfg.depth.reads.emplace_back(argv[optind]); ++optind;
-                }
-                break;
-            }
-            case 0001: {
-                cfg.depth.gafFile = optarg;
-                break;
-            }
-            case 'o': {
-                cfg.depth.outFile = optarg;
-                break;
-            }
-            case 0002: {
-                cfg.depth.base_depth = true;
-                break;
-            }
-
-            case 'k': {
-                cfg.global.kmerLen = std::stoi(optarg);
-                break;
-            }
-
-            case 2001: {
-                cfg.depth.min_mapq = std::max(0, std::atoi(optarg));
-                break;
-            }
-            case 2002: {
-                cfg.depth.min_frac = std::max(0.0, std::atof(optarg));
-                break;
-            }
-
-            case 't': {
-                cfg.global.threads = std::max(1, std::stoi(optarg));
-                break;
-            }
-            case 'd': {
-                cfg.global.debug = true;
-                break;
-            }
-            case 'h': {
-                help_depth(argv);
-                std::exit(0);
-            }
-            case 'H': {
-                help_depth(argv, true);
-                std::exit(0);
-            }
-            default: {
-                help_depth(argv);
-                std::exit(1);
-            }
-        }
-    }
-
-    validate_and_print(argc, argv, cfg);
-
-    return cfg;
-}
-
-void help_bubble(char** argv, bool advanced) {
-    HelpPrinter hp(std::cerr, 20, 13);
-    std::cerr
-        << "Usage: " << argv[0] << " " << argv[1] << " -g FILE ... [options]\n\n"
-        << "Detect bubbles in GFA graph and write them to GFA/VCF file\n";
-    
-    hp.blank();
-
-    hp.section("Input/Output");
-    hp.line("-g, --gfa", "FILE ...", "input GFA file(s)");
-    hp.line("-n, --name", "STR ...", "sample names; otherwise reuse liftasm tags or use filename prefixes");
-    hp.line("-p, --prefix", "STR", "output prefix [" + BubbleOpts().out_prefix + "]");
-    hp.note(" * <prefix>.bubbles.{gfa,noseq.gfa,vcf}");
-    hp.line("--write_vcf", "", "also output bubbles in VCF format");
-    hp.line("--ref", "FILE", "reference FASTA used to extract REF sequence for VCF");
-    hp.line("--paf", "FILE", "PAF file for liftover of contig coordinates to reference");
-    hp.note(" * must contain cg tag; e.g. minimap2 -cx asm5 ref.fa ctg.fa > aln.paf");
-    hp.line("--ali_min_mapq", "INT", "minimum mapping quality for PAF liftover [" + format_size_arg_(BubbleOpts().ali_min_mapq) + "]");
-    hp.line("--ali_min_len", "INT", "minimum alignment length for PAF liftover [" + format_size_arg_(BubbleOpts().ali_min_len) + "]");
-
-    hp.blank();
-
-    hp.section("Mosaic mutation options");
-    hp.line("--max_mf", "FLOAT", "ALT alleles at or below this tissue frequency are mosaic [" + format_double_(BubbleOpts().max_mosaic_freq) + "]");
-    
-    hp.blank();
-    
-    hp.section("Detection Options");
-    if (advanced) hp.line("--depth", "INT", "maximum DFS depth for path exploration inside a bubble [" + format_size_arg_(BubbleOpts().max_depth) + "]");
-    hp.line("--paths", "INT", "maximum number of paths enumerated per bubble [" + format_size_arg_(BubbleOpts().max_paths) + "]");
-    if (advanced) {
-        hp.line("--DFS_guard", "INT", "max DFS states [" + format_size_arg_(BubbleOpts().DFS_guard) + "]");
-    }
-    hp.line("--path_sim", "FLOAT", "minimum minimizer Jaccard for path clustering [" + format_double_(BubbleOpts().path_sim) + "]");
-    if (advanced) hp.line("--stall_rounds", "INT", "stop DFS path search after this many rounds without a new unique path [" + format_size_arg_(BubbleOpts().stall_round_limit) + "]");
-    hp.line("--min_len", "INT", "minimum total sequence length of a bubble for output (0 = no filter) [" + format_size_arg_(BubbleOpts().min_len) + "]");
-    hp.line("--min_num", "INT", "minimum number of nodes inside a bubble required for output (0 = no filter) [" + format_size_arg_(BubbleOpts().min_num) + "]");
-    hp.line("--keep_nested", "", "keep bubbles contained within larger bubbles");
-    if (advanced) hp.line("--no_cx", "", "disable complex graph region detection");
-    if (advanced) {
-        hp.line("--cx_branch_deg", "INT", "minimum node degree counted as a branch [" + format_size_arg_(BubbleOpts().cx_branch_degree) + "]");
-        hp.line("--cx_hub_deg", "INT", "minimum node degree counted as a hub [" + format_size_arg_(BubbleOpts().cx_hub_degree) + "]");
-        hp.line("--cx_min_nodes", "INT", "minimum nodes for a branch-rich block to be complex [" + format_size_arg_(BubbleOpts().cx_min_nodes) + "]");
-        hp.line("--cx_min_branches", "INT", "minimum branches in a complex block [" + format_size_arg_(BubbleOpts().cx_min_branches) + "]");
-        
-        hp.blank();
-        
-        hp.section("Homologous Path Options");
-        hp.line("--same_sim", "FLOAT", "minimum similarity for homologous paths from the same source [" + format_double_(BubbleOpts().same_sim) + "]");
-        hp.line("--same_len", "INT", "minimum total length of each same-source homologous path [" + format_size_arg_(BubbleOpts().same_min_len) + "]");
-        hp.line("--diff_src_len", "INT", "minimum source length for searching homologous paths between different sources [" + format_size_arg_(BubbleOpts().diff_min_src) + "]");
-        hp.line("--diff_sim", "FLOAT", "minimum similarity for homologous paths between different sources [" + format_double_(BubbleOpts().diff_sim) + "]");
-        hp.line("--diff_len", "INT", "minimum total length of each different-source homologous path [" + format_size_arg_(BubbleOpts().diff_min_len) + "]");
-        hp.line("--hnum", "INT", "max paths per source branch [" + format_size_arg_(BubbleOpts().homo_num) + "]");
-        hp.line("--hk", "INT", "k-mer size for minimizer used in homologous path search [" + format_size_arg_(BubbleOpts().homo_k) + "]");
-        hp.line("--hw", "INT", "window size for minimizer used in homologous path search [" + format_size_arg_(BubbleOpts().homo_w) + "]");
-        hp.line("--hextend", "INT", "bp extended per homologous-path extension round [" + format_size_arg_(BubbleOpts().homo_extend_bp) + "]");
-        hp.line("--hbits", "INT", "Bloom filter size in bits for homologous-path sketches [" + format_size_arg_(BubbleOpts().homo_bloom_bits) + "]");
-        hp.line("--hhash", "INT", "number of Bloom filter hash functions for homologous-path sketches [" + format_size_arg_(BubbleOpts().homo_bloom_hash) + "]");
-    }
-    
-    hp.blank();
-    
-    hp.section("General Options");
-    hp.line("-t, --threads", "INT", "number of threads [" + std::to_string(GlobalOpts().threads) + "]");
-    if (advanced) hp.line("-d, --debug", "", "debug mode (forces threads=1)");
-    hp.line("-h, --help", "", "show basic options");
-    hp.line("-H, --advanced", "", "show advanced options");
-    
-    hp.blank();
-}
-
-AppConfig main_bubble(int argc, char** argv) {
-    if (argc < 3) { help_bubble(argv); std::exit(1); }
-
-    AppConfig cfg;
-    cfg.mode = ToolMode::bubble;
-
-    const struct option long_opts[] = {
-        {"gfa",             required_argument, nullptr, 'g'},
-        {"name",            required_argument, nullptr, 'n'},
-        {"prefix",          required_argument, nullptr, 'p'},
-        {"write_vcf",       no_argument,       nullptr, 0001},
-        {"ref",             required_argument, nullptr, 0002},
-        {"paf",             required_argument, nullptr, 0003},
-        {"ali_min_mapq",    required_argument, nullptr, 0004},
-        {"ali_min_len",     required_argument, nullptr, 0005},
-        {"max_mf",          required_argument, nullptr, 0006},
-
-        {"depth",           required_argument, nullptr, 1001},
-        {"paths",           required_argument, nullptr, 1002},
-        {"DFS_guard",       required_argument, nullptr, 1003},
-        {"path_sim",        required_argument, nullptr, 1004},
-        {"stall_rounds",    required_argument, nullptr, 1005},
-        {"min_len",         required_argument, nullptr, 1006},
-        {"min_num",         required_argument, nullptr, 1007},
-        {"keep_nested",     no_argument,       nullptr, 1008},
-        {"no_cx",           no_argument,       nullptr, 1009},
-        {"cx_branch_deg",   required_argument, nullptr, 1010},
-        {"cx_hub_deg",      required_argument, nullptr, 1011},
-        {"cx_min_nodes",    required_argument, nullptr, 1012},
-        {"cx_min_branches", required_argument, nullptr, 1013},
-
-        {"same_sim",        required_argument, nullptr, 2001},
-        {"same_len",        required_argument, nullptr, 2002},
-        {"diff_src_len",    required_argument, nullptr, 2003},
-        {"diff_sim",        required_argument, nullptr, 2004},
-        {"diff_len",        required_argument, nullptr, 2005},
-        {"hnum",            required_argument, nullptr, 2006},
-        {"hk",              required_argument, nullptr, 2007},
-        {"hw",              required_argument, nullptr, 2008},
-        {"hextend",         required_argument, nullptr, 2009},
-        {"hbits",           required_argument, nullptr, 2010},
-        {"hhash",           required_argument, nullptr, 2011},
-
-        {"threads",         required_argument, nullptr, 't'},
-        {"debug",           no_argument,       nullptr, 'd'},
-        {"help",            no_argument,       nullptr, 'h'},
-        {"advanced",        no_argument,       nullptr, 'H'},
-        {0,0,0,0}
-    };
-    const char* short_opts = "g:n:p:t:dhH";
-
-    int idx = 0, c;
-    while ((c = getopt_long(argc, argv, short_opts, long_opts, &idx)) != -1) {
-        switch (c) {
-            case 'g': {
-                cfg.bubble.gfaFiles.emplace_back(optarg);
-                while (optind < argc && !is_flag_(argv[optind])) {
-                    cfg.bubble.gfaFiles.emplace_back(argv[optind]);
-                    ++optind;
-                }
-                break;
-            }
-            case 'n': {
-                cfg.bubble.gfaNames.emplace_back(optarg);
-                while (optind < argc && !is_flag_(argv[optind])) {
-                    cfg.bubble.gfaNames.emplace_back(argv[optind]);
-                    ++optind;
-                }
-                break;
-            }
-            case 'p': {
-                cfg.bubble.out_prefix = optarg;
-                break;
-            } 
-            case 0001: {
-                cfg.bubble.write_vcf = true;
-                break;
-            }
-            case 0002: {
-                cfg.bubble.ref_file = optarg;
-                break;
-            }
-            case 0003: {
-                cfg.bubble.paf_file = optarg;
-                break;
-            }
-            case 0004: {
-                cfg.bubble.ali_min_mapq = parse_size_arg_u32_(optarg, argc, argv, optind, "--ali_min_mapq");
-                break;
-            }
-            case 0005: {
-                cfg.bubble.ali_min_len = parse_size_arg_u32_(optarg, argc, argv, optind, "--ali_min_len");
-                break;
-            }
-            case 0006: {
-                cfg.bubble.max_mosaic_freq = std::stod(optarg);
-                break;
-            }
-
-            case 1001: {
-                cfg.bubble.max_depth = parse_size_arg_u32_(optarg, argc, argv, optind, "--depth");
-                break;
-            }
-            case 1002: {
-                cfg.bubble.max_paths = parse_size_arg_u16_(optarg, argc, argv, optind, "--paths");
-                break;
-            }
-            case 1003: {
-                cfg.bubble.DFS_guard = parse_size_arg_u64_(optarg, argc, argv, optind, "--DFS_guard");
-                break;
-            }
-            case 1004: {
-                cfg.bubble.path_sim = std::stod(optarg);
-                break;
-            }
-            case 1005: {
-                cfg.bubble.stall_round_limit = parse_size_arg_u32_(optarg, argc, argv, optind, "--stall_rounds");
-                break;
-            }
-            case 1006: {
-                cfg.bubble.min_len = parse_size_arg_u32_(optarg, argc, argv, optind, "--min_len");
-                break;
-            }
-            case 1007: {
-                cfg.bubble.min_num = parse_size_arg_u32_(optarg, argc, argv, optind, "--min_num");
-                break;
-            }
-            case 1008: {
-                cfg.bubble.keep_nested = true;
-                break;
-            }
-            case 1009: {
-                cfg.bubble.check_complex = false;
-                break;
-            }
-            case 1010: {
-                cfg.bubble.cx_branch_degree = parse_size_arg_u16_(optarg, argc, argv, optind, "--cx_branch_deg");
-                break;
-            }
-            case 1011: {
-                cfg.bubble.cx_hub_degree = parse_size_arg_u16_(optarg, argc, argv, optind, "--cx_hub_deg");
-                break;
-            }
-            case 1012: {
-                cfg.bubble.cx_min_nodes = parse_size_arg_u32_(optarg, argc, argv, optind, "--cx_min_nodes");
-                break;
-            }
-            case 1013: {
-                cfg.bubble.cx_min_branches = parse_size_arg_u32_(optarg, argc, argv, optind, "--cx_min_branches");
-                break;
-            }
-
-            case 2001: {
-                cfg.bubble.same_sim = std::stod(optarg);
-                break;
-            }
-            case 2002: {
-                cfg.bubble.same_min_len = parse_size_arg_u64_(optarg, argc, argv, optind, "--same_len");
-                break;
-            }
-            case 2003: {
-                cfg.bubble.diff_min_src = parse_size_arg_u32_(optarg, argc, argv, optind, "--diff_src_len");
-                break;
-            }
-            case 2004: {
-                cfg.bubble.diff_sim = std::stod(optarg);
-                break;
-            }
-            case 2005: {
-                cfg.bubble.diff_min_len = parse_size_arg_u64_(optarg, argc, argv, optind, "--diff_len");
-                break;
-            }
-            case 2006: {
-                cfg.bubble.homo_num = parse_size_arg_u32_(optarg, argc, argv, optind, "--hnum");
-                break;
-            }
-            case 2007: {
-                cfg.bubble.homo_k = parse_size_arg_u32_(optarg, argc, argv, optind, "--hk");
-                break;
-            }
-            case 2008: {
-                cfg.bubble.homo_w = parse_size_arg_u32_(optarg, argc, argv, optind, "--hw");
-                break;
-            }
-            case 2009: {
-                cfg.bubble.homo_extend_bp = parse_size_arg_u32_(optarg, argc, argv, optind, "--hextend");
-                break;
-            }
-            case 2010: {
-                cfg.bubble.homo_bloom_bits = parse_size_arg_u64_(optarg, argc, argv, optind, "--hbits");
-                break;
-            }
-            case 2011: {
-                cfg.bubble.homo_bloom_hash = parse_size_arg_u32_(optarg, argc, argv, optind, "--hhash");
-                break;
-            }
-
-            case 't': {
-                cfg.global.threads = std::max(1, std::stoi(optarg));
-                break;
-            }
-            case 'd': {
-                cfg.global.debug = true;
-                break;
-            }
-            case 'h': {
-                help_bubble(argv);
-                std::exit(0);
-            }
-            case 'H': {
-                help_bubble(argv, true);
-                std::exit(0);
-            }
-            default: {
-                help_bubble(argv);
-                std::exit(1);
-            }
-        }
-    }
-
-    validate_and_print(argc, argv, cfg);
-
-    return cfg;
-}
-
-void help_deoverlap(char** argv, bool advanced) {
-    HelpPrinter hp(std::cerr, 20, 13);
-    std::cerr
-        << "Usage: " << argv[0] << " " << argv[1] << " -g FILE ... [options]\n\n"
-        << "Convert an overlap-based GFA into a non-overlap GFA\n";
-
-    hp.blank();
-    
-    hp.section("Input/Output");
-    hp.line("-g, --gfa", "FILE ...", "input GFA file(s)");
-    hp.line("-n, --name", "STR ...", "sample names; otherwise reuse liftasm tags or use filename prefixes");
-    hp.line("-p, --prefix", "STR", "output prefix [" + CollapseOpts().prefix + "]");
-    hp.note(" * <prefix>.deoverlap.{gfa,noseq.gfa,map}");
-
-    hp.blank();
-    
-    hp.section("Index options");
-    hp.line("-k, --kmer", "INT", "k-mer length [" + std::to_string(GlobalOpts().kmerLen) + "]");
-    hp.line("-w, --window", "INT", "minimizer window [" + std::to_string(GlobalOpts().minimizerW) + "]");
-
-    hp.blank();
-    
-    hp.section("Align options");
-    if (advanced) {
-        hp.line("-x, --preset", "STR", "mapping preset: asm5/asm10/asm20/sr/lr:hq [" + CollapseOpts().mm2_preset + "]");
-        hp.line("--use_wfa", "", "whether to use WFA for alignment, if not use mm2 (beta)");
-    }
-    hp.line("--min_freq", "FLOAT", "filter out top FLOAT fraction of repetitive minimizers [" + format_double_(MapOpts().minimizer_freq) + "]");
-    hp.line("--max_occ", "INT", "filter out minimizers occurring more than INT times [" + std::to_string(MapOpts().max_occ) + "]");
-    if (advanced) hp.line("-z, --zdrop", "INT", "Z-drop score [" + format_size_arg_(MapOpts().extendOpts.dyn_zdrop) + "]");
-    hp.line("--min_match", "FLOAT", "minimum match fraction in the alignment CIGAR [" + format_double_(CollapseOpts().min_match_ratio) + "]");
-    hp.line("--min_ali_ratio", "FLOAT", "minimum aligned-length fraction relative to the sequence length [" + format_double_(CollapseOpts().min_ali_ratio) + "]");
-    hp.line("--min_mapq", "INT", "minimum mapping quality (MAPQ) to keep (no larger than 60) [" + std::to_string(int(CollapseOpts().min_mapq)) + "]");
-    if (advanced) {
-        hp.line("--trim_len", "INT", "minimum length of both alignments to trim a small overlap [" + format_size_arg_(CollapseOpts().trim_min_len) + "]");
-        hp.line("--trim_ovlp", "FLOAT", "maximum overlap fraction of the shorter alignment to trim [" + format_double_(CollapseOpts().trim_max_overlap) + "]");
-    }
-    
-    hp.blank();
-    
-    hp.section("Collapse options");
-    hp.line("--min_eq", "INT", "minimum match length to add cut points at segment [" + std::to_string(CollapseOpts().min_eq) + "]");
-    if (advanced) {
-        hp.line("--max_iters", "INT", "maximum iterations for cut point propagation [" + format_size_arg_(CollapseOpts().max_iters) + "]");
-        hp.line("--abnormal_cut", "INT,INT", "prune abnormal cut points after propagation as MAX_LEN,MIN_COUNT [" + std::to_string(CollapseOpts().max_abnormal_cut_len) + "," + std::to_string(CollapseOpts().min_abnormal_cut_count) + "]");
-        hp.note(" * e.g. 0-3-6-9-100 -> 0-9-100 when 4,2 due to consecutive short segments");
-        hp.line("--min_trans_len", "INT", "minimum interval length to allow transitive replacement expansion [" + format_size_arg_(CollapseOpts().min_trans_len) + "]");
-    }
-
-    hp.blank();
-    
-    hp.section("General Options");
-    hp.line("-t, --threads", "INT", "number of threads [" + std::to_string(GlobalOpts().threads) + "]");
-    if (advanced) hp.line("-d, --debug", "", "debug mode");
-    hp.line("-h, --help", "", "show basic options");
-    hp.line("-H, --advanced", "", "show advanced options");
-    
-    hp.blank();
-}
-
-AppConfig main_deoverlap(int argc, char** argv) {
-    if (argc < 3) { help_deoverlap(argv); std::exit(1); }
-
-    AppConfig cfg;
-    cfg.mode = ToolMode::deoverlap;
-
-    const struct option long_opts[] = {
-        {"gfa",          required_argument, nullptr, 'g'},
-        {"name",         required_argument, nullptr, 'n'},
-        {"prefix",       required_argument, nullptr, 'p'},
-
-        {"kmer",         required_argument, nullptr, 'k'},
-        {"window",       required_argument, nullptr, 'w'},
-
-        {"preset",       required_argument, nullptr, 'x'},
-        {"use_wfa",      no_argument,       nullptr, 2001},
-        {"min_freq",     required_argument, nullptr, 2002},
-        {"max_occ",      required_argument, nullptr, 2003},
-        {"zdrop",        required_argument, nullptr, 'z'},
-        {"min_match",    required_argument, nullptr, 2004},
-        {"min_ali_ratio",required_argument, nullptr, 2005},
-        {"min_mapq",     required_argument, nullptr, 2006},
-        {"trim_len",      required_argument, nullptr, 2007},
-        {"trim_ovlp",     required_argument, nullptr, 2008},
-
-        {"min_eq",       required_argument, nullptr, 3001},
-        {"max_iters",    required_argument, nullptr, 3002},
-        {"abnormal_cut", required_argument, nullptr, 3003},
-        {"min_trans_len",required_argument, nullptr, 3004},
-
-        {"threads",      required_argument, nullptr, 't'},
-        {"debug",        no_argument,       nullptr, 'd'},
-        {"help",         no_argument,       nullptr, 'h'},
-        {"advanced",     no_argument,       nullptr, 'H'},
-        {0,0,0,0}
-    };
-    const char* short_opts = "g:n:p:k:w:x:z:t:dhH";
-
-    int idx = 0, c;
-    while ((c = getopt_long(argc, argv, short_opts, long_opts, &idx)) != -1) {
-        switch (c) {
-            case 'g': {
-                cfg.collapse.gfaFiles.emplace_back(optarg);
-                while (optind < argc && !is_flag_(argv[optind])) {
-                    cfg.collapse.gfaFiles.emplace_back(argv[optind]);
-                    ++optind;
-                }
-                break;
-            }
-            case 'n': {
-                cfg.collapse.gfaNames.emplace_back(optarg);
-                while (optind < argc && !is_flag_(argv[optind])) {
-                    cfg.collapse.gfaNames.emplace_back(argv[optind]);
-                    ++optind;
-                }
-                break;
-            }
-            case 'p': {
-                cfg.collapse.prefix = optarg;
-                break;
-            }
-
-            case 'k': {
-                cfg.global.kmerLen = std::max(1, std::stoi(optarg));
-                break;
-            }
-            case 'w': {
-                cfg.global.minimizerW = std::max(1, std::stoi(optarg));
-                break;
-            }
-
-            case 'x': {
-                cfg.collapse.mm2_preset = optarg;
-                break;
-            }
-            case 2001: {
-                cfg.map.use_wfa = true;
-                break;
-            }
-            case 2002: {
-                cfg.map.minimizer_freq = std::stod(optarg);
-                break;
-            }
-            case 2003: {
-                cfg.map.max_occ = std::stoi(optarg);
-                break;
-            }
-            case 'z': {
-                cfg.map.zdrop = std::max(1, std::stoi(optarg));
-                cfg.map.zdrop_set = true;
-                break;
-            }
-            case 2004: {
-                cfg.collapse.min_match_ratio = std::max(0.0, std::stod(optarg));
-                break;
-            }
-            case 2005: {
-                cfg.collapse.min_ali_ratio = std::max(0.0, std::stod(optarg));
-                break;
-            }
-            case 2006: {
-                const unsigned long v = std::stoul(optarg);
-                if (v > 60) {
-                    error_stream() << "--min_mapq must be <= 60\n";
-                    std::exit(1);
-                }
-                cfg.collapse.min_mapq = static_cast<uint8_t>(v);
-                break;
-            }
-            case 2007: {
-                cfg.collapse.trim_min_len = parse_size_arg_u32_(optarg, argc, argv, optind, "--trim_len");
-                break;
-            }
-            case 2008: {
-                cfg.collapse.trim_max_overlap = std::stod(optarg);
-                break;
-            }
-
-            case 3001: {
-                cfg.collapse.min_eq = std::stoi(optarg);
-                break;
-            }
-            case 3002: {
-                cfg.collapse.max_iters = std::stoi(optarg);
-                break;
-            }
-            case 3003: {
-                parse_abnormal_seg_(optarg, cfg.collapse);
-                break;
-            }
-            case 3004: {
-                cfg.collapse.min_trans_len = parse_size_arg_u32_(optarg, argc, argv, optind, "--min_trans_len");
-                break;
-            }
-
-            case 't': {
-                cfg.global.threads = std::max(1, std::stoi(optarg));
-                break;
-            }
-            case 'd': {
-                cfg.global.debug = true; break;
-            }
-            case 'h': {
-                help_deoverlap(argv);
-                std::exit(0);
-            }
-            case 'H': {
-                help_deoverlap(argv, true);
-                std::exit(0);
-            }
-            default : {
-                help_deoverlap(argv);
-                std::exit(1);
-            }
-        }
-    }
-    
-    validate_and_print(argc, argv, cfg);
-
-    finalize_opt_cfg(cfg);
-
-    return cfg;
+    hp.line("--lift_max_steps", "INT", "look up at most INT intervals in one search, a cap for repeats [" + std::to_string(defaults.max_steps) + "]");
 }
 
 void help_collapse(char** argv, bool advanced) {
-    HelpPrinter hp(std::cerr, 20, 20);
+    HelpPrinter hp;
 
     std::cerr
         << "Usage: " << argv[0] << " collapse -i FILE [options]\n\n"
-        << "De-overlap (if needed) and collapse homologous sequences in GFA into single nodes\n";
+        << "Collapse homologous sequences of the input GFAs into shared nodes, de-overlapping them first if needed\n";
 
     hp.blank();
 
     hp.section("Input/Output");
-    hp.line("-i, --input", "FILE", "header-driven, whitespace-delimited sample/GFA table");
+    hp.line("-i, --input", "FILE", "sample table: a header line, then one sample per line, whitespace-separated");
     hp.note(" * UTG config: sample  utg");
     hp.note(" * CTG config: sample  utg  ctg1  ctg2  [vcf]");
     hp.line("-p, --prefix", "STR", "output prefix [" + CollapseOpts().prefix + "]");
-    hp.note(" * UTG: <prefix>.iterN.collapse.{gfa,noseq.gfa,map}");
-    hp.note(" * CTG: <prefix>.<sample>.collapse.{gfa,noseq.gfa,map} and <prefix>.iterN.collapse.{gfa,noseq.gfa,map}");
+    hp.note(" * <prefix>.iterN.collapse.{gfa,noseq.gfa,map}");
+    hp.note(" * CTG: also <prefix>.<sample>.collapse.{gfa,noseq.gfa,map}");
     hp.note(" * CTG: <prefix>.reads.map links renamed contigs and unitigs of every sample to reads");
-    hp.note(" * contig mode always writes filtered and raw component alignments as *.paf and *.all.paf");
+    hp.note(" * CTG: *.paf and *.all.paf hold the kept and all component alignments");
 
     hp.blank();
-    
+
     hp.section("Index options");
-    hp.line("-k, --kmer", "INT", "k-mer length [" + std::to_string(GlobalOpts().kmerLen) + "]");
+    hp.line("-k, --kmer", "INT", "k-mer length of the minimizers [" + std::to_string(GlobalOpts().kmerLen) + "]");
     hp.line("-w, --window", "INT", "minimizer window [" + std::to_string(GlobalOpts().minimizerW) + "]");
 
     hp.blank();
-    
+
     hp.section("Align options");
     if (advanced) {
-        hp.line("-x, --preset", "STR", "mapping preset: asm5/asm10/asm20/sr/lr:hq [" + CollapseOpts().mm2_preset + "]");
-        hp.line("--use_wfa", "", "whether to use WFA for alignment, if not use mm2 (beta)");
+        hp.line("-x, --preset", "STR", "minimap2 preset: asm5/asm10/asm20/sr/lr:hq [" + CollapseOpts().mm2_preset + "]");
+        hp.line("--use_wfa", "", "align with WFA instead of minimap2 (beta)");
+        hp.line("--min_freq", "FLOAT", "ignore the most repetitive FLOAT fraction of minimizers [" + format_double_(MapOpts().minimizer_freq) + "]");
+        hp.line("--max_occ", "INT", "ignore minimizers seen more than INT times [" + std::to_string(MapOpts().max_occ) + "]");
+        hp.line("-z, --zdrop", "INT", "stop extending an alignment where its score drops INT below the best [" + std::to_string(MapOpts().extendOpts.dyn_zdrop) + "]");
     }
-    hp.line("--min_freq", "FLOAT", "filter out top FLOAT fraction of repetitive minimizers [" + format_double_(MapOpts().minimizer_freq) + "]");
-    hp.line("--max_occ", "INT", "filter out minimizers occurring more than INT times [" + std::to_string(MapOpts().max_occ) + "]");
-    if (advanced) hp.line("-z, --zdrop", "INT", "Z-drop score [" + format_size_arg_(MapOpts().extendOpts.dyn_zdrop) + "]");
-    hp.line("--min_match", "FLOAT[,FLOAT...]", "minimum CIGAR match fractions by iteration [" + join_doubles_(CollapseOpts().min_match_ratios) + "]; contig mode uses the first value");
-    hp.line("--min_ali_ratio", "FLOAT[,FLOAT...]", "minimum aligned-length fractions by iteration [" + join_doubles_(CollapseOpts().min_ali_ratios) + "]; contig mode uses the first value");
-    hp.line("--min_ali_len", "INT", "minimum aligned length for homologous sequence collapse; 0 disables [" + format_size_arg_(CollapseOpts().min_ali_len) + "]");
-    hp.note(" * when the shorter sequence does not exceed this length, require --min_jaccard coverage instead");
-    hp.line("--min_mapq", "INT", "minimum mapping quality (MAPQ) to keep (no larger than 60) [" + std::to_string(int(CollapseOpts().min_mapq)) + "]");
+    hp.line("--min_match", "FLOAT[,..]", "keep alignments where at least FLOAT of the aligned bases match [" + join_doubles_(CollapseOpts().min_match_ratios) + "]");
+    hp.line("--min_ali_ratio", "FLOAT[,..]", "keep alignments spanning at least FLOAT of the shorter sequence [" + join_doubles_(CollapseOpts().min_ali_ratios) + "]");
+    hp.line("--min_ali_len", "INT", "keep alignments of at least INT bp; 0 disables [" + format_size_arg_(CollapseOpts().min_ali_len) + "]");
+    hp.note(" * a sequence not longer than INT needs --min_jaccard of it aligned instead");
+    hp.line("--min_mapq", "INT", "keep alignments with mapping quality at least INT (at most 60) [" + std::to_string(int(CollapseOpts().min_mapq)) + "]");
     if (advanced) {
-        hp.line("--all_pair_len", "INT", "align all path pairs when every path is shorter than this [" + format_size_arg_(CollapseOpts().all_pair_len) + "]");
-        hp.line("--trim_len", "INT", "minimum length of both alignments to trim a small overlap [" + format_size_arg_(CollapseOpts().trim_min_len) + "]");
-        hp.line("--trim_ovlp", "FLOAT", "maximum overlap fraction of the shorter alignment to trim [" + format_double_(CollapseOpts().trim_max_overlap) + "]");
-    }
-    if (advanced) hp.line("--anchor_only", "", "align only shared-read anchor regions in contig collapse");
-    
-    hp.blank();
-    
-    hp.section("Collapse options");
-    hp.line("--iterations", "INT", "number of collapse iterations [" + std::to_string(CollapseOpts().iterations) + "]");
-    hp.note(" * lists shorter than --iterations reuse their last value");
-    hp.line("--min_jaccard", "FLOAT[,FLOAT...]", "Jaccard thresholds by collapse iteration [" + join_doubles_(CollapseOpts().min_jaccards) + "]; contig mode uses the first value");
-    hp.line("--min_eq", "INT[,INT...]", "minimum match lengths for cut points [" + join_ints_(CollapseOpts().min_eqs) + "]; contig mode uses the first value");
-    if (advanced) hp.line("--max_iters", "INT", "maximum iterations for cut point propagation [" + format_size_arg_(CollapseOpts().max_iters) + "]");
-    hp.line("--ctg_min_len", "INT", "ignore shorter input contigs in contig mode; 0 disables [" + format_size_arg_(CollapseOpts().ctg_min_len) + "]");
-    hp.line("--ctg_side", "INT", "also align contig stretches longer than INT that a component backbone misses (another haplotype); 0 disables [" + format_size_arg_(CollapseOpts().ctg_side_len) + "]");
-    if (advanced) {
-        hp.line("--repeat_mask", "INT,INT,INT", "tandem-repeat detection as MIN_LEN,MAX_PERIOD,MAX_MISMATCH [" + std::to_string(CollapseOpts().repeat_mask_min_len) + "," + std::to_string(CollapseOpts().repeat_mask_max_period) + "," + std::to_string(CollapseOpts().repeat_mask_max_mismatch) + "]");
-        hp.note(" * UTG masks repeat matches during alignment; CTG normalizes repeat-only P-line bubbles after the final collapse");
-        hp.note(" * e.g. ATATATGATCG contains a 9 bp repeat with period 2 (AT) and 1 mismatch (G), detectable by 8,12,1");
-        hp.line("--repeat_norm_len", "INT", "max single-node bubble path length for UTG repeat normalization; 0 disables [" + format_size_arg_(CollapseOpts().repeat_norm_len) + "]");
-        hp.line("--abnormal_cut", "INT,INT", "prune abnormal cut points after propagation as MAX_LEN,MIN_COUNT [" + std::to_string(CollapseOpts().max_abnormal_cut_len) + "," + std::to_string(CollapseOpts().min_abnormal_cut_count) + "]");
-        hp.note(" * e.g. 0-3-6-9-100 -> 0-9-100 when 4,2 due to consecutive short segments");
-        hp.line("--min_trans_len", "INT", "minimum interval length to allow transitive replacement expansion [" + format_size_arg_(CollapseOpts().min_trans_len) + "]");
+        hp.line("--all_pair_len", "INT", "align every pair of bubble paths when all are shorter than INT bp [" + format_size_arg_(CollapseOpts().all_pair_len) + "]");
+        hp.line("--trim_len", "INT", "trim apart two slightly overlapping alignments of at least INT bp each [" + format_size_arg_(CollapseOpts().trim_min_len) + "]");
+        hp.line("--trim_ovlp", "FLOAT", "largest overlap so trimmed, as a fraction of the shorter alignment [" + format_double_(CollapseOpts().trim_max_overlap) + "]");
+        hp.line("--anchor_only", "", "CTG: align only the regions anchored by shared reads");
     }
 
     hp.blank();
-    
-    hp.section("Bubble Detection Options");
-    if (advanced) hp.line("--depth", "INT", "maximum DFS depth for path exploration inside a bubble [" + format_size_arg_(BubbleOpts().max_depth) + "]");
-    hp.line("--paths", "INT", "maximum number of paths enumerated per bubble [auto]");
+
+    hp.section("Collapse options");
+    hp.line("--iterations", "INT", "number of collapse iterations [" + std::to_string(CollapseOpts().iterations) + "]");
+    hp.note(" * a list A,B,... gives one value per iteration; the last repeats");
+    hp.note(" * the CTG contig step uses the first");
+    hp.line("--min_jaccard", "FLOAT[,..]", "align two sequences only when their matches cover FLOAT of them [" + join_doubles_(CollapseOpts().min_jaccards) + "]");
+    hp.line("--min_eq", "INT[,..]", "merge aligned sequences only along exact matches of at least INT bp [" + join_ints_(CollapseOpts().min_eqs) + "]");
+    if (advanced) hp.line("--max_iters", "INT", "spread cut points between aligned sequences for at most INT rounds [" + std::to_string(CollapseOpts().max_iters) + "]");
+    hp.line("--ctg_min_len", "INT", "CTG: leave out contigs shorter than INT bp; 0 keeps all [" + format_size_arg_(CollapseOpts().ctg_min_len) + "]");
+    hp.line("--ctg_side", "INT", "CTG: also align to off-backbone contig stretches over INT bp; 0 disables [" + format_size_arg_(CollapseOpts().ctg_side_len) + "]");
     if (advanced) {
-        hp.line("--DFS_guard", "INT", "max DFS states [" + format_size_arg_(BubbleOpts().DFS_guard) + "]");
+        hp.line("--repeat_mask", "INT,INT,INT", "find tandem repeats as MIN_LEN,MAX_PERIOD,MAX_MISMATCH [" + std::to_string(CollapseOpts().repeat_mask_min_len) + "," + std::to_string(CollapseOpts().repeat_mask_max_period) + "," + std::to_string(CollapseOpts().repeat_mask_max_mismatch) + "]");
+        hp.note(" * UTG masks repeat matches; CTG evens out repeat-only bubbles after the final collapse");
+        hp.note(" * e.g. 8,12,1 finds ATATATGATCG: a 9 bp repeat of period 2 (AT) with 1 mismatch (G)");
+        hp.line("--repeat_norm_len", "INT", "UTG: even out repeat bubbles whose one-node paths are at most INT bp; 0 disables [" + format_size_arg_(CollapseOpts().repeat_norm_len) + "]");
+        hp.line("--abnormal_cut", "LEN,COUNT", "drop the inner cut points of COUNT or more intervals of at most LEN bp in a row [" + std::to_string(CollapseOpts().max_abnormal_cut_len) + "," + std::to_string(CollapseOpts().min_abnormal_cut_count) + "]");
+        hp.note(" * e.g. with 4,2 the cut points 0-3-6-9-100 become 0-9-100");
+        hp.line("--min_trans_len", "INT", "pass a merge on to further aligned sequences only for intervals over INT bp [" + format_size_arg_(CollapseOpts().min_trans_len) + "]");
     }
-    hp.line("--path_sim", "FLOAT", "minimum minimizer Jaccard for path clustering [" + format_double_(BubbleOpts().path_sim) + "]");
-    if (advanced) hp.line("--stall_rounds", "INT", "stop DFS path search after this many rounds without a new unique path [" + format_size_arg_(BubbleOpts().stall_round_limit) + "]");
-    if (advanced) hp.line("--no_cx", "", "disable complex graph region detection");
+
+    hp.blank();
+
+    hp.section("Bubble options");
+    if (advanced) hp.line("--max_depth", "INT", "walk at most INT nodes inside one bubble [" + std::to_string(BubbleOpts().max_depth) + "]");
+    hp.line("--max_paths", "INT|auto", "keep at most INT paths per bubble [auto]");
+    hp.note(" * auto: two per sample in the graph, at least 20");
+    if (advanced) hp.line("--max_states", "INT", "stop searching a bubble after INT search steps [" + std::to_string(BubbleOpts().max_states) + "]");
+    hp.line("--path_sim", "FLOAT", "merge paths at least FLOAT similar into one allele [" + format_double_(BubbleOpts().path_sim) + "]");
     if (advanced) {
-        hp.line("--cx_branch_deg", "INT", "minimum node degree counted as a branch [" + format_size_arg_(BubbleOpts().cx_branch_degree) + "]");
-        hp.line("--cx_hub_deg", "INT", "minimum node degree counted as a hub [" + format_size_arg_(BubbleOpts().cx_hub_degree) + "]");
-        hp.line("--cx_min_nodes", "INT", "minimum nodes for a branch-rich block to be complex [" + format_size_arg_(BubbleOpts().cx_min_nodes) + "]");
-        hp.line("--cx_min_branches", "INT", "minimum branches in a complex block [" + format_size_arg_(BubbleOpts().cx_min_branches) + "]");
+        hp.line("--stall_rounds", "INT", "stop searching a bubble after INT rounds find no new path [" + std::to_string(BubbleOpts().stall_round_limit) + "]");
+        hp.line("--no_cx", "", "UTG: also merge complex regions, which are left unmerged by default");
+        hp.line("--cx_branch_deg", "INT", "nodes with at least INT links count as branches [" + std::to_string(BubbleOpts().cx_branch_degree) + "]");
+        hp.line("--cx_hub_deg", "INT", "nodes with at least INT links count as hubs [" + std::to_string(BubbleOpts().cx_hub_degree) + "]");
+        hp.line("--cx_min_nodes", "INT", "a complex region has at least INT nodes [" + std::to_string(BubbleOpts().cx_min_nodes) + "]");
+        hp.line("--cx_min_branches", "INT", "a complex region has at least INT branches [" + std::to_string(BubbleOpts().cx_min_branches) + "]");
     }
 
     if (advanced) {
         hp.blank();
-        hp.section("Homologous Path Detection Options");
-        hp.line("--same_sim", "FLOAT[,FLOAT...]", "same-source homologous path similarity thresholds by collapse iteration [" + join_doubles_(CollapseOpts().same_sims) + "]");
-        hp.line("--same_len", "INT[,INT...]", "minimum total lengths of each same-source homologous path by collapse iteration [" + join_sizes_(CollapseOpts().same_min_lens) + "]");
-        hp.line("--diff_src_len", "INT[,INT...]", "minimum source lengths for different-source search by collapse iteration [" + join_sizes_(CollapseOpts().diff_min_srcs) + "]");
-        hp.line("--diff_sim", "FLOAT[,FLOAT...]", "different-source homologous path similarity thresholds by collapse iteration [" + join_doubles_(CollapseOpts().diff_sims) + "]");
-        hp.line("--diff_len", "INT[,INT...]", "minimum total lengths of each different-source homologous path by collapse iteration [" + join_sizes_(CollapseOpts().diff_min_lens) + "]");
-        hp.line("--hnum", "INT", "max paths per source branch [" + format_size_arg_(BubbleOpts().homo_num) + "]");
-        hp.line("--hk", "INT", "k-mer size for minimizer used in homologous path search [" + format_size_arg_(BubbleOpts().homo_k) + "]");
-        hp.line("--hw", "INT", "window size for minimizer used in homologous path search [" + format_size_arg_(BubbleOpts().homo_w) + "]");
-        hp.line("--hextend", "INT", "bp extended per homologous-path extension round [" + format_size_arg_(BubbleOpts().homo_extend_bp) + "]");
-        hp.line("--hbits", "INT", "Bloom filter size in bits for homologous-path sketches [" + format_size_arg_(BubbleOpts().homo_bloom_bits) + "]");
-        hp.line("--hhash", "INT", "number of Bloom filter hash functions for homologous-path sketches [" + format_size_arg_(BubbleOpts().homo_bloom_hash) + "]");
-        hp.line("--ctg_anchor_cov", "FLOAT", "shared-read coverage required to consider two contigs homologous [" + format_double_(CollapseOpts().ctg_anchor_coverage) + "]");
-        hp.line("--ctg_short", "INT", "short contig length for one-partner filtering; 0 disables [" + format_size_arg_(CollapseOpts().ctg_short_len) + "]");
-        hp.line("--ctg_cov", "FLOAT", "minimum aligned span coverage for component merging [" + format_double_(CollapseOpts().ctg_min_coverage) + "]");
-        hp.line("--ctg_end", "FLOAT", "maximum terminal overhang fraction for end-to-end support; 0 disables [" + format_double_(CollapseOpts().ctg_end_fraction) + "]");
+        hp.section("Homologous path options");
+        hp.line("--same_sim", "FLOAT[,..]", "two paths leaving one node are homologous when at least FLOAT similar [" + join_doubles_(CollapseOpts().same_sims) + "]");
+        hp.line("--same_len", "INT[,..]", "and when each is at least INT bp [" + join_sizes_(CollapseOpts().same_min_lens) + "]");
+        hp.line("--diff_src_len", "INT[,..]", "compare paths from two start nodes only when both are at least INT bp [" + join_sizes_(CollapseOpts().diff_min_srcs) + "]");
+        hp.line("--diff_sim", "FLOAT[,..]", "two paths from two start nodes are homologous when at least FLOAT similar [" + join_doubles_(CollapseOpts().diff_sims) + "]");
+        hp.line("--diff_len", "INT[,..]", "and when each is at least INT bp [" + join_sizes_(CollapseOpts().diff_min_lens) + "]");
+        hp.line("--homo_paths", "INT", "search at most INT paths from each start node [" + std::to_string(BubbleOpts().homo_paths) + "]");
+        hp.line("--homo_k", "INT", "k-mer length of the minimizers comparing paths [" + std::to_string(BubbleOpts().homo_k) + "]");
+        hp.line("--homo_w", "INT", "window of those minimizers [" + std::to_string(BubbleOpts().homo_w) + "]");
+        hp.line("--homo_extend", "INT", "extend paths by INT bp per round [" + format_size_arg_(BubbleOpts().homo_extend) + "]");
+        hp.line("--homo_bits", "INT", "size of each path sketch in bits [" + std::to_string(BubbleOpts().homo_bits) + "]");
+        hp.line("--homo_hashes", "INT", "hash functions per path sketch [" + std::to_string(BubbleOpts().homo_hashes) + "]");
+        hp.line("--ctg_anchor_cov", "FLOAT", "CTG: two contigs are homologous when their shared reads cover FLOAT of them [" + format_double_(CollapseOpts().ctg_anchor_coverage) + "]");
+        hp.line("--ctg_short", "INT", "CTG: a contig shorter than INT bp merges with one partner at most; 0 disables [" + format_size_arg_(CollapseOpts().ctg_short_len) + "]");
+        hp.line("--ctg_cov", "FLOAT", "CTG: merge two contig components when alignments span FLOAT of them [" + format_double_(CollapseOpts().ctg_min_coverage) + "]");
+        hp.line("--ctg_end", "FLOAT", "CTG: end-to-end joins may overhang by at most FLOAT of the contig; 0 disables [" + format_double_(CollapseOpts().ctg_end_fraction) + "]");
     }
 
     hp.blank();
-    
-    hp.section("General Options");
+
+    hp.section("General options");
     hp.line("-t, --threads", "INT", "number of threads (~5GB RAM per thread) [" + std::to_string(GlobalOpts().threads) + "]");
     if (advanced) hp.line("-d, --debug", "", "debug mode (forces threads=1)");
     hp.line("-h, --help", "", "show basic options");
     hp.line("-H, --advanced", "", "show advanced options");
-    
+
     hp.blank();
 }
 
@@ -2037,7 +1140,6 @@ AppConfig main_collapse(int argc, char** argv) {
 
     AppConfig cfg;
     cfg.mode = ToolMode::collapse;
-    cfg.bubble.max_paths = 0;
 
     const struct option long_opts[] = {
         {"input",           required_argument, nullptr, 'i'},
@@ -2071,9 +1173,9 @@ AppConfig main_collapse(int argc, char** argv) {
         {"min_trans_len",   required_argument, nullptr, 3009},
         {"ctg_side",        required_argument, nullptr, 3010},
 
-        {"depth",           required_argument, nullptr, 4001},
-        {"paths",           required_argument, nullptr, 4002},
-        {"DFS_guard",       required_argument, nullptr, 4003},
+        {"max_depth",       required_argument, nullptr, 4001},
+        {"max_paths",       required_argument, nullptr, 4002},
+        {"max_states",      required_argument, nullptr, 4003},
         {"path_sim",        required_argument, nullptr, 4004},
         {"stall_rounds",    required_argument, nullptr, 4005},
         {"no_cx",           no_argument,       nullptr, 4006},
@@ -2087,12 +1189,12 @@ AppConfig main_collapse(int argc, char** argv) {
         {"diff_src_len",    required_argument, nullptr, 5003},
         {"diff_sim",        required_argument, nullptr, 5004},
         {"diff_len",        required_argument, nullptr, 5005},
-        {"hnum",            required_argument, nullptr, 5006},
-        {"hk",              required_argument, nullptr, 5007},
-        {"hw",              required_argument, nullptr, 5008},
-        {"hextend",         required_argument, nullptr, 5009},
-        {"hbits",           required_argument, nullptr, 5010},
-        {"hhash",           required_argument, nullptr, 5011},
+        {"homo_paths",      required_argument, nullptr, 5006},
+        {"homo_k",          required_argument, nullptr, 5007},
+        {"homo_w",          required_argument, nullptr, 5008},
+        {"homo_extend",     required_argument, nullptr, 5009},
+        {"homo_bits",       required_argument, nullptr, 5010},
+        {"homo_hashes",     required_argument, nullptr, 5011},
         {"ctg_anchor_cov",  required_argument, nullptr, 5012},
         {"ctg_short",       required_argument, nullptr, 5013},
         {"ctg_cov",         required_argument, nullptr, 5014},
@@ -2244,15 +1346,15 @@ AppConfig main_collapse(int argc, char** argv) {
             }
 
             case 4001: {
-                cfg.bubble.max_depth = parse_size_arg_u32_(optarg, argc, argv, optind, "--depth");
+                cfg.bubble.max_depth = parse_size_arg_u32_(optarg, argc, argv, optind, "--max_depth");
                 break;
             }
             case 4002: {
-                cfg.bubble.max_paths = parse_size_arg_u16_(optarg, argc, argv, optind, "--paths");
+                cfg.bubble.max_paths = std::string(optarg) == "auto" ? 0 : parse_size_arg_u16_(optarg, argc, argv, optind, "--max_paths");
                 break;
             }
             case 4003: {
-                cfg.bubble.DFS_guard = parse_size_arg_u64_(optarg, argc, argv, optind, "--DFS_guard");
+                cfg.bubble.max_states = parse_size_arg_u64_(optarg, argc, argv, optind, "--max_states");
                 break;
             }
             case 4004: {
@@ -2305,27 +1407,27 @@ AppConfig main_collapse(int argc, char** argv) {
                 break;
             }
             case 5006: {
-                cfg.bubble.homo_num = parse_size_arg_u32_(optarg, argc, argv, optind, "--homo_num");
+                cfg.bubble.homo_paths = parse_size_arg_u32_(optarg, argc, argv, optind, "--homo_paths");
                 break;
             }
             case 5007: {
-                cfg.bubble.homo_k = parse_size_arg_u32_(optarg, argc, argv, optind, "--hk");
+                cfg.bubble.homo_k = parse_size_arg_u32_(optarg, argc, argv, optind, "--homo_k");
                 break;
             }
             case 5008: {
-                cfg.bubble.homo_w = parse_size_arg_u32_(optarg, argc, argv, optind, "--hw");
+                cfg.bubble.homo_w = parse_size_arg_u32_(optarg, argc, argv, optind, "--homo_w");
                 break;
             }
             case 5009: {
-                cfg.bubble.homo_extend_bp = parse_size_arg_u32_(optarg, argc, argv, optind, "--hextend");
+                cfg.bubble.homo_extend = parse_size_arg_u32_(optarg, argc, argv, optind, "--homo_extend");
                 break;
             }
             case 5010: {
-                cfg.bubble.homo_bloom_bits = parse_size_arg_u64_(optarg, argc, argv, optind, "--hbits");
+                cfg.bubble.homo_bits = parse_size_arg_u64_(optarg, argc, argv, optind, "--homo_bits");
                 break;
             }
             case 5011: {
-                cfg.bubble.homo_bloom_hash = parse_size_arg_u32_(optarg, argc, argv, optind, "--hhash");
+                cfg.bubble.homo_hashes = parse_size_arg_u32_(optarg, argc, argv, optind, "--homo_hashes");
                 break;
             }
             case 5012: {
@@ -2372,1621 +1474,10 @@ AppConfig main_collapse(int argc, char** argv) {
         cfg.collapse.input = parse_collapse_config(cfg.collapse.configFile);
     }
 
-    if (cfg.bubble.max_paths == 0) {
-        const size_t input_count = cfg.collapse.input.utgFiles.size();
-        const size_t automatic = std::max<size_t>(20, input_count * 2);
-        cfg.bubble.max_paths = static_cast<uint16_t>(
-            std::min<size_t>(automatic, std::numeric_limits<uint16_t>::max())
-        );
-    }
-    
     validate_and_print(argc, argv, cfg);
 
     finalize_opt_cfg(cfg);
 
-    return cfg;
-}
-
-void help_file2map(char** argv) {
-    HelpPrinter hp;
-    std::cerr
-        << "Usage: " << argv[0] << " " << argv[1] << " -i FILE ... [options]\n\n"
-        << "convert GFA/PAF to map format for liftover\n\n"
-        << "PAF input notes:\n"
-        << "  * For PAF input, generate PAF with minimap2 in 1-to-1 mode:\n"
-        << "     - minimap2 -t8 --eqx -cx asm5 --secondary=no reference.fa query.fa -o aln.paf\n"
-        << "  * IMPORTANT: reference and query sequence names must be different.\n"
-        << "     - For example, avoid using the same name like 'chr1' in both files.\n"
-        << "       Rename them to something like 'chr1_ref' and 'chr1_qry'.\n"
-        << "     - Sequence names must NOT contain ':', '-' or '+' characters,\n"
-        << "       to avoid confusion with map coordinate formats such as 'chr:beg-end+'.\n";
-    
-    hp.blank();
-
-    hp.section("Input/Output");
-    hp.line("-i, --input", "FILE ...", "input PAF/GFA file(s)");
-    hp.line("-o, --output", "FILE", "output file name [stdout]");
-    
-    hp.blank();
-    
-    hp.section("PAF options");
-    hp.line("--all", "", "include secondary/supplementary, (default: only primary tp:A:P)");
-    hp.line("--min_len", "INT", "minimum alignment length to keep [" + format_size_arg_(File2mapOpts().min_len) + "]");
-    hp.line("--min_mapq", "INT", "minimum mapping quality (MAPQ) to keep [" + std::to_string(File2mapOpts().min_mapq) + "]");
-    
-    hp.blank();
-    
-    hp.section("General Options");
-    hp.line("-h, --help", "", "show basic options");
-    
-    hp.blank();
-}
-
-AppConfig main_file2map(int argc, char** argv) {
-    if (argc < 3) { help_file2map(argv); std::exit(1); }
-
-    AppConfig cfg;
-    cfg.mode = ToolMode::file2map;
-
-    const struct option long_opts[] = {
-        {"input",    required_argument, nullptr, 'i'},
-        {"output",   required_argument, nullptr, 'o'},
-
-        {"all",      no_argument,       nullptr, 1001},
-        {"min_len",  required_argument, nullptr, 1002},
-        {"min_mapq", required_argument, nullptr, 1003},
-
-        {"help",     no_argument,       nullptr, 'h'},
-        {0,0,0,0}
-    };
-    const char* short_opts = "i:o:h";
-
-    int idx = 0, c;
-    while ((c = getopt_long(argc, argv, short_opts, long_opts, &idx)) != -1) {
-        switch (c) {
-            case 'i': {
-                cfg.file2map.input_files.emplace_back(optarg);
-                while (optind < argc && !is_flag_(argv[optind])) {
-                    cfg.file2map.input_files.emplace_back(argv[optind]);
-                    ++optind;
-                }
-                break;
-            }
-            case 'o': {
-                cfg.file2map.output_file = optarg;
-                break;
-            }
-            case 1001: {
-                cfg.file2map.paf_primary_only = false;
-                break;
-            }
-            case 1002: {
-                cfg.file2map.min_len = parse_size_arg_u32_(optarg, argc, argv, optind, "--min_len");
-                break;
-            }
-            case 1003: {
-                cfg.file2map.min_mapq = std::atoi(optarg);
-                break;
-            }
-            case 'h': {
-                help_file2map(argv);
-                std::exit(0);
-            }
-            default: {
-                help_file2map(argv);
-                std::exit(1);
-            }
-        }
-    }
-
-    if (cfg.file2map.output_file.empty()) cfg.file2map.output_file = "-";
-
-    validate_and_print(argc, argv, cfg);
-
-    return cfg;
-}
-
-// Map search options of the commands that lift coordinates through .map files; filters adds the length filters
-// for indirect matches.
-static void help_lift_options_(const HelpPrinter& hp, const LiftOpts& defaults, bool advanced, bool filters) {
-    hp.line("--lift_hops", "INT", "chain at most INT map records to reach a contig [" + std::to_string(defaults.hops) + "]");
-    hp.note(" * 1: direct matches only; 2: also through one other contig");
-    if (!advanced) return;
-    hp.line("--lift_branch", "INT", "at each hop, go on only from the INT longest matches [" + std::to_string(defaults.branch) + "]");
-    if (filters) {
-        hp.line("--lift_min_len", "INT", "ignore indirect matches shorter than INT bp [" + format_size_arg_(defaults.min_len) + "]");
-        hp.line("--lift_min_frac", "FLOAT", "ignore indirect matches shorter than FLOAT of the interval they come from [" + format_double_(defaults.min_frac) + "]");
-        hp.note(" * indirect: found through another contig, from the second hop on");
-    }
-    hp.line("--lift_max_steps", "INT", "look up at most INT intervals in one search, a cap for repeats [" + std::to_string(defaults.max_steps) + "]");
-}
-
-void help_liftover(char** argv, bool advanced) {
-    HelpPrinter hp;
-    std::cerr
-        << "Usage: " << argv[0] << " " << argv[1] << " -m FILE ... -b FILE [options]\n\n"
-        << "LiftOver BED coordinates using a .map file, which produced by deoverlap/collapse/file2map\n";
-
-    hp.blank();
-
-    hp.section("Input/Output");
-    hp.line("-m, --map", "FILE ...", "coordinate mapping file(s) (generated by deoverlap/collapse/file2map)");
-    hp.line("--paf", "FILE", "input PAF file to assist liftover (optional)");
-    hp.line("-b, --bed", "FILE", "input BED file, required if not checking");
-    hp.line("-o, --output", "FILE", "output file name [stdout]");
-    hp.line("-r, --ref", "FILE", "FASTA/FASTQ containing sequences for src+dst contigs, required if checking");
-    
-    hp.blank();
-    
-    hp.section("Map Options");
-    hp.line("--regex", "STR", "keep hits whose label matches regex");
-    hp.note(" * \"h\\d+tg\" to match h1tg, h2tg, ...");
-    hp.line("--min_frac", "FLOAT", "minimum fraction of the BED interval that must be lifted over [" + format_double_(LiftoverOpts().min_frac) + "]");
-    hp.note(" * 0.9 means at least 90% of the BED region is mapped");
-    if (advanced) {
-        hp.line("--flank_win", "INT", "extension window size around BED ends to identify insertions [" + format_size_arg_(LiftoverOpts().flank_win) + "]");
-        hp.line("--max_flank", "INT", "max extension around BED ends to identify insertions [" + format_size_arg_(LiftoverOpts().max_flank) + "]");
-        hp.line("--max_gap", "INT", "max allowed |ref_gap - query_gap| when calling INS [" + format_size_arg_(LiftoverOpts().max_gap) + "]");
-        hp.line("--max_hit", "INT", "max extended liftover results to keep [" + format_size_arg_(LiftoverOpts().max_hit) + "]");
-    }
-    
-    hp.blank();
-    
-    hp.section("PAF Options");
-    hp.line("--min_len", "INT", "minimum alignment length for liftover [" + format_size_arg_(LiftoverOpts().min_len) + "]");
-    hp.line("--min_mapq", "INT", "minimum mapping quality for liftover [" + format_size_arg_(LiftoverOpts().min_mapq) + "]");
-    
-    hp.blank();
-    
-    hp.section("Check Options");
-    hp.line("--check", "", "run sequence consistency check, requires -r");
-    if (advanced) {
-        hp.line("-w, --win", "INT", "window size [" + format_size_arg_(LiftoverOpts().win) + "]");
-        hp.line("-s, --step", "INT", "step size [" + format_size_arg_(LiftoverOpts().step) + "]");
-        hp.line("--max_examples", "INT", "max reported examples [" + format_size_arg_(LiftoverOpts().max_examples) + "]");
-    }  
-    hp.blank();
-    
-    hp.section("Liftover Options");
-    help_lift_options_(hp, LiftoverOpts().lift, advanced, true);
-
-    hp.blank();
-    
-    hp.section("General Options");
-    hp.line("-t, --threads", "INT", "number of threads [" + std::to_string(GlobalOpts().threads) + "]");
-    hp.line("-h, --help", "", "show basic options");
-    hp.line("-H, --advanced", "", "show advanced options");
-    
-    hp.blank();
-}
-
-AppConfig main_liftover(int argc, char** argv) {
-    if (argc < 3) { help_liftover(argv); std::exit(1); }
-
-    AppConfig cfg;
-    cfg.mode = ToolMode::liftover;
-
-    const struct option long_opts[] = {
-        {"map",            required_argument, nullptr, 'm'},
-        {"paf",            required_argument, nullptr, 0001},
-        {"bed",            required_argument, nullptr, 'b'},
-        {"output",         required_argument, nullptr, 'o'},
-        {"ref",            required_argument, nullptr, 'r'},
-
-        {"regex",          required_argument, nullptr, 1001},
-        {"min_frac",       required_argument, nullptr, 1002},
-        {"flank_win",      required_argument, nullptr, 1003},
-        {"max_flank",      required_argument, nullptr, 1004},
-        {"max_gap",        required_argument, nullptr, 1005},
-        {"max_hit",        required_argument, nullptr, 1006},
-
-        {"min_len",        required_argument, nullptr, 2001},
-        {"min_mapq",       required_argument, nullptr, 2002},
-
-        {"check",          no_argument,       nullptr, 3001},
-        {"win",            required_argument, nullptr, 'w'},
-        {"step",           required_argument, nullptr, 's'},
-        {"max_examples",   required_argument, nullptr, 3002},
-
-        {"lift_hops",      required_argument, nullptr, 4001},
-        {"lift_branch",    required_argument, nullptr, 4002},
-        {"lift_min_len",   required_argument, nullptr, 4003},
-        {"lift_min_frac",  required_argument, nullptr, 4004},
-        {"lift_max_steps", required_argument, nullptr, 4005},
-
-        {"threads",        required_argument, nullptr, 't'},
-        {"help",           no_argument,       nullptr, 'h'},
-        {"advanced",       no_argument,       nullptr, 'H'},
-        {0,0,0,0}
-    };
-    const char* short_opts = "m:b:o:r:w:s:t:hH";
-
-    int idx = 0, c;
-    while ((c = getopt_long(argc, argv, short_opts, long_opts, &idx)) != -1) {
-        switch (c) {
-            case 'm': {
-                cfg.liftover.mapFiles.emplace_back(optarg);
-                while (optind < argc && !is_flag_(argv[optind])) {
-                    cfg.liftover.mapFiles.emplace_back(argv[optind]);
-                    ++optind;
-                }
-                break;
-            }
-            case 0001: {
-                cfg.liftover.pafFile = optarg;
-                break;
-            }
-            case 'b': {
-                cfg.liftover.bedFile = optarg;
-                break;
-            }
-            case 'o': {
-                cfg.liftover.outFile = optarg;
-                break;
-            }
-            case 'r': {
-                cfg.liftover.referenceFile = optarg;
-                break;
-            }
-
-            case 1001: {
-                cfg.liftover.regex = optarg;
-                break;
-            }
-            case 1002: {
-                cfg.liftover.min_frac = std::max(0.0, std::min(1.0, std::atof(optarg)));
-                break;
-            }
-            case 1003: {
-                cfg.liftover.flank_win = parse_size_arg_u32_(optarg, argc, argv, optind, "--flank_win");
-                break;
-            }
-            case 1004: {
-                cfg.liftover.max_flank = parse_size_arg_u32_(optarg, argc, argv, optind, "--max_flank");
-                break;
-            }
-            case 1005: {
-                cfg.liftover.max_gap = parse_size_arg_u32_(optarg, argc, argv, optind, "--max_gap");
-                break;
-            }
-            case 1006: {
-                cfg.liftover.max_hit = parse_size_arg_u16_(optarg, argc, argv, optind, "--max_hit");
-                break;
-            }
-
-            case 2001: {
-                cfg.liftover.min_len = parse_size_arg_u32_(optarg, argc, argv, optind, "--min_len");
-                break;
-            }
-            case 2002: {
-                cfg.liftover.min_mapq = parse_size_arg_u32_(optarg, argc, argv, optind, "--min_mapq");
-                break;
-            }
-
-            case 3001: {
-                cfg.liftover.do_check = true;
-                break;
-            }
-            case 'w': {
-                cfg.liftover.win = parse_size_arg_u32_(optarg, argc, argv, optind, "-w");
-                break;
-            }
-            case 's': {
-                cfg.liftover.step = parse_size_arg_u32_(optarg, argc, argv, optind, "-s");
-                break;
-            }
-            case 3002: {
-                cfg.liftover.max_examples = parse_size_arg_u32_(optarg, argc, argv, optind, "--max_examples");
-                break;
-            }
-
-            case 4001: {
-                cfg.liftover.lift.hops = std::max(1, std::atoi(optarg));
-                break;
-            }
-            case 4002: {
-                cfg.liftover.lift.branch = parse_size_arg_u32_(optarg, argc, argv, optind, "--lift_branch");
-                break;
-            }
-            case 4003: {
-                cfg.liftover.lift.min_len = parse_size_arg_u32_(optarg, argc, argv, optind, "--lift_min_len");
-                break;
-            }
-            case 4004: {
-                cfg.liftover.lift.min_frac = std::max(0.0, std::atof(optarg));
-                break;
-            }
-            case 4005: {
-                cfg.liftover.lift.max_steps = parse_size_arg_u32_(optarg, argc, argv, optind, "--lift_max_steps");
-                break;
-            }
-
-            case 't': {
-                cfg.global.threads = std::max(1, std::stoi(optarg));
-                break;
-            }
-            case 'h': {
-                help_liftover(argv);
-                std::exit(0);
-            }
-            case 'H': {
-                help_liftover(argv, true);
-                std::exit(0);
-            }
-            default: {
-                help_liftover(argv);
-                std::exit(1);
-            }
-        }
-    }
-
-    if (cfg.liftover.outFile.empty())  cfg.liftover.outFile = "-";
-
-    validate_and_print(argc, argv, cfg);
-
-    return cfg;
-}
-
-void help_mapq_boost(char** argv, bool advanced) {
-    HelpPrinter hp;
-    static const char* kTail =
-        "    | liftasm mapq_boost -m merge.map \\\n"
-        "    | samtools view -b -q 10 -o out.boost.bam\n";
-
-    std::cerr
-        << "Usage: " << argv[0] << " " << argv[1] << " -m FILE ... [options]\n\n"
-        << "Raise MAPQ for alignments whose genome regions are homologous according to a coordinate map (generated by deoverlap/collapse/file2map)\n\n"
-        << "Input requirements (IMPORTANT):\n"
-        << "  * All alignments must be present (primary + secondary).\n"
-        << "     This includes secondary alignments recorded as separate records\n"
-        << "      OR alternative hits recorded in tags (e.g. BWA's XA tag in the primary record).\n"
-        << "     In short, any competing alignment that causes the primary MAPQ to be low\n"
-        << "      (or zero) must be visible to this program, either as separate records or encoded in tags.\n"
-        << "  * All alignments of the same read must appear consecutively.\n"
-        << "     If your BAM/SAM comes directly from the aligner (without coordinate sorting), \n"
-        << "      records for the same read are usually already grouped together.\n"
-        << "     If unsure, run `samtools sort -n` (slower, more I/O). Alternatively, add --name_check to make the program verify the order.\n\n"
-        << "Example pipeline:\n"
-        << "  # BWA\n"
-        << "  bwa mem HG002.hap1_hap2.fa read.1.fq.gz read.2.fq.gz \\\n"
-        << kTail
-        << "  # HISAT2\n"
-        << "  hisat2 -x INDEX -1 read.1.fq.gz -2 read.2.fq.gz \\\n"
-        << kTail
-        << "  # STAR\n"
-        << "  STAR --genomeDir ./ --readFilesIn read.1.fq.gz read.2.fq.gz --readFilesCommand zcat \\\n"
-        << "       --outSAMtype BAM Unsorted --outStd BAM_Unsorted \\\n"
-        << kTail
-        << "  # minimap2 (Pore-C; large -N required due to many secondary alignments)\n"
-        << "  minimap2 -ax map-ont -N 1000 HG002.hap1_hap2.fa pore-c.fq.gz \\\n"
-        << kTail;
-    
-    hp.blank();
-
-    hp.section("Input/Output");
-    hp.line("-m, --map", "FILE ...", "coordinate mapping file(s) (generated by deoverlap/collapse/file2map)");
-    hp.line("-i, --in", "FILE", "input SAM/BAM [stdin]");
-    hp.line("-o, --out", "FILE", "output SAM/BAM [stdout]");
-    hp.line("-g, --genome", "FILE", "input genome FASTA for restriction-site search (optional)");
-    hp.note(" * filter alignments for enzyme-cut data, e.g. Hi-C, Pore-C, CiFi");
-    
-    hp.blank();
-    
-    hp.section("Boost Options");
-    if (advanced) {
-        hp.line("--batch", "INT", "batch size [" + format_size_arg_(MapqBoostOpts().batch_size) + "]");
-    }
-    hp.line("--mapq_low", "INT", "only raise if MAPQ<=Q (no larger than 255) [" + std::to_string(int(MapqBoostOpts().mapq_low)) + "]");
-    hp.line("--mapq_cap", "INT", "upper bound of boosted MAPQ (no larger than 255) [" + std::to_string(int(MapqBoostOpts().mapq_cap)) + "]");
-    hp.line("--name_check", "", "check whether QNAMEs are name-sorted (off by default)");
-    
-    hp.blank();
-    
-    hp.section("Liftover Options");
-    help_lift_options_(hp, MapqBoostOpts().lift, advanced, true);
-    
-    hp.blank();
-    
-    hp.section("Subgrouping Options");
-    hp.line("--sub_ovlp_frac", "FLOAT", "minimum overlap fraction on read to cluster alignments into the same subgroup [" + format_double_(MapqBoostOpts().sub_ovlp_frac) + "]");
-    hp.note(" * alignments overlapping the same read region are evaluated together");
-    
-    if (advanced) {
-        hp.blank();
-        hp.section("Scoring Options, used to rank alignments within a subgroup and select the best candidate for boosting");
-        hp.line("--K_mapq", "FLOAT", "MAPQ score scaling factor [" + format_double_(MapqBoostOpts().K_mapq) + "]");
-        hp.line("--K_rs", "FLOAT", "restriction-site distance scaling factor [" + format_double_(MapqBoostOpts().K_rs) + "]");
-        hp.line("--K_as", "FLOAT", "AS score scaling factor [" + format_double_(MapqBoostOpts().K_as) + "]");
-        hp.line("--K_ml", "FLOAT", "match-length score scaling factor [" + format_double_(MapqBoostOpts().K_ml) + "]");
-        hp.line("--K_nm", "FLOAT", "NM score scaling factor [" + format_double_(MapqBoostOpts().K_nm) + "]");
-        hp.line("--W_mapq", "FLOAT", "MAPQ term weight [" + format_double_(MapqBoostOpts().W_mapq) + "]");
-        hp.line("--W_rs", "FLOAT", "restriction-site term weight [" + format_double_(MapqBoostOpts().W_rs) + "]");
-        hp.line("--W_as", "FLOAT", "AS term weight [" + format_double_(MapqBoostOpts().W_as) + "]");
-        hp.line("--W_ml", "FLOAT", "match-length term weight [" + format_double_(MapqBoostOpts().W_ml) + "]");
-        hp.line("--W_nm", "FLOAT", "NM penalty weight [" + format_double_(MapqBoostOpts().W_nm) + "]");
-        hp.line("--close_as_eps", "FLOAT", "max relative AS difference to consider two alignments equally scored for MAPQ recalculation [" + format_double_(MapqBoostOpts().close_as_eps) + "]");
-    }
-    
-    hp.blank();
-    
-    hp.section("Restriction-site Options (optional)");
-    hp.line("-e, --enzyme", "STR", "enzyme recognition site with cut mark '^', can take multiple arguments after one -e");
-    hp.note(" * e.g. G^AATTC  A^AGCTT  G^ANTC");
-    hp.line("--rc", "", "scan reverse-complement motifs");
-    
-    hp.blank();
-    
-    hp.section("General Options");
-    hp.line("-t, --threads", "INT", "number of threads [" + std::to_string(GlobalOpts().threads) + "]");
-    hp.line("--io_threads", "INT", "HTS I/O threads [" + std::to_string(GlobalOpts().IOthreads) + "]");
-    if (advanced) hp.line("-d, --debug", "", "debug mode (forces threads=1)");
-    hp.line("-h, --help", "", "show basic options");
-    hp.line("-H, --advanced", "", "show advanced options");
-    
-    hp.blank();
-}
-
-AppConfig main_mapq_boost(int argc, char** argv) {
-    if (argc < 3) { help_mapq_boost(argv); std::exit(1); }
-
-    AppConfig cfg;
-    cfg.mode = ToolMode::mapq_boost;
-
-    const struct option long_opts[] = {
-        {"map",             required_argument, nullptr, 'm'},
-        {"in",              required_argument, nullptr, 'i'},
-        {"out",             required_argument, nullptr, 'o'},
-        {"genome",          required_argument, nullptr, 'g'},
-
-        {"batch",           required_argument, nullptr, 1001},
-        {"mapq_low",        required_argument, nullptr, 1002},
-        {"mapq_cap",        required_argument, nullptr, 1003},
-        {"name_check",      no_argument,       nullptr, 1004},
-
-        {"lift_hops",       required_argument, nullptr, 2001},
-        {"lift_branch",     required_argument, nullptr, 2002},
-        {"lift_min_len",    required_argument, nullptr, 2003},
-        {"lift_min_frac",   required_argument, nullptr, 2004},
-        {"lift_max_steps",  required_argument, nullptr, 2005},
-
-        {"sub_ovlp_frac",   required_argument, nullptr, 3001},
-        {"K_mapq",          required_argument, nullptr, 3002},
-        {"K_rs",            required_argument, nullptr, 3003},
-        {"K_as",            required_argument, nullptr, 3004},
-        {"K_ml",            required_argument, nullptr, 3005},
-        {"K_nm",            required_argument, nullptr, 3006},
-        {"W_mapq",          required_argument, nullptr, 3007},
-        {"W_rs",            required_argument, nullptr, 3008},
-        {"W_as",            required_argument, nullptr, 3009},
-        {"W_ml",            required_argument, nullptr, 3010},
-        {"W_nm",            required_argument, nullptr, 3011},
-        {"close_as_eps",    required_argument, nullptr, 3012},
-
-        {"enzyme",          required_argument, nullptr, 'e'},
-        {"rc",              no_argument,       nullptr, 4001},
-
-        {"threads",         required_argument, nullptr, 't'},
-        {"io_threads",      required_argument, nullptr, 5001},
-        {"debug",           no_argument,       nullptr, 'd'},
-        {"help",            no_argument,       nullptr, 'h'},
-        {"advanced",        no_argument,       nullptr, 'H'},
-        {0,0,0,0}
-    };
-    const char* short_opts = "m:i:o:g:e:t:dhH";
-
-    int idx = 0, c;
-    while ((c = getopt_long(argc, argv, short_opts, long_opts, &idx)) != -1) {
-        switch (c) {
-            case 'm': {
-                cfg.homq.mapFiles.emplace_back(optarg);
-                while (optind < argc && !is_flag_(argv[optind])) {
-                    cfg.homq.mapFiles.emplace_back(argv[optind]);
-                    ++optind;
-                }
-                break;
-            }
-            case 'i': {
-                cfg.homq.in_bam = optarg;
-                break;
-            }
-            case 'o': {
-                cfg.homq.out_bam = optarg;
-                break;
-            }
-            case 'g': {
-                cfg.ressit.genome_file = optarg;
-                break;
-            }
-
-            case 1001: {
-                cfg.homq.batch_size = parse_size_arg_u32_(optarg, argc, argv, optind, "--batch");
-                break;
-            }
-            case 1002: {
-                cfg.homq.mapq_low = (uint8_t)std::clamp(std::atoi(optarg), 0, 255);
-                break;
-            }
-            case 1003: {
-                cfg.homq.mapq_cap = (uint8_t)std::clamp(std::atoi(optarg), 0, 255); 
-                break;
-            }
-            case 1004: {
-                cfg.homq.name_check = true;
-                break;
-            }
-
-            case 2001: {
-                cfg.homq.lift.hops = std::max(1, std::atoi(optarg));
-                break;
-            }
-            case 2002: {
-                cfg.homq.lift.branch = parse_size_arg_u32_(optarg, argc, argv, optind, "--lift_branch");
-                break;
-            }
-            case 2003: {
-                cfg.homq.lift.min_len = parse_size_arg_u32_(optarg, argc, argv, optind, "--lift_min_len");
-                break;
-            }
-            case 2004: {
-                cfg.homq.lift.min_frac = std::max(0.0, std::atof(optarg));
-                break;
-            }
-            case 2005: {
-                cfg.homq.lift.max_steps = parse_size_arg_u32_(optarg, argc, argv, optind, "--lift_max_steps");
-                break;
-            }
-
-            case 3001: {
-                cfg.homq.sub_ovlp_frac = std::max(0.0, std::atof(optarg));
-                break;
-            }
-            case 3002: {
-                cfg.homq.K_mapq = std::max(1.0, std::atof(optarg));
-                break;
-            }
-            case 3003: {
-                cfg.homq.K_rs = std::max(1.0, std::atof(optarg));
-                break;
-            }
-            case 3004: {
-                cfg.homq.K_as = std::max(1.0, std::atof(optarg));
-                break;
-            }
-            case 3005: {
-                cfg.homq.K_ml = std::max(1.0, std::atof(optarg));
-                break;
-            }
-            case 3006: {
-                cfg.homq.K_nm = std::max(1.0, std::atof(optarg));
-                break;
-            }
-            case 3007: {
-                cfg.homq.W_mapq = std::max(1.0, std::atof(optarg));
-                break;
-            }
-            case 3008: {
-                cfg.homq.W_rs = std::max(1.0, std::atof(optarg));
-                break;
-            }
-            case 3009: {
-                cfg.homq.W_as = std::max(1.0, std::atof(optarg));
-                break;
-            }
-            case 3010: {
-                cfg.homq.W_ml = std::max(1.0, std::atof(optarg));
-                break;
-            }
-            case 3011: {
-                cfg.homq.W_nm = std::max(1.0, std::atof(optarg));
-                break;
-            }
-            case 3012: {
-                cfg.homq.close_as_eps = std::max(1e-6, std::atof(optarg));
-                break;
-            }
-
-            case  'e': {
-                cfg.ressit.enzymes.emplace_back(optarg);
-                while (optind < argc && !is_flag_(argv[optind])) {
-                    cfg.ressit.enzymes.emplace_back(argv[optind]);
-                    ++optind;
-                }
-                break;
-            }
-            case 4001: {
-                cfg.ressit.scan_revcomp = true;
-                break;
-            }
-
-            case 't': {
-                cfg.global.threads = std::max(1, std::atoi(optarg));
-                break;
-            }
-            case 5001: {
-                cfg.global.IOthreads = std::max(1, std::atoi(optarg));
-                break;
-            }
-            case 'd': {
-                cfg.global.debug = true;
-                break;
-            }
-            case 'h': {
-                help_mapq_boost(argv);
-                std::exit(0);
-            }
-            case 'H': {
-                help_mapq_boost(argv, true);
-                std::exit(0);
-            }
-            default: {
-                help_mapq_boost(argv);
-                std::exit(1);
-            }
-        }
-    }
-
-    if (cfg.homq.in_bam.empty())  cfg.homq.in_bam  = "-";
-    if (cfg.homq.out_bam.empty()) cfg.homq.out_bam = "-";
-
-    validate_and_print(argc, argv, cfg);
-
-    return cfg;
-}
-
-void help_align(char** argv, bool advanced) {
-    HelpPrinter hp;
-    std::cerr
-        << "Usage: " << argv[0] << " " << argv[1] << " -g FILE ... -r FILE ... [options]\n\n"
-        << "Align sequencing data to a GFA\n";
-
-    hp.blank();
-
-    hp.section("Input/Output");
-    hp.line("-g, --gfa", "FILE ...", "input GFA file(s)");
-    hp.line("-r, --read", "FILE ...", "input sequencing data file(s)");
-    hp.line("-p, --paf", "", "output PAF (default SAM)");
-    hp.line("-o, --output", "FILE", "output alignments to file [stdout]");
-    
-    hp.blank();
-
-    hp.section("Index options");
-    hp.line("-k, --kmer", "INT", "k-mer length [" + std::to_string(GlobalOpts().kmerLen) + "]");
-    hp.line("-w, --window", "INT", "minimizer window [" + std::to_string(GlobalOpts().minimizerW) + "]");
-    
-    hp.blank();
-
-    hp.section("Alignment options");
-    hp.line("-x, --preset", "STR", "hifi/ont/illumina/other [" + MapOpts().preset + "]");
-    hp.line("-s, --secondary", "FLOAT", "min ratio secondary/primary [" + format_double_(MapOpts().sec_pri_ratio) + "]");
-    hp.line("-N", "INT", "number of secondary to keep [" + std::to_string(MapOpts().sec_pri_num) + "]");
-    
-    hp.blank();
-
-    hp.section("General Options");
-    hp.line("-t, --threads", "INT", "number of threads [" + std::to_string(GlobalOpts().threads) + "]");
-    if (advanced) hp.line("-d, --debug", "", "debug mode (forces threads=1)");
-    hp.line("-h, --help", "", "show basic options");
-    hp.line("-H, --advanced", "", "show advanced options");
-    
-    hp.blank();
-}
-
-AppConfig main_align(int argc, char** argv) {
-    if (argc < 3) { help_align(argv); std::exit(1); }
-
-    AppConfig cfg;
-    cfg.mode = ToolMode::align;
-
-    const struct option long_opts[] = {
-        {"gfa",       required_argument, nullptr, 'g'},
-        {"read",      required_argument, nullptr, 'r'},
-        {"paf",       no_argument,       nullptr, 'p'},
-        {"output",    required_argument, nullptr, 'o'},
-
-        {"kmer",      required_argument, nullptr, 'k'},
-        {"window",    required_argument, nullptr, 'w'},
-
-        {"preset",    required_argument, nullptr, 'x'},
-        {"secondary", required_argument, nullptr, 's'},
-        {"N",         required_argument, nullptr, 'N'},
-
-        {"threads",   required_argument, nullptr, 't'},
-        {"debug",     no_argument,       nullptr, 'd'},
-        {"help",      no_argument,       nullptr, 'h'},
-        {"advanced",  no_argument,       nullptr, 'H'},
-        {0,0,0,0}
-    };
-    const char* short_opts = "g:r:po:k:w:x:s:N:t:dhH";
-
-    int idx = 0, c;
-    while ((c = getopt_long(argc, argv, short_opts, long_opts, &idx)) != -1) {
-        switch (c) {
-            case 'g': {
-                cfg.map.gfaFiles.emplace_back(optarg);
-                while (optind < argc && !is_flag_(argv[optind])) {
-                    cfg.map.gfaFiles.emplace_back(argv[optind]);
-                    ++optind;
-                }
-                break;
-            }
-            case 'r': {
-                cfg.map.reads.emplace_back(optarg);
-                while (optind < argc && !is_flag_(argv[optind])) {
-                    cfg.map.reads.emplace_back(argv[optind]); ++optind;
-                }
-                break;
-            }
-            case 'p': {
-                cfg.map.outPAF = true;
-                break;
-            }
-            case 'o': {
-                cfg.map.outFile = optarg;
-                break;
-            }
-
-            case 'k': {
-                cfg.global.kmerLen = std::stoi(optarg);
-                break;
-            }
-            case 'w': {
-                cfg.global.minimizerW = std::stoi(optarg);
-                break;
-            }
-
-            case 'x': {
-                cfg.map.preset = optarg;
-                break;
-            }
-            case 's': {
-                cfg.map.sec_pri_ratio = std::stod(optarg);
-                break;
-            }
-            case 'N': {
-                cfg.map.sec_pri_num = std::stoi(optarg);
-                break;
-            }
-
-            case 't': {
-                cfg.global.threads = std::max(1, std::stoi(optarg));
-                break;
-            }
-            case 'd': {
-                cfg.global.debug = true;
-                break;
-            }
-            case 'h': {
-                help_align(argv);
-                std::exit(0);
-            }
-            case 'H': {
-                help_align(argv, true);
-                std::exit(0);
-            }
-            default: {
-                help_align(argv);
-                std::exit(1);
-            }
-        }
-    }
-    
-    validate_and_print(argc, argv, cfg);
-
-    return cfg;
-}
-
-void help_res_cut(char** argv) {
-    HelpPrinter hp;
-    std::cerr
-        << "Usage: " << argv[0] << " " << argv[1] << " -g FILE ... -e STR ... [options]\n\n"
-        << "Build restriction cut-site index from a genome\n";
-    
-    hp.blank();
-    
-    hp.section("Input/Output");
-    hp.line("-g, --genome", "FILE", "input genome FASTA");
-    hp.line("-o, --output", "FILE", "output BED file (optional)");
-    
-    hp.blank();
-    
-    hp.section("Scan options");
-    hp.line("-e, --enzyme", "STR", "enzyme recognition site with cut mark '^', can take multiple arguments after one -e");
-    hp.note(" * e.g. G^AATTC  A^AGCTT  G^ANTC");
-    hp.line("--rc", "", "scan reverse-complement motifs");
-    
-    hp.blank();
-    
-    hp.section("General options");
-    hp.line("-t, --threads", "INT", "number of threads [" + std::to_string(GlobalOpts().threads) + "]");
-    hp.line("-h, --help", "", "show basic options");
-    
-    hp.blank();
-}
-
-AppConfig main_res_cut(int argc, char** argv) {
-    if (argc < 3) { help_res_cut(argv); std::exit(1); }
-
-    AppConfig cfg;
-    cfg.mode = ToolMode::ressit;
-
-    const struct option long_opts[] = {
-        {"genome",    required_argument, nullptr, 'g'},
-        {"output",    required_argument, nullptr, 'o'},
-
-        {"enzyme",    required_argument, nullptr, 'e'},
-        {"rc",        no_argument,       nullptr, 1001},
-
-        {"threads",   required_argument, nullptr, 't'},
-        {"help",      no_argument,       nullptr, 'h'},
-        {0,0,0,0}
-    };
-    const char* short_opts = "g:o:e:t:h";
-
-    int idx = 0, c;
-    while ((c = getopt_long(argc, argv, short_opts, long_opts, &idx)) != -1) {
-        switch (c) {
-            case 'g': {
-                cfg.ressit.genome_file = optarg;
-                break;
-            }
-            case 'o': {
-                cfg.ressit.out_bed = optarg;
-                break;
-            }
-
-            case 'e': {
-                cfg.ressit.enzymes.emplace_back(optarg);
-                while (optind < argc && !is_flag_(argv[optind])) {
-                    cfg.ressit.enzymes.emplace_back(argv[optind]);
-                    ++optind;
-                }
-                break;
-            }
-            case 1001: {
-                cfg.ressit.scan_revcomp = true;
-                break;
-            }
-
-            case 't': {
-                cfg.global.threads = std::max(1, std::stoi(optarg));
-                break;
-            }
-            case 'h': {
-                help_res_cut(argv);
-                std::exit(0);
-            }
-            default: {
-                help_res_cut(argv);
-                std::exit(1);
-            }
-        }
-    }
-
-    validate_and_print(argc, argv, cfg);
-
-    return cfg;
-}
-
-void help_split(char** argv) {
-    HelpPrinter hp;
-    std::cerr
-        << "Usage: " << argv[0] << " " << argv[1] << " -g FILE ... [options]\n\n"
-        << "Split graph by connected components\n";
-
-    hp.blank();
-
-    hp.section("Input/Output");
-    hp.line("-g, --gfa", "FILE ...", "input GFA file(s)");
-    hp.line("-n, --name", "STR ...", "sample names; otherwise reuse liftasm tags or use filename prefixes");
-    hp.line("-p, --prefix", "STR", "output prefix [" + SplitOpts().prefix + "]");
-    hp.note(" * <prefix>.compN.{gfa,noseq.gfa}");
-    
-    hp.blank();
-    
-    hp.section("General options");
-    hp.line("-h, --help", "", "show basic options");
-    
-    hp.blank();
-}
-
-AppConfig main_split(int argc, char** argv) {
-    if (argc < 3) { help_split(argv); std::exit(1); }
-
-    AppConfig cfg;
-    cfg.mode = ToolMode::split;
-
-    const struct option long_opts[] = {
-        {"gfa",    required_argument, nullptr, 'g'},
-        {"name",   required_argument, nullptr, 'n'},
-        {"prefix", required_argument, nullptr, 'p'},
-        {"help",   no_argument,       nullptr, 'h'},
-        {0,0,0,0}
-    };
-    const char* short_opts = "g:n:p:h";
-
-    int idx = 0, c;
-    while ((c = getopt_long(argc, argv, short_opts, long_opts, &idx)) != -1) {
-        switch (c) {
-            case 'g': {
-                cfg.split.gfaFiles.emplace_back(optarg);
-                while (optind < argc && !is_flag_(argv[optind])) {
-                    cfg.split.gfaFiles.emplace_back(argv[optind]);
-                    ++optind;
-                }
-                break;
-            }
-            case 'n': {
-                cfg.split.gfaNames.emplace_back(optarg);
-                while (optind < argc && !is_flag_(argv[optind])) {
-                    cfg.split.gfaNames.emplace_back(argv[optind]);
-                    ++optind;
-                }
-                break;
-            }
-            case 'p': {
-                cfg.split.prefix = optarg;
-                break;
-            }
-            case 'h': {
-                help_split(argv);
-                std::exit(0);
-            }
-            default: {
-                help_split(argv);
-                std::exit(1);
-            }
-        }
-    }
-
-    validate_and_print(argc, argv, cfg);
-
-    return cfg;
-}
-
-void help_augment(char** argv, bool advanced) {
-    HelpPrinter hp(std::cerr, 20, 13);
-    std::cerr
-        << "Usage: " << argv[0] << " " << argv[1] << " -g FILE -v FILE [options]\n\n"
-        << "Augment GFA segments with VCF alleles as variant bubbles\n";
-
-    hp.blank();
-
-    hp.section("Input/Output");
-    hp.line("-g, --gfa", "FILE", "input GFA file");
-    hp.line("-v, --vcf", "FILE", "input VCF or VCF.GZ file");
-    hp.line("-p, --prefix", "STR", "output prefix [" + AugmentOpts().prefix + "]");
-    hp.note(" * <prefix>.augment.{gfa,noseq.gfa,map}");
-    hp.note(" * all literal ALT alleles are added; SN tags use VCF genotypes when present");
-    hp.note(" * VCF INFO/MT values are written as VT:Z tags on allele nodes");
-    
-    hp.blank();
-    
-    hp.section("Index options");
-    hp.line("-k, --kmer", "INT", "k-mer length [" + std::to_string(GlobalOpts().kmerLen) + "]");
-    hp.line("-w, --window", "INT", "minimizer window [" + std::to_string(GlobalOpts().minimizerW) + "]");
-    
-    hp.blank();
-    
-    hp.section("Align options");
-    if (advanced) {
-        hp.line("-x, --preset", "STR", "mapping preset: asm5/asm10/asm20/sr/lr:hq [" + CollapseOpts().mm2_preset + "]");
-        hp.line("--use_wfa", "", "whether to use WFA for alignment, if not use mm2 (beta)");
-    }
-    if (advanced) hp.line("-z, --zdrop", "INT", "Z-drop score [" + format_size_arg_(MapOpts().extendOpts.dyn_zdrop) + "]");
-    hp.line("--min_match", "FLOAT", "minimum match fraction in the alignment CIGAR [" + format_double_(CollapseOpts().min_match_ratio) + "]");
-    hp.line("--min_ali_ratio", "FLOAT", "minimum aligned-length fraction relative to the sequence length [" + format_double_(CollapseOpts().min_ali_ratio) + "]");
-    hp.line("--min_mapq", "INT", "minimum mapping quality (MAPQ) to keep (no larger than 60) [" + std::to_string(int(CollapseOpts().min_mapq)) + "]");
-    
-    hp.blank();
-    
-    hp.section("Collapse options");
-    hp.line("--min_eq", "INT", "minimum match length to add cut points at segment [" + std::to_string(CollapseOpts().min_eq) + "]");
-    if (advanced) {
-        hp.line("--max_iters", "INT", "maximum iterations for cut point propagation [" + format_size_arg_(CollapseOpts().max_iters) + "]");
-        hp.line("--abnormal_cut", "INT,INT", "prune abnormal cut points after propagation as MAX_LEN,MIN_COUNT [" + std::to_string(CollapseOpts().max_abnormal_cut_len) + "," + std::to_string(CollapseOpts().min_abnormal_cut_count) + "]");
-        hp.note(" * e.g. 0-3-6-9-100 -> 0-9-100 when 4,2 due to consecutive short segments");
-        hp.line("--min_trans_len", "INT", "minimum interval length to allow transitive replacement expansion [" + format_size_arg_(CollapseOpts().min_trans_len) + "]");
-    }
-    
-    hp.blank();
-    
-    hp.section("General Options");
-    hp.line("-t, --threads", "INT", "number of threads [" + std::to_string(GlobalOpts().threads) + "]");
-    if (advanced) hp.line("-d, --debug", "", "debug mode");
-    hp.line("-h, --help", "", "show basic options");
-    hp.line("-H, --advanced", "", "show advanced options");
-    
-    hp.blank();
-}
-
-AppConfig main_augment(int argc, char** argv) {
-    if (argc < 3) { help_augment(argv); std::exit(1); }
-
-    AppConfig cfg;
-    cfg.mode = ToolMode::augment;
-    const struct option long_opts[] = {
-        {"gfa",           required_argument, nullptr, 'g'},
-        {"vcf",           required_argument, nullptr, 'v'},
-        {"prefix",        required_argument, nullptr, 'p'},
-
-        {"kmer",          required_argument, nullptr, 'k'},
-        {"window",        required_argument, nullptr, 'w'},
-
-        {"preset",        required_argument, nullptr, 'x'},
-        {"use_wfa",       no_argument,       nullptr, 2001},
-        {"zdrop",         required_argument, nullptr, 'z'},
-        {"min_match",     required_argument, nullptr, 2002},
-        {"min_ali_ratio", required_argument, nullptr, 2003},
-        {"min_mapq",      required_argument, nullptr, 2004},
-
-        {"min_eq",        required_argument, nullptr, 3001},
-        {"max_iters",     required_argument, nullptr, 3002},
-        {"abnormal_cut",  required_argument, nullptr, 3003},
-        {"min_trans_len", required_argument, nullptr, 3004},
-
-        {"threads",       required_argument, nullptr, 't'},
-        {"debug",         no_argument,       nullptr, 'd'},
-        {"help",          no_argument,       nullptr, 'h'},
-        {"advanced",      no_argument,      nullptr, 'H'},
-        {0,0,0,0}
-    };
-    const char* short_opts = "g:v:p:k:w:x:z:t:dhH";
-
-    int idx = 0, c;
-    while ((c = getopt_long(argc, argv, short_opts, long_opts, &idx)) != -1) {
-        switch (c) {
-            case 'g': {
-                cfg.augment.gfa_file = optarg;
-                break;
-            }
-            case 'v': {
-                cfg.augment.vcf_file = optarg;
-                break;
-            }
-            case 'p': {
-                cfg.augment.prefix = optarg; 
-                break;
-            }
-            case 'k': {
-                cfg.global.kmerLen = std::max(1, std::stoi(optarg)); 
-                break;
-            }
-            case 'w': {
-                cfg.global.minimizerW = std::max(1, std::stoi(optarg)); 
-                break;
-            }
-
-            case 'x': {
-                cfg.collapse.mm2_preset = optarg; 
-                break;
-            }
-            case 2001: {
-                cfg.map.use_wfa = true; 
-                break;
-            }
-            case 'z': {
-                cfg.map.zdrop = std::max(1, std::stoi(optarg)); 
-                cfg.map.zdrop_set = true; 
-                break;
-            }
-            case 2002: {
-                cfg.collapse.min_match_ratio = std::max(0.0, std::stod(optarg)); 
-                break;
-            }
-            case 2003: {
-                cfg.collapse.min_ali_ratio = std::max(0.0, std::stod(optarg)); 
-                break;
-            }
-            case 2004: {
-                const unsigned long value = std::stoul(optarg);
-                if (value > 60) { error_stream() << "--min_mapq must be <= 60\n"; std::exit(1); }
-                cfg.collapse.min_mapq = static_cast<uint8_t>(value);
-                break;
-            }
-
-            case 3001: {
-                cfg.collapse.min_eq = std::stoi(optarg); 
-                break;
-            }
-            case 3002: {
-                cfg.collapse.max_iters = std::stoi(optarg); 
-                break;
-            }
-            case 3003: {
-                parse_abnormal_seg_(optarg, cfg.collapse); 
-                break;
-            }
-            case 3004: {
-                cfg.collapse.min_trans_len = parse_size_arg_u32_(optarg, argc, argv, optind, "--min_trans_len"); 
-                break;
-            }
-
-            case 't': {
-                cfg.global.threads = std::max(1, std::stoi(optarg)); 
-                break;
-            }
-            case 'd': {
-                cfg.global.debug = true; 
-                break;
-            }
-            case 'h': {
-                help_augment(argv, false); 
-                std::exit(0);
-            }
-            case 'H': {
-                help_augment(argv, true); 
-                std::exit(0);
-            }
-            default: {
-                help_augment(argv); 
-                std::exit(1);
-            }
-        }
-    }
-    validate_and_print(argc, argv, cfg);
-    finalize_opt_cfg(cfg);
-    return cfg;
-}
-
-void help_clean(char** argv, bool advanced) {
-    HelpPrinter hp(std::cerr, 20, 13);
-    std::cerr
-        << "Usage: " << argv[0] << " " << argv[1] << " -g UTG.gfa -c CTG1.gfa CTG2.gfa [options]\n\n"
-        << "Remove weak UTG links using read components from contig GFAs (beta)\n";
-
-    hp.blank();
-
-    hp.section("Input/Output");
-    hp.line("-g, --gfa", "FILE", "input UTG GFA containing read A-lines");
-    hp.line("-c, --ctg", "FILE ...", "contig GFA file(s) used together to build read components");
-    hp.line("-p, --prefix", "STR", "output prefix [" + CleanOpts().prefix + "]");
-    hp.note(" * <prefix>.clean.{gfa,noseq.gfa,reads.tsv}");
-
-    hp.blank();
-
-    hp.section("Cleaning options");
-    hp.line("--min_reads", "INT", "minimum labeled reads required at each link endpoint [" + std::to_string(CleanOpts().min_reads) + "]");
-    hp.line("--min_purity", "FLOAT", "minimum dominant-component fraction at each endpoint [" + format_double_(CleanOpts().min_purity) + "]");
-    hp.line("--min_comp_overlap", "FLOAT", "minimum UTG-node containment between connected contig components [" + format_double_(CleanOpts().min_comp_overlap) + "]");
-    
-    hp.blank();
-
-    hp.section("General Options");
-    if (advanced) hp.line("-d, --debug", "", "debug mode");
-    hp.line("-h, --help", "", "show basic options");
-    hp.line("-H, --advanced", "", "show advanced options");
-    
-    hp.blank();
-}
-
-AppConfig main_clean(int argc, char** argv) {
-    if (argc < 3) { help_clean(argv); std::exit(1); }
-
-    AppConfig cfg;
-    cfg.mode = ToolMode::clean;
-
-    const struct option long_opts[] = {
-        {"gfa",              required_argument, nullptr, 'g'},
-        {"ctg",              required_argument, nullptr, 'c'},
-        {"prefix",           required_argument, nullptr, 'p'},
-
-        {"min_reads",        required_argument, nullptr, 1001},
-        {"min_purity",       required_argument, nullptr, 1002},
-        {"min_comp_overlap", required_argument, nullptr, 1003},
-
-        {"debug",            no_argument,  nullptr, 'd'},
-        {"help",             no_argument,   nullptr, 'h'},
-        {"advanced",         no_argument,   nullptr, 'H'},
-        {0,0,0,0}
-    };
-    const char* short_opts = "g:c:p:dhH";
-
-    int idx = 0;
-    int c = 0;
-    while ((c = getopt_long(argc, argv, short_opts, long_opts, &idx)) != -1) {
-        switch (c) {
-            case 'g': {
-                cfg.clean.utg_file = optarg; 
-                break;
-            }
-            case 'c':{
-                cfg.clean.ctg_files.emplace_back(optarg);
-                while (optind < argc && !is_flag_(argv[optind])) {
-                    cfg.clean.ctg_files.emplace_back(argv[optind++]);
-                }
-                break;
-            }
-            case 'p': {
-                cfg.clean.prefix = optarg; 
-                break;
-            }
-
-            case 1001: {
-                cfg.clean.min_reads = static_cast<uint32_t>(std::stoul(optarg)); 
-                break;
-            }
-            case 1002: {
-                cfg.clean.min_purity = std::stod(optarg); 
-                break;
-            }
-            case 1003: {
-                cfg.clean.min_comp_overlap = std::stod(optarg); 
-                break;
-            }
-
-            case 'd': {
-                cfg.global.debug = true; 
-                break;
-            }
-            case 'h': {
-                help_clean(argv); 
-                std::exit(0);
-            }
-            case 'H': {
-                help_clean(argv, true);
-                std::exit(0);
-            }
-            default: {
-                help_clean(argv); 
-                std::exit(1);
-            }
-        }
-    }
-
-    validate_and_print(argc, argv, cfg);
-    return cfg;
-}
-
-void help_gapfill(char** argv, bool advanced) {
-    HelpPrinter hp;
-    std::cerr
-        << "Usage: " << argv[0] << " " << argv[1] << " -g FILE [options]\n\n"
-        << "Fill supported contig gaps with source-aware node walks between trusted graph anchors.\n";
-
-    hp.blank();
-
-    hp.section("Input/Output");
-    hp.line("-g, --gfa", "FILE", "final contig-mode collapse GFA");
-    hp.line("-p, --prefix", "STR", "output prefix [" + GapfillOpts().prefix + "]");
-    hp.note(" * <prefix>.<sample>.hap{1,2}.gapfill.{gfa,noseq.gfa}");
-    hp.note(" * <prefix>.primary.hap{1,2}.gapfill.{gfa,noseq.gfa}");
-    hp.note(" * <prefix>.primary.hap{1,2}.gapfill.bubbles.vcf");
-    hp.note(" * <prefix>.primary.hap{1,2}.gapfill.mosaic.{gfa,noseq.gfa}");
-    hp.note(" * <prefix>.primary.hap{1,2}.lowQ.gapfill.{gfa,noseq.gfa}");
-    hp.note(" * <prefix>.gapfill.{tsv,relocations.tsv,html}");
-
-    hp.blank();
-
-    hp.section("Index options");
-    hp.line("-k, --kmer", "INT", "minimizer k-mer size [" + std::to_string(GlobalOpts().kmerLen) + "]");
-    hp.line("-w, --window", "INT", "minimizer window size [" + std::to_string(GlobalOpts().minimizerW) + "]");
-
-    hp.blank();
-
-    hp.section("Align options");
-    if (advanced) hp.line("-x, --preset", "STR", "mapping preset: asm5/asm10/asm20/sr/lr:hq [" + CollapseOpts().mm2_preset + "]");
-    hp.line("--min_freq", "FLOAT", "filter out top FLOAT fraction of repetitive minimizers [" + format_double_(MapOpts().minimizer_freq) + "]");
-    hp.line("--max_occ", "INT", "filter out minimizers occurring more than INT times [" + std::to_string(MapOpts().max_occ) + "]");
-    if (advanced) hp.line("-z, --zdrop", "INT", "minimap2 dynamic z-drop [" + std::to_string(MapOpts().zdrop) + "]");
-    hp.line("--min_match", "FLOAT", "minimum matching-base fraction in an alignment [" + format_double_(GapfillOpts().min_match) + "]");
-    hp.line("--min_ali_ratio", "FLOAT", "minimum aligned fraction of the shorter sequence [" + format_double_(GapfillOpts().min_ali_ratio) + "]");
-    hp.line("--min_mapq", "INT", "minimum mapping quality [" + std::to_string(GapfillOpts().min_mapq) + "]");
-
-    hp.blank();
-
-    hp.section("Bubble options");
-    if (advanced) hp.line("--depth", "INT", "maximum graph distance searched for one bubble or gap walk [" + format_size_arg_(GapfillOpts().max_depth) + "]");
-    hp.line("--paths", "INT", "maximum number of paths enumerated per bubble [" + format_size_arg_(GapfillOpts().max_paths) + "]");
-    if (advanced) hp.line("--DFS_guard", "INT", "stop one bubble or gap walk after this many visited states [" + format_size_arg_(GapfillOpts().DFS_guard) + "]");
-    hp.line("--path_sim", "FLOAT", "minimum minimizer Jaccard for path clustering [" + format_double_(GapfillOpts().path_sim) + "]");
-    if (advanced) hp.line("--stall_rounds", "INT", "stop after this many rounds find no new path [" + format_size_arg_(GapfillOpts().stall_round_limit) + "]");
-
-    hp.blank();
-
-    hp.section("Phase options");
-    hp.line("--full_phase", "STR ...", "samples assembled with chromosome-scale phase information, e.g. trio-binned or Hi-C phased");
-    hp.note(" * Full-phase targets use only full-phase samples as spanning evidence and may exchange haplotypes");
-    hp.line("--phase_len", "INT", "use a bubble only when all internal paths are at most this many bp [" + std::to_string(GapfillOpts().phase_path_len) + "]");
-    hp.line("--phase_win", "INT", "local window used once for bubble phase evidence [" + format_size_arg_(GapfillOpts().phase_win) + "]");
-    
-    hp.blank();
-
-    hp.section("Gap options");
-    hp.line("--min_contig", "INT", "do not use contigs shorter than this [" + format_size_arg_(GapfillOpts().min_contig) + "]");
-    hp.line("--max_gap", "INT", "largest graph gap that may be filled [" + format_size_arg_(GapfillOpts().max_gap) + "]");
-    hp.note(" * a co-assembled contig from msfix may bridge a gap of any size");
-    hp.line("--max_discard", "INT", "maximum sequence discarded from either target contig [" + format_size_arg_(GapfillOpts().max_discard) + "]");
-    hp.line("--max_overlap", "FLOAT", "largest allowed overlap between the two target contigs [" + format_double_(GapfillOpts().max_overlap) + "]");
-    hp.line("--min_overlap", "INT", "bridge must share at least this many bp with each target contig [" + format_size_arg_(GapfillOpts().min_overlap) + "]");
-    hp.line("--min_similarity", "FLOAT", "minimum shared-node similarity for homologous spanning evidence [" + format_double_(GapfillOpts().min_similarity) + "]");
-
-    hp.blank();
-
-    hp.section("Misassembly options");
-    hp.line("--ms_len", "INT", "minimum low-support sequence at a contig end [" + format_size_arg_(GapfillOpts().ms_len) + "]");
-    hp.line("--min_jaccard", "FLOAT", "cut a contig end off and relocate it when one other component covers FLOAT of it [" + format_double_(GapfillOpts().min_jaccard) + "]");
-    hp.line("--ms_haps", "INT|auto", "minimum node support in a terminal --ms_len run [auto]");
-    hp.note(" * auto: disabled for <=2 haplotypes; 2 for 3-4; 3 otherwise");
-    hp.line("--ctg_side", "INT", "relocated contig ends may also go to contig stretches longer than INT that a component backbone misses; 0 disables [" + format_size_arg_(CollapseOpts().ctg_side_len) + "]");
-
-    hp.blank();
-
-    hp.section("Deduplication options");
-    hp.line("--dedup_sim", "FLOAT", "minimum aligned sequence fraction for removing redundant contigs or components [" + format_double_(GapfillOpts().dedup_similarity) + "]");
-    hp.line("--dedup_component", "INT", "largest primary component checked against larger contigs of the same haplotype [" + format_size_arg_(GapfillOpts().dedup_component) + "]");
-
-    hp.blank();
-
-    hp.section("Mosaic mutation options");
-    hp.line("--max_mf", "FLOAT", "ALT alleles at or below this tissue frequency are mosaic [" + format_double_(GapfillOpts().max_mosaic_freq) + "]");
-    hp.line("--flank", "INT", "keep variants within this distance of mosaic sites; remove other alternative nodes [" + format_size_arg_(GapfillOpts().mosaic_flank) + "]");
-    
-    hp.blank();
-
-    hp.section("Haploid chromosome options");
-    hp.line("--haploid_overlap", "FLOAT", "move a sample's shorter haplotype into the longer when less than FLOAT of it overlaps the other; 0 disables [" + format_double_(GapfillOpts().haploid_overlap) + "]");
-    hp.note(" * not needed after msfix, which keeps the msreads move; set --haploid_overlap (e.g. 0.5) for other graphs");
-    hp.line("--haploid_dup", "FLOAT", "remove or trim the shorter of two moved contigs that share nodes with FLOAT similarity; 0 disables [" + format_double_(GapfillOpts().haploid_dup) + "]");
-
-    hp.blank();
-
-    hp.section("General Options");
-    hp.line("-t, --threads", "INT", "number of threads [" + std::to_string(GlobalOpts().threads) + "]");
-    if (advanced) hp.line("-d, --debug", "", "debug mode");
-    hp.line("-h, --help", "", "show basic options");
-    hp.line("-H, --advanced", "", "show advanced options");
-    
-    hp.blank();
-}
-
-AppConfig main_gapfill(int argc, char** argv) {
-    if (argc < 3) { help_gapfill(argv); std::exit(1); }
-
-    AppConfig cfg;
-    cfg.mode = ToolMode::gapfill;
-
-    const struct option long_opts[] = {
-        {"gfa",                    required_argument, nullptr, 'g'},
-        {"prefix",                 required_argument, nullptr, 'p'},
-
-        {"kmer",                   required_argument, nullptr, 'k'},
-        {"window",                 required_argument, nullptr, 'w'},
-
-        {"preset",                 required_argument, nullptr, 'x'},
-        {"min_freq",               required_argument, nullptr, 2001},
-        {"max_occ",                required_argument, nullptr, 2002},
-        {"zdrop",                  required_argument, nullptr, 'z'},
-        {"min_match",              required_argument, nullptr, 2003},
-        {"min_ali_ratio",          required_argument, nullptr, 2004},
-        {"min_mapq",               required_argument, nullptr, 2005},
-
-        {"depth",                  required_argument, nullptr, 3001},
-        {"paths",                  required_argument, nullptr, 3002},
-        {"DFS_guard",              required_argument, nullptr, 3003},
-        {"path_sim",               required_argument, nullptr, 3004},
-        {"stall_rounds",           required_argument, nullptr, 3005},
-
-        {"full_phase",             required_argument, nullptr, 4001},
-        {"phase_len",              required_argument, nullptr, 4002},
-        {"phase_win",              required_argument, nullptr, 4003},
-
-        {"min_contig",             required_argument, nullptr, 5001},
-        {"max_gap",                required_argument, nullptr, 5002},
-        {"max_overlap",            required_argument, nullptr, 5003},
-        {"min_overlap",            required_argument, nullptr, 5004},
-        {"min_similarity",         required_argument, nullptr, 5005},
-        {"max_discard",            required_argument, nullptr, 5006},
-
-        {"ms_len",                 required_argument, nullptr, 6001},
-        {"min_jaccard",            required_argument, nullptr, 6002},
-        {"ms_haps",                required_argument, nullptr, 6003},
-        {"ctg_side",               required_argument, nullptr, 6004},
-
-        {"dedup_sim",              required_argument, nullptr, 7001},
-        {"dedup_component",        required_argument, nullptr, 7002},
-
-        {"max_mf",                 required_argument, nullptr, 8001},
-        {"flank",                  required_argument, nullptr, 8002},
-
-        {"haploid_overlap",        required_argument, nullptr, 9001},
-        {"haploid_dup",            required_argument, nullptr, 9002},
-
-        {"threads",                required_argument, nullptr, 't'},
-        {"debug",                  no_argument,       nullptr, 'd'},
-        {"help",                   no_argument,       nullptr, 'h'},
-        {"advanced",               no_argument,       nullptr, 'H'},
-        {0,0,0,0}
-    };
-    const char* short_opts = "g:p:k:w:x:z:t:dhH";
-
-    int idx = 0;
-    int c = 0;
-    while ((c = getopt_long(argc, argv, short_opts, long_opts, &idx)) != -1) {
-        switch (c) {
-            case 'g': {
-                cfg.gapfill.gfa_file = optarg; 
-                break;
-            }
-            case 'p': {
-                cfg.gapfill.prefix = optarg; 
-                break;
-            }
-            case 'k': {
-                cfg.global.kmerLen = std::max(1, std::stoi(optarg)); 
-                break;
-            }
-            case 'w': {
-                cfg.global.minimizerW = std::max(1, std::stoi(optarg)); 
-                break;
-            }
-            case 'x': {
-                cfg.gapfill.mm2_preset = optarg;
-                break;
-            }
-            case 2001: {
-                cfg.map.minimizer_freq = std::stod(optarg);
-                break;
-            }
-            case 2002: {
-                cfg.map.max_occ = std::stoi(optarg);
-                break;
-            }
-            case 'z': {
-                cfg.map.zdrop = std::max(1, std::stoi(optarg)); 
-                cfg.map.zdrop_set = true; 
-                break;
-            }
-            case 2003: {
-                cfg.gapfill.min_match = std::stod(optarg); 
-                break;
-            }
-            case 2004: {
-                cfg.gapfill.min_ali_ratio = std::stod(optarg); 
-                break;
-            }
-            case 2005: {
-                const unsigned long value = std::stoul(optarg);
-                if (value > 60) {
-                    error_stream() << "--min_mapq must be <= 60\n";
-                    std::exit(1);
-                }
-                cfg.gapfill.min_mapq = static_cast<uint8_t>(value);
-                break;
-            }
-            case 3001: {
-                cfg.gapfill.max_depth = parse_size_arg_u32_(optarg, argc, argv, optind, "--depth");
-                break;
-            }
-            case 3002: {
-                cfg.gapfill.max_paths = parse_size_arg_u16_(optarg, argc, argv, optind, "--paths");
-                break;
-            }
-            case 3003: {
-                cfg.gapfill.DFS_guard = parse_size_arg_u64_(optarg, argc, argv, optind, "--DFS_guard");
-                break;
-            }
-            case 3004: {
-                cfg.gapfill.path_sim = std::stod(optarg);
-                break;
-            }
-            case 3005: {
-                cfg.gapfill.stall_round_limit = parse_size_arg_u32_(optarg, argc, argv, optind, "--stall_rounds");
-                break;
-            }
-
-            case 4001: {
-                cfg.gapfill.full_phase_samples.emplace_back(optarg);
-                while (optind < argc && !is_flag_(argv[optind])) {
-                    cfg.gapfill.full_phase_samples.emplace_back(argv[optind++]);
-                }
-                break;
-            }
-            case 4002: {
-                cfg.gapfill.phase_path_len = parse_size_arg_u32_(optarg, argc, argv, optind, "--phase_len");
-                break;
-            }
-            case 4003: {
-                cfg.gapfill.phase_win = parse_size_arg_u64_(optarg, argc, argv, optind, "--phase_win");
-                break;
-            }
-            case 5001: {
-                cfg.gapfill.min_contig = parse_size_arg_u64_(optarg, argc, argv, optind, "--min_contig");
-                break;
-            }
-            case 5002: {
-                cfg.gapfill.max_gap = parse_size_arg_u64_(optarg, argc, argv, optind, "--max_gap");
-                break;
-            }
-            case 5003: {
-                cfg.gapfill.max_overlap = std::stod(optarg);
-                break;
-            }
-            case 5004: {
-                cfg.gapfill.min_overlap = parse_size_arg_u64_(optarg, argc, argv, optind, "--min_overlap");
-                break;
-            }
-            case 5005: {
-                cfg.gapfill.min_similarity = std::stod(optarg);
-                break;
-            }
-            case 5006: {
-                cfg.gapfill.max_discard = parse_size_arg_u64_(optarg, argc, argv, optind, "--max_discard");
-                break;
-            }
-            case 6001: {
-                cfg.gapfill.ms_len = parse_size_arg_u64_(optarg, argc, argv, optind, "--ms_len");
-                break;
-            }
-            case 6002: {
-                cfg.gapfill.min_jaccard = std::stod(optarg);
-                break;
-            }
-            case 6003: {
-                cfg.gapfill.ms_haps = std::string(optarg) == "auto" ? 0 :
-                    parse_size_arg_u32_(optarg, argc, argv, optind, "--ms_haps");
-                break;
-            }
-            case 6004: {
-                cfg.collapse.ctg_side_len = parse_size_arg_u32_(optarg, argc, argv, optind, "--ctg_side");
-                break;
-            }
-
-            case 7001: {
-                cfg.gapfill.dedup_similarity = std::stod(optarg);
-                break;
-            }
-            case 7002: {
-                cfg.gapfill.dedup_component = parse_size_arg_u64_(optarg, argc, argv, optind, "--dedup_component");
-                break;
-            }
-            case 8001: {
-                cfg.gapfill.max_mosaic_freq = std::stod(optarg);
-                break;
-            }
-            case 8002: {
-                cfg.gapfill.mosaic_flank = parse_size_arg_u64_(optarg, argc, argv, optind, "--flank");
-                break;
-            }
-            case 9001: {
-                cfg.gapfill.haploid_overlap = std::stod(optarg);
-                break;
-            }
-            case 9002: {
-                cfg.gapfill.haploid_dup = std::stod(optarg);
-                break;
-            }
-
-            case 't': {
-                cfg.global.threads = std::max(1, std::stoi(optarg)); 
-                break;
-            }
-            case 'd': {
-                cfg.global.debug = true; 
-                break;
-            }
-            case 'h': {
-                help_gapfill(argv); 
-                std::exit(0);
-            }
-            case 'H': {
-                help_gapfill(argv, true);
-                std::exit(0);
-            }
-            default: {
-                help_gapfill(argv); 
-                std::exit(1);
-            }
-        }
-    }
-
-    std::sort(cfg.gapfill.full_phase_samples.begin(), cfg.gapfill.full_phase_samples.end());
-    cfg.gapfill.full_phase_samples.erase(
-        std::unique(cfg.gapfill.full_phase_samples.begin(), cfg.gapfill.full_phase_samples.end()),
-        cfg.gapfill.full_phase_samples.end()
-    );
-
-    validate_and_print(argc, argv, cfg);
-    finalize_opt_cfg(cfg);
     return cfg;
 }
 
@@ -4004,9 +1495,9 @@ void help_msreads(char** argv, bool advanced) {
     hp.line("-m, --map", "FILE ...", "all .map files from collapse, including <prefix>.reads.map");
     hp.line("-p, --prefix", "STR", "output prefix [" + MsReadsOpts().prefix + "]");
     hp.note(" * <prefix>.msreads.loci.tsv: the regions found and their boundaries");
-    hp.note(" * <prefix>.msreads.samples.tsv: for each region needing a co-assembly, sample and haplotype, where the reads came from");
-    hp.note(" * <prefix>.msreads.unitigs.tsv: the unitigs used for each region needing a co-assembly");
-    hp.note(" * <prefix>.msreads.reads.tsv: the read names of each region needing a co-assembly, per sample");
+    hp.note(" * <prefix>.msreads.samples.tsv: where each sample and haplotype got the reads of each region");
+    hp.note(" * <prefix>.msreads.unitigs.tsv: the unitigs used for each such region");
+    hp.note(" * <prefix>.msreads.reads.tsv: the read names of each such region, per sample");
 
     hp.blank();
 
@@ -4021,7 +1512,7 @@ void help_msreads(char** argv, bool advanced) {
 
     hp.section("Region options");
     hp.line("--min_contig", "INT", "contigs shorter than INT bp are left out; give msfix and gapfill the same value [" + format_size_arg_(MsReadsOpts().min_contig) + "]");
-    hp.line("--flank", "INT", "a region that needs reads is widened on each side by INT bp that all haplotypes share, so its co-assembly overlaps them [" + format_size_arg_(MsReadsOpts().flank) + "]");
+    hp.line("--flank", "INT", "widen a region needing reads by INT bp of shared sequence on each side [" + format_size_arg_(MsReadsOpts().flank) + "]");
     if (advanced) hp.line("--min_node", "INT", "a node shorter than INT bp never marks the edge of a region [" + std::to_string(MsReadsOpts().min_node) + "]");
 
     hp.blank();
@@ -4039,8 +1530,8 @@ void help_msreads(char** argv, bool advanced) {
     }
 
     hp.section("Haploid chromosome options");
-    hp.line("--haploid_overlap", "FLOAT", "move a sample's shorter haplotype into the longer when less than FLOAT of it overlaps the other; 0 disables [" + format_double_(MsReadsOpts().haploid_overlap) + "]");
-    hp.line("--haploid_dup", "FLOAT", "remove or trim the shorter of two moved contigs that share nodes with FLOAT similarity; 0 disables [" + format_double_(MsReadsOpts().haploid_dup) + "]");
+    hp.line("--haploid_overlap", "FLOAT", "move a sample's shorter haplotype into the longer when under FLOAT of it overlaps; 0 disables [" + format_double_(MsReadsOpts().haploid_overlap) + "]");
+    hp.line("--haploid_dup", "FLOAT", "remove or trim the shorter of two moved contigs sharing nodes with FLOAT similarity; 0 disables [" + format_double_(MsReadsOpts().haploid_dup) + "]");
     hp.note(" * for a single-copy chrX/chrY split by the assembler; give msfix the same values");
 
     hp.blank();
@@ -4202,7 +1693,7 @@ void help_msfix(char** argv, bool advanced) {
     HelpPrinter hp;
     std::cerr
         << "Usage: " << argv[0] << " " << argv[1] << " -g FILE -l FILE -a FILE [options]\n\n"
-        << "Collapse the co-assemblies of the msreads regions into the graph as bridges for gapfill, and replace the low-confidence stretches by complete haplotypes or co-assemblies.\n";
+        << "Replace the msreads low-confidence stretches with complete-sample haplotypes or co-assemblies, collapsed in for gapfill\n";
 
     hp.blank();
 
@@ -4213,49 +1704,53 @@ void help_msfix(char** argv, bool advanced) {
     hp.note(" * ctg1/ctg2: hap1/hap2 p_ctg GFA assembled from the reads msreads extracted for the locus");
     hp.line("-p, --prefix", "STR", "output prefix [" + MsFixOpts().prefix + "]");
     hp.note(" * <prefix>.msfix.{gfa,noseq.gfa}: the patched graph, for gapfill");
-    hp.note(" * <prefix>.msfix.{collapse.map,paf,all.paf}: the co-assembled contigs collapsed into the graph, kept as P lines coasm<locus>.h<hap>tg<number>l");
-    hp.note(" * two co-assembled contigs that run on into each other, each more than --ctg_side past the other, also relay as P line <first>_<second>");
+    hp.note(" * <prefix>.msfix.{collapse.map,paf,all.paf}: the co-assemblies collapsed in");
+    hp.note(" * they are kept as P lines coasm<locus>.h<hap>tg<number>l");
+    hp.note(" * co-assembled contigs running on into each other also relay as P line <first>_<second>");
     hp.note(" * <prefix>.msfix.tsv: each low-confidence stretch, the contig replacing it, and its status");
 
     hp.blank();
 
     hp.section("Layout options");
-    hp.line("--min_contig", "INT", "leave out contigs shorter than INT bp when placing the regions; use the value given to msreads [" + format_size_arg_(MsFixOpts().min_contig) + "]");
+    hp.line("--min_contig", "INT", "leave out contigs shorter than INT bp; use the value given to msreads [" + format_size_arg_(MsFixOpts().min_contig) + "]");
 
     hp.blank();
 
     hp.section("Index options");
-    hp.line("-k, --kmer", "INT", "k-mer length of the minimizers used to align the co-assembled contigs [" + std::to_string(GlobalOpts().kmerLen) + "]");
-    hp.line("-w, --window", "INT", "minimizer window size [" + std::to_string(GlobalOpts().minimizerW) + "]");
+    hp.line("-k, --kmer", "INT", "k-mer length of the minimizers [" + std::to_string(GlobalOpts().kmerLen) + "]");
+    hp.line("-w, --window", "INT", "minimizer window [" + std::to_string(GlobalOpts().minimizerW) + "]");
 
     hp.blank();
 
     hp.section("Align options");
-    if (advanced) hp.line("-x, --preset", "STR", "minimap2 preset: asm5/asm10/asm20 [" + CollapseOpts().mm2_preset + "]");
-    hp.line("--min_freq", "FLOAT", "leave out the top FLOAT fraction of repetitive minimizers [" + format_double_(MapOpts().minimizer_freq) + "]");
-    hp.line("--max_occ", "INT", "leave out minimizers occurring more than INT times [" + std::to_string(MapOpts().max_occ) + "]");
-    hp.line("-z, --zdrop", "INT", "stop extending an alignment where its score falls INT below the best [" + std::to_string(MsFixOpts().zdrop) + "]");
-    hp.line("--min_match", "FLOAT", "keep an alignment only when FLOAT of its aligned bases match [" + format_double_(CollapseOpts().min_match_ratios.back()) + "]");
-    hp.line("--min_ali_ratio", "FLOAT", "keep an alignment only when it spans FLOAT of the shorter of the two sequences [" + format_double_(CollapseOpts().min_ali_ratios.back()) + "]");
-    hp.line("--min_ali_len", "INT", "keep an alignment only when it spans INT bp; 0 disables [" + format_size_arg_(CollapseOpts().min_ali_len) + "]");
-    hp.note(" * when the shorter sequence is not longer than INT, it must cover --min_jaccard of it instead");
-    hp.line("--min_mapq", "INT", "keep an alignment only when its mapping quality is at least INT (at most 60) [" + std::to_string(int(CollapseOpts().min_mapq)) + "]");
     if (advanced) {
-        hp.line("--trim_len", "INT", "trim two alignments of a contig apart where they overlap a little, when both span INT bp [" + format_size_arg_(CollapseOpts().trim_min_len) + "]");
+        hp.line("-x, --preset", "STR", "minimap2 preset: asm5/asm10/asm20 [" + CollapseOpts().mm2_preset + "]");
+        hp.line("--min_freq", "FLOAT", "ignore the most repetitive FLOAT fraction of minimizers [" + format_double_(MapOpts().minimizer_freq) + "]");
+        hp.line("--max_occ", "INT", "ignore minimizers seen more than INT times [" + std::to_string(MapOpts().max_occ) + "]");
+    }
+    hp.line("-z, --zdrop", "INT", "stop extending an alignment where its score drops INT below the best [" + std::to_string(MsFixOpts().zdrop) + "]");
+    hp.line("--min_match", "FLOAT", "keep alignments where at least FLOAT of the aligned bases match [" + format_double_(CollapseOpts().min_match_ratios.back()) + "]");
+    hp.line("--min_ali_ratio", "FLOAT", "keep alignments spanning at least FLOAT of the shorter sequence [" + format_double_(CollapseOpts().min_ali_ratios.back()) + "]");
+    hp.line("--min_ali_len", "INT", "keep alignments of at least INT bp; 0 disables [" + format_size_arg_(CollapseOpts().min_ali_len) + "]");
+    hp.note(" * a sequence not longer than INT needs --min_jaccard of it aligned instead");
+    hp.line("--min_mapq", "INT", "keep alignments with mapping quality at least INT (at most 60) [" + std::to_string(int(CollapseOpts().min_mapq)) + "]");
+    if (advanced) {
+        hp.line("--trim_len", "INT", "trim apart two slightly overlapping alignments of at least INT bp each [" + format_size_arg_(CollapseOpts().trim_min_len) + "]");
         hp.line("--trim_ovlp", "FLOAT", "largest overlap so trimmed, as a fraction of the shorter alignment [" + format_double_(CollapseOpts().trim_max_overlap) + "]");
     }
 
     hp.blank();
 
     hp.section("Co-assembly options");
-    hp.line("--min_jaccard", "FLOAT", "merge a co-assembled contig when its alignments to the component of its region cover FLOAT of it [" + format_double_(CollapseOpts().min_jaccards.back()) + "]");
+    hp.line("--min_jaccard", "FLOAT", "merge a co-assembled contig only when alignments to its region's component cover FLOAT of it [" + format_double_(CollapseOpts().min_jaccards.back()) + "]");
     hp.line("--flank", "INT", "align the co-assembled contigs of a region to the backbone within INT bp of it only [" + format_size_arg_(MsFixOpts().flank) + "]");
-    hp.line("--ctg_side", "INT", "besides the backbone, also align to contig stretches longer than INT that it misses (another haplotype); 0 disables [" + format_size_arg_(MsFixOpts().ctg_side_len) + "]");
+    hp.line("--ctg_side", "INT", "also align to off-backbone contig stretches over INT bp; 0 disables [" + format_size_arg_(MsFixOpts().ctg_side_len) + "]");
     hp.line("--min_eq", "INT", "merge aligned sequences only along exact matches of at least INT bp [" + std::to_string(CollapseOpts().min_eqs.back()) + "]");
     if (advanced) {
-        hp.line("--max_iters", "INT", "maximum rounds of cut point propagation [" + format_size_arg_(CollapseOpts().max_iters) + "]");
-        hp.line("--abnormal_cut", "INT,INT", "prune abnormal cut points after propagation as MAX_LEN,MIN_COUNT [" + std::to_string(CollapseOpts().max_abnormal_cut_len) + "," + std::to_string(CollapseOpts().min_abnormal_cut_count) + "]");
-        hp.line("--min_trans_len", "INT", "minimum interval length to allow transitive replacement expansion [" + format_size_arg_(CollapseOpts().min_trans_len) + "]");
+        hp.line("--max_iters", "INT", "spread cut points between aligned sequences for at most INT rounds [" + std::to_string(CollapseOpts().max_iters) + "]");
+        hp.line("--abnormal_cut", "LEN,COUNT", "drop the inner cut points of COUNT or more intervals of at most LEN bp in a row [" + std::to_string(CollapseOpts().max_abnormal_cut_len) + "," + std::to_string(CollapseOpts().min_abnormal_cut_count) + "]");
+        hp.note(" * e.g. with 4,2 the cut points 0-3-6-9-100 become 0-9-100");
+        hp.line("--min_trans_len", "INT", "pass a merge on to further aligned sequences only for intervals over INT bp [" + format_size_arg_(CollapseOpts().min_trans_len) + "]");
     }
 
     hp.blank();
@@ -4461,6 +1956,2510 @@ AppConfig main_msfix(int argc, char** argv) {
     return cfg;
 }
 
+void help_gapfill(char** argv, bool advanced) {
+    HelpPrinter hp;
+    std::cerr
+        << "Usage: " << argv[0] << " " << argv[1] << " -g FILE [options]\n\n"
+        << "Fill contig gaps with graph walks between shared nodes that other samples support\n";
+
+    hp.blank();
+
+    hp.section("Input/Output");
+    hp.line("-g, --gfa", "FILE", "graph from CTG-mode collapse or from msfix");
+    hp.line("-p, --prefix", "STR", "output prefix [" + GapfillOpts().prefix + "]");
+    hp.note(" * <prefix>.<sample>.hap{1,2}.gapfill.{gfa,noseq.gfa}");
+    hp.note(" * <prefix>.primary.hap{1,2}.gapfill.{gfa,noseq.gfa}");
+    hp.note(" * <prefix>.primary.hap{1,2}.gapfill.bubbles.vcf");
+    hp.note(" * <prefix>.primary.hap{1,2}.gapfill.mosaic.{gfa,noseq.gfa}");
+    hp.note(" * <prefix>.primary.hap{1,2}.lowQ.gapfill.{gfa,noseq.gfa}");
+    hp.note(" * <prefix>.gapfill.{tsv,relocations.tsv,html}");
+
+    hp.blank();
+
+    hp.section("Index options");
+    hp.line("-k, --kmer", "INT", "k-mer length of the minimizers [" + std::to_string(GlobalOpts().kmerLen) + "]");
+    hp.line("-w, --window", "INT", "minimizer window [" + std::to_string(GlobalOpts().minimizerW) + "]");
+
+    hp.blank();
+
+    hp.section("Align options");
+    if (advanced) {
+        hp.line("-x, --preset", "STR", "minimap2 preset: asm5/asm10/asm20/sr/lr:hq [" + CollapseOpts().mm2_preset + "]");
+        hp.line("--min_freq", "FLOAT", "ignore the most repetitive FLOAT fraction of minimizers [" + format_double_(MapOpts().minimizer_freq) + "]");
+        hp.line("--max_occ", "INT", "ignore minimizers seen more than INT times [" + std::to_string(MapOpts().max_occ) + "]");
+        hp.line("-z, --zdrop", "INT", "stop extending an alignment where its score drops INT below the best [" + std::to_string(MapOpts().zdrop) + "]");
+    }
+    hp.line("--min_match", "FLOAT", "keep alignments where at least FLOAT of the aligned bases match [" + format_double_(GapfillOpts().min_match) + "]");
+    hp.line("--min_ali_ratio", "FLOAT", "keep alignments spanning at least FLOAT of the shorter sequence [" + format_double_(GapfillOpts().min_ali_ratio) + "]");
+    hp.line("--min_mapq", "INT", "keep alignments with mapping quality at least INT (at most 60) [" + std::to_string(GapfillOpts().min_mapq) + "]");
+
+    hp.blank();
+
+    hp.section("Bubble options");
+    if (advanced) hp.line("--max_depth", "INT", "walk at most INT nodes inside one bubble or gap [" + std::to_string(GapfillOpts().max_depth) + "]");
+    hp.line("--max_paths", "INT|auto", "keep at most INT paths per bubble [auto]");
+    hp.note(" * auto: two per sample in the graph, at least 20");
+    if (advanced) hp.line("--max_states", "INT", "stop a bubble search, or drop a gap walk, after INT search steps [" + std::to_string(GapfillOpts().max_states) + "]");
+    hp.line("--path_sim", "FLOAT", "merge paths at least FLOAT similar into one allele [" + format_double_(GapfillOpts().path_sim) + "]");
+    if (advanced) hp.line("--stall_rounds", "INT", "stop searching a bubble after INT rounds find no new path [" + std::to_string(GapfillOpts().stall_round_limit) + "]");
+
+    hp.blank();
+
+    hp.section("Phase options");
+    hp.line("--full_phase", "STR ...", "samples phased along whole chromosomes, e.g. by trio or Hi-C");
+    hp.note(" * they are bridged only by each other, and may swap haplotypes");
+    hp.line("--phase_len", "INT", "phase only on bubbles whose paths are all at most INT bp [" + format_size_arg_(GapfillOpts().phase_path_len) + "]");
+    hp.line("--phase_win", "INT", "phase on the bubbles within INT bp of each gap end [" + format_size_arg_(GapfillOpts().phase_win) + "]");
+
+    hp.blank();
+
+    hp.section("Gap options");
+    hp.line("--min_contig", "INT", "leave out contigs shorter than INT bp [" + format_size_arg_(GapfillOpts().min_contig) + "]");
+    hp.line("--max_gap", "INT", "fill gaps of at most INT bp [" + format_size_arg_(GapfillOpts().max_gap) + "]");
+    hp.note(" * a co-assembled contig from msfix may bridge a gap of any size");
+    hp.line("--max_discard", "INT", "cut at most INT bp off either contig of a gap [" + format_size_arg_(GapfillOpts().max_discard) + "]");
+    hp.line("--max_overlap", "FLOAT", "join two contigs that overlap by at most FLOAT of the shorter one [" + format_double_(GapfillOpts().max_overlap) + "]");
+    hp.line("--min_overlap", "INT", "a bridging contig shares at least INT bp with each side [" + format_size_arg_(GapfillOpts().min_overlap) + "]");
+    hp.line("--min_similarity", "FLOAT", "and matches each side with at least FLOAT shared-node similarity [" + format_double_(GapfillOpts().min_similarity) + "]");
+
+    hp.blank();
+
+    hp.section("Misassembly options");
+    hp.line("--misasm_len", "INT", "check contig ends with at least INT bp of weak support [" + format_size_arg_(GapfillOpts().misasm_len) + "]");
+    hp.line("--min_jaccard", "FLOAT", "move such an end to the one other component that covers FLOAT of it [" + format_double_(GapfillOpts().min_jaccard) + "]");
+    hp.line("--misasm_haps", "INT|auto", "a node has weak support when fewer than INT haplotypes pass it [auto]");
+    hp.note(" * auto: off for 1-2 haplotypes, 2 for 3-4, 3 for more");
+    hp.line("--ctg_side", "INT", "the ends may also go to off-backbone contig stretches over INT bp; 0 disables [" + format_size_arg_(CollapseOpts().ctg_side_len) + "]");
+
+    hp.blank();
+
+    hp.section("Deduplication options");
+    hp.line("--dedup_sim", "FLOAT", "drop a contig or component when FLOAT of it aligns to a longer one [" + format_double_(GapfillOpts().dedup_similarity) + "]");
+    hp.line("--dedup_component", "INT", "check primary components up to INT bp against longer contigs of the haplotype [" + format_size_arg_(GapfillOpts().dedup_component) + "]");
+
+    hp.blank();
+
+    hp.section("Mosaic mutation options");
+    hp.line("--mosaic_freq", "FLOAT", "an ALT allele carried by at most FLOAT of the tissues is mosaic [" + format_double_(GapfillOpts().mosaic_freq) + "]");
+    hp.line("--mosaic_flank", "INT", "keep the variants within INT bp of mosaic sites and drop the other ALT nodes [" + format_size_arg_(GapfillOpts().mosaic_flank) + "]");
+
+    hp.blank();
+
+    if (advanced) {
+        hp.section("Haploid chromosome options");
+        hp.line("--haploid_overlap", "FLOAT", "move a sample's shorter haplotype into the longer when under FLOAT of it overlaps; 0 disables [" + format_double_(GapfillOpts().haploid_overlap) + "]");
+        hp.note(" * not needed after msfix, which keeps the msreads move; set it (e.g. 0.5) for other graphs");
+        hp.line("--haploid_dup", "FLOAT", "remove or trim the shorter of two moved contigs sharing nodes with FLOAT similarity; 0 disables [" + format_double_(GapfillOpts().haploid_dup) + "]");
+        hp.blank();
+    }
+
+    hp.section("General options");
+    hp.line("-t, --threads", "INT", "number of threads [" + std::to_string(GlobalOpts().threads) + "]");
+    if (advanced) hp.line("-d, --debug", "", "debug mode (forces threads=1)");
+    hp.line("-h, --help", "", "show basic options");
+    hp.line("-H, --advanced", "", "show advanced options");
+
+    hp.blank();
+}
+
+AppConfig main_gapfill(int argc, char** argv) {
+    if (argc < 3) { help_gapfill(argv); std::exit(1); }
+
+    AppConfig cfg;
+    cfg.mode = ToolMode::gapfill;
+
+    const struct option long_opts[] = {
+        {"gfa",                    required_argument, nullptr, 'g'},
+        {"prefix",                 required_argument, nullptr, 'p'},
+
+        {"kmer",                   required_argument, nullptr, 'k'},
+        {"window",                 required_argument, nullptr, 'w'},
+
+        {"preset",                 required_argument, nullptr, 'x'},
+        {"min_freq",               required_argument, nullptr, 2001},
+        {"max_occ",                required_argument, nullptr, 2002},
+        {"zdrop",                  required_argument, nullptr, 'z'},
+        {"min_match",              required_argument, nullptr, 2003},
+        {"min_ali_ratio",          required_argument, nullptr, 2004},
+        {"min_mapq",               required_argument, nullptr, 2005},
+
+        {"max_depth",              required_argument, nullptr, 3001},
+        {"max_paths",              required_argument, nullptr, 3002},
+        {"max_states",             required_argument, nullptr, 3003},
+        {"path_sim",               required_argument, nullptr, 3004},
+        {"stall_rounds",           required_argument, nullptr, 3005},
+
+        {"full_phase",             required_argument, nullptr, 4001},
+        {"phase_len",              required_argument, nullptr, 4002},
+        {"phase_win",              required_argument, nullptr, 4003},
+
+        {"min_contig",             required_argument, nullptr, 5001},
+        {"max_gap",                required_argument, nullptr, 5002},
+        {"max_overlap",            required_argument, nullptr, 5003},
+        {"min_overlap",            required_argument, nullptr, 5004},
+        {"min_similarity",         required_argument, nullptr, 5005},
+        {"max_discard",            required_argument, nullptr, 5006},
+
+        {"misasm_len",             required_argument, nullptr, 6001},
+        {"min_jaccard",            required_argument, nullptr, 6002},
+        {"misasm_haps",            required_argument, nullptr, 6003},
+        {"ctg_side",               required_argument, nullptr, 6004},
+
+        {"dedup_sim",              required_argument, nullptr, 7001},
+        {"dedup_component",        required_argument, nullptr, 7002},
+
+        {"mosaic_freq",            required_argument, nullptr, 8001},
+        {"mosaic_flank",           required_argument, nullptr, 8002},
+
+        {"haploid_overlap",        required_argument, nullptr, 9001},
+        {"haploid_dup",            required_argument, nullptr, 9002},
+
+        {"threads",                required_argument, nullptr, 't'},
+        {"debug",                  no_argument,       nullptr, 'd'},
+        {"help",                   no_argument,       nullptr, 'h'},
+        {"advanced",               no_argument,       nullptr, 'H'},
+        {0,0,0,0}
+    };
+    const char* short_opts = "g:p:k:w:x:z:t:dhH";
+
+    int idx = 0;
+    int c = 0;
+    while ((c = getopt_long(argc, argv, short_opts, long_opts, &idx)) != -1) {
+        switch (c) {
+            case 'g': {
+                cfg.gapfill.gfa_file = optarg;
+                break;
+            }
+            case 'p': {
+                cfg.gapfill.prefix = optarg;
+                break;
+            }
+            case 'k': {
+                cfg.global.kmerLen = std::max(1, std::stoi(optarg));
+                break;
+            }
+            case 'w': {
+                cfg.global.minimizerW = std::max(1, std::stoi(optarg));
+                break;
+            }
+            case 'x': {
+                cfg.gapfill.mm2_preset = optarg;
+                break;
+            }
+            case 2001: {
+                cfg.map.minimizer_freq = std::stod(optarg);
+                break;
+            }
+            case 2002: {
+                cfg.map.max_occ = std::stoi(optarg);
+                break;
+            }
+            case 'z': {
+                cfg.map.zdrop = std::max(1, std::stoi(optarg));
+                cfg.map.zdrop_set = true;
+                break;
+            }
+            case 2003: {
+                cfg.gapfill.min_match = std::stod(optarg);
+                break;
+            }
+            case 2004: {
+                cfg.gapfill.min_ali_ratio = std::stod(optarg);
+                break;
+            }
+            case 2005: {
+                const unsigned long value = std::stoul(optarg);
+                if (value > 60) {
+                    error_stream() << "--min_mapq must be <= 60\n";
+                    std::exit(1);
+                }
+                cfg.gapfill.min_mapq = static_cast<uint8_t>(value);
+                break;
+            }
+            case 3001: {
+                cfg.gapfill.max_depth = parse_size_arg_u32_(optarg, argc, argv, optind, "--max_depth");
+                break;
+            }
+            case 3002: {
+                cfg.gapfill.max_paths = std::string(optarg) == "auto" ? 0 : parse_size_arg_u16_(optarg, argc, argv, optind, "--max_paths");
+                break;
+            }
+            case 3003: {
+                cfg.gapfill.max_states = parse_size_arg_u64_(optarg, argc, argv, optind, "--max_states");
+                break;
+            }
+            case 3004: {
+                cfg.gapfill.path_sim = std::stod(optarg);
+                break;
+            }
+            case 3005: {
+                cfg.gapfill.stall_round_limit = parse_size_arg_u32_(optarg, argc, argv, optind, "--stall_rounds");
+                break;
+            }
+
+            case 4001: {
+                cfg.gapfill.full_phase_samples.emplace_back(optarg);
+                while (optind < argc && !is_flag_(argv[optind])) {
+                    cfg.gapfill.full_phase_samples.emplace_back(argv[optind++]);
+                }
+                break;
+            }
+            case 4002: {
+                cfg.gapfill.phase_path_len = parse_size_arg_u32_(optarg, argc, argv, optind, "--phase_len");
+                break;
+            }
+            case 4003: {
+                cfg.gapfill.phase_win = parse_size_arg_u64_(optarg, argc, argv, optind, "--phase_win");
+                break;
+            }
+            case 5001: {
+                cfg.gapfill.min_contig = parse_size_arg_u64_(optarg, argc, argv, optind, "--min_contig");
+                break;
+            }
+            case 5002: {
+                cfg.gapfill.max_gap = parse_size_arg_u64_(optarg, argc, argv, optind, "--max_gap");
+                break;
+            }
+            case 5003: {
+                cfg.gapfill.max_overlap = std::stod(optarg);
+                break;
+            }
+            case 5004: {
+                cfg.gapfill.min_overlap = parse_size_arg_u64_(optarg, argc, argv, optind, "--min_overlap");
+                break;
+            }
+            case 5005: {
+                cfg.gapfill.min_similarity = std::stod(optarg);
+                break;
+            }
+            case 5006: {
+                cfg.gapfill.max_discard = parse_size_arg_u64_(optarg, argc, argv, optind, "--max_discard");
+                break;
+            }
+            case 6001: {
+                cfg.gapfill.misasm_len = parse_size_arg_u64_(optarg, argc, argv, optind, "--misasm_len");
+                break;
+            }
+            case 6002: {
+                cfg.gapfill.min_jaccard = std::stod(optarg);
+                break;
+            }
+            case 6003: {
+                cfg.gapfill.misasm_haps = std::string(optarg) == "auto" ? 0 :
+                    parse_size_arg_u32_(optarg, argc, argv, optind, "--misasm_haps");
+                break;
+            }
+            case 6004: {
+                cfg.collapse.ctg_side_len = parse_size_arg_u32_(optarg, argc, argv, optind, "--ctg_side");
+                break;
+            }
+
+            case 7001: {
+                cfg.gapfill.dedup_similarity = std::stod(optarg);
+                break;
+            }
+            case 7002: {
+                cfg.gapfill.dedup_component = parse_size_arg_u64_(optarg, argc, argv, optind, "--dedup_component");
+                break;
+            }
+            case 8001: {
+                cfg.gapfill.mosaic_freq = std::stod(optarg);
+                break;
+            }
+            case 8002: {
+                cfg.gapfill.mosaic_flank = parse_size_arg_u64_(optarg, argc, argv, optind, "--mosaic_flank");
+                break;
+            }
+            case 9001: {
+                cfg.gapfill.haploid_overlap = std::stod(optarg);
+                break;
+            }
+            case 9002: {
+                cfg.gapfill.haploid_dup = std::stod(optarg);
+                break;
+            }
+
+            case 't': {
+                cfg.global.threads = std::max(1, std::stoi(optarg));
+                break;
+            }
+            case 'd': {
+                cfg.global.debug = true;
+                break;
+            }
+            case 'h': {
+                help_gapfill(argv);
+                std::exit(0);
+            }
+            case 'H': {
+                help_gapfill(argv, true);
+                std::exit(0);
+            }
+            default: {
+                help_gapfill(argv);
+                std::exit(1);
+            }
+        }
+    }
+
+    std::sort(cfg.gapfill.full_phase_samples.begin(), cfg.gapfill.full_phase_samples.end());
+    cfg.gapfill.full_phase_samples.erase(
+        std::unique(cfg.gapfill.full_phase_samples.begin(), cfg.gapfill.full_phase_samples.end()),
+        cfg.gapfill.full_phase_samples.end()
+    );
+
+    validate_and_print(argc, argv, cfg);
+    finalize_opt_cfg(cfg);
+    return cfg;
+}
+
+void help_clean(char** argv, bool advanced) {
+    HelpPrinter hp;
+    std::cerr
+        << "Usage: " << argv[0] << " " << argv[1] << " -g UTG.gfa -c CTG1.gfa CTG2.gfa [options]\n\n"
+        << "Remove weak UTG links using read components from contig GFAs (beta)\n";
+
+    hp.blank();
+
+    hp.section("Input/Output");
+    hp.line("-g, --gfa", "FILE", "input UTG GFA containing read A-lines");
+    hp.line("-c, --ctg", "FILE ...", "contig GFA file(s) used together to build read components");
+    hp.line("-p, --prefix", "STR", "output prefix [" + CleanOpts().prefix + "]");
+    hp.note(" * <prefix>.clean.{gfa,noseq.gfa,reads.tsv}");
+
+    hp.blank();
+
+    hp.section("Cleaning options");
+    hp.line("--min_reads", "INT", "remove a link only when INT or more labeled reads reach each end [" + std::to_string(CleanOpts().min_reads) + "]");
+    hp.line("--min_purity", "FLOAT", "and FLOAT of them come from one contig component, a different one at each end [" + format_double_(CleanOpts().min_purity) + "]");
+    hp.line("--min_comp_overlap", "FLOAT", "and those two components share less than FLOAT of the smaller one's unitigs [" + format_double_(CleanOpts().min_comp_overlap) + "]");
+
+    hp.blank();
+
+    hp.section("General options");
+    if (advanced) hp.line("-d, --debug", "", "debug mode (forces threads=1)");
+    hp.line("-h, --help", "", "show basic options");
+    hp.line("-H, --advanced", "", "show advanced options");
+
+    hp.blank();
+}
+
+AppConfig main_clean(int argc, char** argv) {
+    if (argc < 3) { help_clean(argv); std::exit(1); }
+
+    AppConfig cfg;
+    cfg.mode = ToolMode::clean;
+
+    const struct option long_opts[] = {
+        {"gfa",              required_argument, nullptr, 'g'},
+        {"ctg",              required_argument, nullptr, 'c'},
+        {"prefix",           required_argument, nullptr, 'p'},
+
+        {"min_reads",        required_argument, nullptr, 1001},
+        {"min_purity",       required_argument, nullptr, 1002},
+        {"min_comp_overlap", required_argument, nullptr, 1003},
+
+        {"debug",            no_argument,  nullptr, 'd'},
+        {"help",             no_argument,   nullptr, 'h'},
+        {"advanced",         no_argument,   nullptr, 'H'},
+        {0,0,0,0}
+    };
+    const char* short_opts = "g:c:p:dhH";
+
+    int idx = 0;
+    int c = 0;
+    while ((c = getopt_long(argc, argv, short_opts, long_opts, &idx)) != -1) {
+        switch (c) {
+            case 'g': {
+                cfg.clean.utg_file = optarg;
+                break;
+            }
+            case 'c':{
+                cfg.clean.ctg_files.emplace_back(optarg);
+                while (optind < argc && !is_flag_(argv[optind])) {
+                    cfg.clean.ctg_files.emplace_back(argv[optind++]);
+                }
+                break;
+            }
+            case 'p': {
+                cfg.clean.prefix = optarg;
+                break;
+            }
+
+            case 1001: {
+                cfg.clean.min_reads = static_cast<uint32_t>(std::stoul(optarg));
+                break;
+            }
+            case 1002: {
+                cfg.clean.min_purity = std::stod(optarg);
+                break;
+            }
+            case 1003: {
+                cfg.clean.min_comp_overlap = std::stod(optarg);
+                break;
+            }
+
+            case 'd': {
+                cfg.global.debug = true;
+                break;
+            }
+            case 'h': {
+                help_clean(argv);
+                std::exit(0);
+            }
+            case 'H': {
+                help_clean(argv, true);
+                std::exit(0);
+            }
+            default: {
+                help_clean(argv);
+                std::exit(1);
+            }
+        }
+    }
+
+    validate_and_print(argc, argv, cfg);
+    return cfg;
+}
+
+void help_file2map(char** argv) {
+    HelpPrinter hp;
+    std::cerr
+        << "Usage: " << argv[0] << " " << argv[1] << " -i FILE ... [options]\n\n"
+        << "Convert GFA or PAF files to .map files for liftover\n\n"
+        << "PAF input notes:\n"
+        << "  * For PAF input, generate PAF with minimap2 in 1-to-1 mode:\n"
+        << "    - minimap2 -t8 --eqx -cx asm5 --secondary=no reference.fa query.fa -o aln.paf\n"
+        << "  * IMPORTANT: reference and query sequence names must be different.\n"
+        << "    - For example, avoid using the same name like 'chr1' in both files.\n"
+        << "      Rename them to something like 'chr1_ref' and 'chr1_qry'.\n"
+        << "    - Sequence names must NOT contain ':', '-' or '+' characters,\n"
+        << "      to avoid confusion with map coordinate formats such as 'chr:beg-end+'.\n";
+
+    hp.blank();
+
+    hp.section("Input/Output");
+    hp.line("-i, --input", "FILE ...", "input PAF/GFA file(s)");
+    hp.line("-o, --output", "FILE", "output file name [stdout]");
+
+    hp.blank();
+
+    hp.section("PAF options");
+    hp.line("--all", "", "also use secondary and supplementary alignments (default: primary only)");
+    hp.line("--min_ali_len", "INT", "use PAF records of at least INT bp [" + format_size_arg_(File2mapOpts().min_ali_len) + "]");
+    hp.line("--min_mapq", "INT", "use PAF records with mapping quality at least INT (at most 60) [" + std::to_string(File2mapOpts().min_mapq) + "]");
+
+    hp.blank();
+
+    hp.section("General options");
+    hp.line("-h, --help", "", "show basic options");
+
+    hp.blank();
+}
+
+AppConfig main_file2map(int argc, char** argv) {
+    if (argc < 3) { help_file2map(argv); std::exit(1); }
+
+    AppConfig cfg;
+    cfg.mode = ToolMode::file2map;
+
+    const struct option long_opts[] = {
+        {"input",       required_argument, nullptr, 'i'},
+        {"output",      required_argument, nullptr, 'o'},
+
+        {"all",         no_argument,       nullptr, 1001},
+        {"min_ali_len", required_argument, nullptr, 1002},
+        {"min_mapq",    required_argument, nullptr, 1003},
+
+        {"help",        no_argument,       nullptr, 'h'},
+        {"advanced",    no_argument,       nullptr, 'H'},
+        {0,0,0,0}
+    };
+    const char* short_opts = "i:o:hH";
+
+    int idx = 0, c;
+    while ((c = getopt_long(argc, argv, short_opts, long_opts, &idx)) != -1) {
+        switch (c) {
+            case 'i': {
+                cfg.file2map.input_files.emplace_back(optarg);
+                while (optind < argc && !is_flag_(argv[optind])) {
+                    cfg.file2map.input_files.emplace_back(argv[optind]);
+                    ++optind;
+                }
+                break;
+            }
+            case 'o': {
+                cfg.file2map.output_file = optarg;
+                break;
+            }
+            case 1001: {
+                cfg.file2map.paf_primary_only = false;
+                break;
+            }
+            case 1002: {
+                cfg.file2map.min_ali_len = parse_size_arg_u32_(optarg, argc, argv, optind, "--min_ali_len");
+                break;
+            }
+            case 1003: {
+                cfg.file2map.min_mapq = std::atoi(optarg);
+                break;
+            }
+            case 'h':
+            case 'H': {
+                help_file2map(argv);
+                std::exit(0);
+            }
+            default: {
+                help_file2map(argv);
+                std::exit(1);
+            }
+        }
+    }
+
+    if (cfg.file2map.output_file.empty()) cfg.file2map.output_file = "-";
+
+    validate_and_print(argc, argv, cfg);
+
+    return cfg;
+}
+
+void help_mapq_boost(char** argv, bool advanced) {
+    HelpPrinter hp;
+    static const char* kTail =
+        "    | liftasm mapq_boost -m merge.map \\\n"
+        "    | samtools view -b -q 10 -o out.boost.bam\n";
+
+    std::cerr
+        << "Usage: " << argv[0] << " " << argv[1] << " -m FILE ... [options]\n\n"
+        << "Raise the MAPQ of alignments in regions that a coordinate map shows to be homologous\n\n"
+        << "Input requirements (IMPORTANT):\n"
+        << "  * All alignments must be present (primary + secondary).\n"
+        << "    This includes secondary alignments recorded as separate records\n"
+        << "    OR alternative hits recorded in tags (e.g. BWA's XA tag in the primary record).\n"
+        << "    In short, any competing alignment that causes the primary MAPQ to be low\n"
+        << "    (or zero) must be visible to this program, either as separate records or encoded in tags.\n"
+        << "  * All alignments of the same read must appear consecutively.\n"
+        << "    If your BAM/SAM comes directly from the aligner (without coordinate sorting),\n"
+        << "    records for the same read are usually already grouped together.\n"
+        << "    If unsure, run `samtools sort -n` (slower, more I/O).\n"
+        << "    Alternatively, add --name_check to make the program verify the order.\n\n"
+        << "Example pipeline:\n"
+        << "  # BWA\n"
+        << "  bwa mem HG002.hap1_hap2.fa read.1.fq.gz read.2.fq.gz \\\n"
+        << kTail
+        << "  # HISAT2\n"
+        << "  hisat2 -x INDEX -1 read.1.fq.gz -2 read.2.fq.gz \\\n"
+        << kTail
+        << "  # STAR\n"
+        << "  STAR --genomeDir ./ --readFilesIn read.1.fq.gz read.2.fq.gz --readFilesCommand zcat \\\n"
+        << "       --outSAMtype BAM Unsorted --outStd BAM_Unsorted \\\n"
+        << kTail
+        << "  # minimap2 (Pore-C; large -N required due to many secondary alignments)\n"
+        << "  minimap2 -ax map-ont -N 1000 HG002.hap1_hap2.fa pore-c.fq.gz \\\n"
+        << kTail;
+
+    hp.blank();
+
+    hp.section("Input/Output");
+    hp.line("-m, --map", "FILE ...", "coordinate map file(s) from collapse, file2map or deoverlap");
+    hp.line("-i, --in", "FILE", "input SAM/BAM [stdin]");
+    hp.line("-o, --out", "FILE", "output SAM/BAM [stdout]");
+    hp.line("-g, --genome", "FILE", "genome FASTA, to find restriction sites (optional)");
+    hp.note(" * filter alignments for enzyme-cut data, e.g. Hi-C, Pore-C, CiFi");
+
+    hp.blank();
+
+    hp.section("Boost options");
+    if (advanced) hp.line("--batch", "INT", "process about INT alignment records per batch [" + std::to_string(MapqBoostOpts().batch_size) + "]");
+    hp.line("--mapq_low", "INT", "raise only alignments with MAPQ at most INT (max 255) [" + std::to_string(int(MapqBoostOpts().mapq_low)) + "]");
+    hp.line("--mapq_cap", "INT", "raise MAPQ to at most INT (max 255) [" + std::to_string(int(MapqBoostOpts().mapq_cap)) + "]");
+    hp.line("--name_check", "", "check that the input is grouped by read name");
+
+    hp.blank();
+
+    hp.section("Liftover options");
+    help_lift_options_(hp, MapqBoostOpts().lift, advanced, true);
+
+    hp.blank();
+
+    hp.section("Subgrouping options");
+    hp.line("--sub_ovlp_frac", "FLOAT", "group alignments that overlap by at least FLOAT on the read [" + format_double_(MapqBoostOpts().sub_ovlp_frac) + "]");
+    hp.note(" * alignments overlapping the same read region are evaluated together");
+
+    if (advanced) {
+        hp.blank();
+        hp.section("Scoring options (ranking the alignments of a group)");
+        hp.line("--scale_mapq", "FLOAT", "scale of the MAPQ term [" + format_double_(MapqBoostOpts().scale_mapq) + "]");
+        hp.line("--scale_rs", "FLOAT", "scale of the restriction-site distance term [" + format_double_(MapqBoostOpts().scale_rs) + "]");
+        hp.line("--scale_as", "FLOAT", "scale of the AS term [" + format_double_(MapqBoostOpts().scale_as) + "]");
+        hp.line("--scale_ml", "FLOAT", "scale of the match-length term [" + format_double_(MapqBoostOpts().scale_ml) + "]");
+        hp.line("--scale_nm", "FLOAT", "scale of the NM term [" + format_double_(MapqBoostOpts().scale_nm) + "]");
+        hp.line("--weight_mapq", "FLOAT", "weight of the MAPQ term [" + format_double_(MapqBoostOpts().weight_mapq) + "]");
+        hp.line("--weight_rs", "FLOAT", "weight of the restriction-site term [" + format_double_(MapqBoostOpts().weight_rs) + "]");
+        hp.line("--weight_as", "FLOAT", "weight of the AS term [" + format_double_(MapqBoostOpts().weight_as) + "]");
+        hp.line("--weight_ml", "FLOAT", "weight of the match-length term [" + format_double_(MapqBoostOpts().weight_ml) + "]");
+        hp.line("--weight_nm", "FLOAT", "weight of the NM penalty [" + format_double_(MapqBoostOpts().weight_nm) + "]");
+        hp.line("--close_as_eps", "FLOAT", "alignments whose AS differ by at most FLOAT (relative) count as tied [" + format_double_(MapqBoostOpts().close_as_eps) + "]");
+    }
+
+    hp.blank();
+
+    hp.section("Restriction-site options (optional)");
+    hp.line("-e, --enzyme", "STR ...", "enzyme sites, with the cut marked '^'");
+    hp.note(" * e.g. G^AATTC  A^AGCTT  G^ANTC");
+    hp.line("--rc", "", "scan reverse-complement motifs");
+
+    hp.blank();
+
+    hp.section("General options");
+    hp.line("-t, --threads", "INT", "number of threads [" + std::to_string(GlobalOpts().threads) + "]");
+    hp.line("--io_threads", "INT", "HTS I/O threads [" + std::to_string(GlobalOpts().IOthreads) + "]");
+    if (advanced) hp.line("-d, --debug", "", "debug mode (forces threads=1)");
+    hp.line("-h, --help", "", "show basic options");
+    hp.line("-H, --advanced", "", "show advanced options");
+
+    hp.blank();
+}
+
+AppConfig main_mapq_boost(int argc, char** argv) {
+    if (argc < 3) { help_mapq_boost(argv); std::exit(1); }
+
+    AppConfig cfg;
+    cfg.mode = ToolMode::mapq_boost;
+
+    const struct option long_opts[] = {
+        {"map",             required_argument, nullptr, 'm'},
+        {"in",              required_argument, nullptr, 'i'},
+        {"out",             required_argument, nullptr, 'o'},
+        {"genome",          required_argument, nullptr, 'g'},
+
+        {"batch",           required_argument, nullptr, 1001},
+        {"mapq_low",        required_argument, nullptr, 1002},
+        {"mapq_cap",        required_argument, nullptr, 1003},
+        {"name_check",      no_argument,       nullptr, 1004},
+
+        {"lift_hops",       required_argument, nullptr, 2001},
+        {"lift_branch",     required_argument, nullptr, 2002},
+        {"lift_min_len",    required_argument, nullptr, 2003},
+        {"lift_min_frac",   required_argument, nullptr, 2004},
+        {"lift_max_steps",  required_argument, nullptr, 2005},
+
+        {"sub_ovlp_frac",   required_argument, nullptr, 3001},
+        {"scale_mapq",      required_argument, nullptr, 3002},
+        {"scale_rs",        required_argument, nullptr, 3003},
+        {"scale_as",        required_argument, nullptr, 3004},
+        {"scale_ml",        required_argument, nullptr, 3005},
+        {"scale_nm",        required_argument, nullptr, 3006},
+        {"weight_mapq",     required_argument, nullptr, 3007},
+        {"weight_rs",       required_argument, nullptr, 3008},
+        {"weight_as",       required_argument, nullptr, 3009},
+        {"weight_ml",       required_argument, nullptr, 3010},
+        {"weight_nm",       required_argument, nullptr, 3011},
+        {"close_as_eps",    required_argument, nullptr, 3012},
+
+        {"enzyme",          required_argument, nullptr, 'e'},
+        {"rc",              no_argument,       nullptr, 4001},
+
+        {"threads",         required_argument, nullptr, 't'},
+        {"io_threads",      required_argument, nullptr, 5001},
+        {"debug",           no_argument,       nullptr, 'd'},
+        {"help",            no_argument,       nullptr, 'h'},
+        {"advanced",        no_argument,       nullptr, 'H'},
+        {0,0,0,0}
+    };
+    const char* short_opts = "m:i:o:g:e:t:dhH";
+
+    int idx = 0, c;
+    while ((c = getopt_long(argc, argv, short_opts, long_opts, &idx)) != -1) {
+        switch (c) {
+            case 'm': {
+                cfg.homq.mapFiles.emplace_back(optarg);
+                while (optind < argc && !is_flag_(argv[optind])) {
+                    cfg.homq.mapFiles.emplace_back(argv[optind]);
+                    ++optind;
+                }
+                break;
+            }
+            case 'i': {
+                cfg.homq.in_bam = optarg;
+                break;
+            }
+            case 'o': {
+                cfg.homq.out_bam = optarg;
+                break;
+            }
+            case 'g': {
+                cfg.ressit.genome_file = optarg;
+                break;
+            }
+
+            case 1001: {
+                cfg.homq.batch_size = parse_size_arg_u32_(optarg, argc, argv, optind, "--batch");
+                break;
+            }
+            case 1002: {
+                cfg.homq.mapq_low = (uint8_t)std::clamp(std::atoi(optarg), 0, 255);
+                break;
+            }
+            case 1003: {
+                cfg.homq.mapq_cap = (uint8_t)std::clamp(std::atoi(optarg), 0, 255);
+                break;
+            }
+            case 1004: {
+                cfg.homq.name_check = true;
+                break;
+            }
+
+            case 2001: {
+                cfg.homq.lift.hops = std::max(1, std::atoi(optarg));
+                break;
+            }
+            case 2002: {
+                cfg.homq.lift.branch = parse_size_arg_u32_(optarg, argc, argv, optind, "--lift_branch");
+                break;
+            }
+            case 2003: {
+                cfg.homq.lift.min_len = parse_size_arg_u32_(optarg, argc, argv, optind, "--lift_min_len");
+                break;
+            }
+            case 2004: {
+                cfg.homq.lift.min_frac = std::max(0.0, std::atof(optarg));
+                break;
+            }
+            case 2005: {
+                cfg.homq.lift.max_steps = parse_size_arg_u32_(optarg, argc, argv, optind, "--lift_max_steps");
+                break;
+            }
+
+            case 3001: {
+                cfg.homq.sub_ovlp_frac = std::max(0.0, std::atof(optarg));
+                break;
+            }
+            case 3002: {
+                cfg.homq.scale_mapq = std::max(1.0, std::atof(optarg));
+                break;
+            }
+            case 3003: {
+                cfg.homq.scale_rs = std::max(1.0, std::atof(optarg));
+                break;
+            }
+            case 3004: {
+                cfg.homq.scale_as = std::max(1.0, std::atof(optarg));
+                break;
+            }
+            case 3005: {
+                cfg.homq.scale_ml = std::max(1.0, std::atof(optarg));
+                break;
+            }
+            case 3006: {
+                cfg.homq.scale_nm = std::max(1.0, std::atof(optarg));
+                break;
+            }
+            case 3007: {
+                cfg.homq.weight_mapq = std::max(1.0, std::atof(optarg));
+                break;
+            }
+            case 3008: {
+                cfg.homq.weight_rs = std::max(1.0, std::atof(optarg));
+                break;
+            }
+            case 3009: {
+                cfg.homq.weight_as = std::max(1.0, std::atof(optarg));
+                break;
+            }
+            case 3010: {
+                cfg.homq.weight_ml = std::max(1.0, std::atof(optarg));
+                break;
+            }
+            case 3011: {
+                cfg.homq.weight_nm = std::max(1.0, std::atof(optarg));
+                break;
+            }
+            case 3012: {
+                cfg.homq.close_as_eps = std::max(1e-6, std::atof(optarg));
+                break;
+            }
+
+            case  'e': {
+                cfg.ressit.enzymes.emplace_back(optarg);
+                while (optind < argc && !is_flag_(argv[optind])) {
+                    cfg.ressit.enzymes.emplace_back(argv[optind]);
+                    ++optind;
+                }
+                break;
+            }
+            case 4001: {
+                cfg.ressit.scan_revcomp = true;
+                break;
+            }
+
+            case 't': {
+                cfg.global.threads = std::max(1, std::atoi(optarg));
+                break;
+            }
+            case 5001: {
+                cfg.global.IOthreads = std::max(1, std::atoi(optarg));
+                break;
+            }
+            case 'd': {
+                cfg.global.debug = true;
+                break;
+            }
+            case 'h': {
+                help_mapq_boost(argv);
+                std::exit(0);
+            }
+            case 'H': {
+                help_mapq_boost(argv, true);
+                std::exit(0);
+            }
+            default: {
+                help_mapq_boost(argv);
+                std::exit(1);
+            }
+        }
+    }
+
+    if (cfg.homq.in_bam.empty())  cfg.homq.in_bam  = "-";
+    if (cfg.homq.out_bam.empty()) cfg.homq.out_bam = "-";
+
+    validate_and_print(argc, argv, cfg);
+
+    return cfg;
+}
+
+void help_liftover(char** argv, bool advanced) {
+    HelpPrinter hp;
+    std::cerr
+        << "Usage: " << argv[0] << " " << argv[1] << " -m FILE ... -b FILE [options]\n\n"
+        << "Lift BED intervals over with .map files from collapse, file2map or deoverlap\n";
+
+    hp.blank();
+
+    hp.section("Input/Output");
+    hp.line("-m, --map", "FILE ...", "coordinate map file(s) from collapse, file2map or deoverlap");
+    hp.line("--paf", "FILE", "PAF to help the liftover (optional)");
+    hp.line("-b, --bed", "FILE", "BED file to lift over; not needed with --check");
+    hp.line("-o, --output", "FILE", "output file name [stdout]");
+    hp.line("-r, --ref", "FILE", "FASTA/FASTQ of the source and target contigs; needed with --check");
+
+    hp.blank();
+
+    hp.section("Map options");
+    hp.line("--regex", "STR", "keep only hits whose contig name matches STR");
+    hp.note(" * \"h\\d+tg\" to match h1tg, h2tg, ...");
+    hp.line("--min_frac", "FLOAT", "lift an interval only when at least FLOAT of it maps [" + format_double_(LiftoverOpts().min_frac) + "]");
+    if (advanced) {
+        hp.line("--flank_win", "INT", "search out from each BED end INT bp at a time, for insertions [" + format_size_arg_(LiftoverOpts().flank_win) + "]");
+        hp.line("--max_flank", "INT", "extend at most INT bp around the BED ends for insertions [" + format_size_arg_(LiftoverOpts().max_flank) + "]");
+        hp.line("--max_gap", "INT", "call an insertion when the two gaps differ by at most INT bp [" + format_size_arg_(LiftoverOpts().max_gap) + "]");
+        hp.line("--max_hit", "INT", "keep at most INT insertion-spanning results per interval [" + std::to_string(LiftoverOpts().max_hit) + "]");
+    }
+
+    hp.blank();
+
+    hp.section("PAF options");
+    hp.line("--min_ali_len", "INT", "use PAF records of at least INT bp [" + format_size_arg_(LiftoverOpts().min_ali_len) + "]");
+    hp.line("--min_mapq", "INT", "use PAF records with mapping quality at least INT (at most 60) [" + std::to_string(LiftoverOpts().min_mapq) + "]");
+
+    hp.blank();
+
+    hp.section("Check options");
+    hp.line("--check", "", "check the sequence of the lifted intervals; needs -r");
+    if (advanced) {
+        hp.line("--check_win", "INT", "check windows of INT bp [" + format_size_arg_(LiftoverOpts().check_win) + "]");
+        hp.line("--check_step", "INT", "one window every INT bp [" + format_size_arg_(LiftoverOpts().check_step) + "]");
+        hp.line("--max_examples", "INT", "report at most INT examples [" + std::to_string(LiftoverOpts().max_examples) + "]");
+    }
+    hp.blank();
+
+    hp.section("Liftover options");
+    help_lift_options_(hp, LiftoverOpts().lift, advanced, true);
+
+    hp.blank();
+
+    hp.section("General options");
+    hp.line("-t, --threads", "INT", "number of threads [" + std::to_string(GlobalOpts().threads) + "]");
+    hp.line("-h, --help", "", "show basic options");
+    hp.line("-H, --advanced", "", "show advanced options");
+
+    hp.blank();
+}
+
+AppConfig main_liftover(int argc, char** argv) {
+    if (argc < 3) { help_liftover(argv); std::exit(1); }
+
+    AppConfig cfg;
+    cfg.mode = ToolMode::liftover;
+
+    const struct option long_opts[] = {
+        {"map",            required_argument, nullptr, 'm'},
+        {"paf",            required_argument, nullptr, 0001},
+        {"bed",            required_argument, nullptr, 'b'},
+        {"output",         required_argument, nullptr, 'o'},
+        {"ref",            required_argument, nullptr, 'r'},
+
+        {"regex",          required_argument, nullptr, 1001},
+        {"min_frac",       required_argument, nullptr, 1002},
+        {"flank_win",      required_argument, nullptr, 1003},
+        {"max_flank",      required_argument, nullptr, 1004},
+        {"max_gap",        required_argument, nullptr, 1005},
+        {"max_hit",        required_argument, nullptr, 1006},
+
+        {"min_ali_len",    required_argument, nullptr, 2001},
+        {"min_mapq",       required_argument, nullptr, 2002},
+
+        {"check",          no_argument,       nullptr, 3001},
+        {"check_win",      required_argument, nullptr, 3003},
+        {"check_step",     required_argument, nullptr, 3004},
+        {"max_examples",   required_argument, nullptr, 3002},
+
+        {"lift_hops",      required_argument, nullptr, 4001},
+        {"lift_branch",    required_argument, nullptr, 4002},
+        {"lift_min_len",   required_argument, nullptr, 4003},
+        {"lift_min_frac",  required_argument, nullptr, 4004},
+        {"lift_max_steps", required_argument, nullptr, 4005},
+
+        {"threads",        required_argument, nullptr, 't'},
+        {"help",           no_argument,       nullptr, 'h'},
+        {"advanced",       no_argument,       nullptr, 'H'},
+        {0,0,0,0}
+    };
+    const char* short_opts = "m:b:o:r:t:hH";
+
+    int idx = 0, c;
+    while ((c = getopt_long(argc, argv, short_opts, long_opts, &idx)) != -1) {
+        switch (c) {
+            case 'm': {
+                cfg.liftover.mapFiles.emplace_back(optarg);
+                while (optind < argc && !is_flag_(argv[optind])) {
+                    cfg.liftover.mapFiles.emplace_back(argv[optind]);
+                    ++optind;
+                }
+                break;
+            }
+            case 0001: {
+                cfg.liftover.pafFile = optarg;
+                break;
+            }
+            case 'b': {
+                cfg.liftover.bedFile = optarg;
+                break;
+            }
+            case 'o': {
+                cfg.liftover.outFile = optarg;
+                break;
+            }
+            case 'r': {
+                cfg.liftover.referenceFile = optarg;
+                break;
+            }
+
+            case 1001: {
+                cfg.liftover.regex = optarg;
+                break;
+            }
+            case 1002: {
+                cfg.liftover.min_frac = std::max(0.0, std::min(1.0, std::atof(optarg)));
+                break;
+            }
+            case 1003: {
+                cfg.liftover.flank_win = parse_size_arg_u32_(optarg, argc, argv, optind, "--flank_win");
+                break;
+            }
+            case 1004: {
+                cfg.liftover.max_flank = parse_size_arg_u32_(optarg, argc, argv, optind, "--max_flank");
+                break;
+            }
+            case 1005: {
+                cfg.liftover.max_gap = parse_size_arg_u32_(optarg, argc, argv, optind, "--max_gap");
+                break;
+            }
+            case 1006: {
+                cfg.liftover.max_hit = parse_size_arg_u16_(optarg, argc, argv, optind, "--max_hit");
+                break;
+            }
+
+            case 2001: {
+                cfg.liftover.min_ali_len = parse_size_arg_u32_(optarg, argc, argv, optind, "--min_ali_len");
+                break;
+            }
+            case 2002: {
+                cfg.liftover.min_mapq = parse_size_arg_u32_(optarg, argc, argv, optind, "--min_mapq");
+                break;
+            }
+
+            case 3001: {
+                cfg.liftover.do_check = true;
+                break;
+            }
+            case 3003: {
+                cfg.liftover.check_win = parse_size_arg_u32_(optarg, argc, argv, optind, "--check_win");
+                break;
+            }
+            case 3004: {
+                cfg.liftover.check_step = parse_size_arg_u32_(optarg, argc, argv, optind, "--check_step");
+                break;
+            }
+            case 3002: {
+                cfg.liftover.max_examples = parse_size_arg_u32_(optarg, argc, argv, optind, "--max_examples");
+                break;
+            }
+
+            case 4001: {
+                cfg.liftover.lift.hops = std::max(1, std::atoi(optarg));
+                break;
+            }
+            case 4002: {
+                cfg.liftover.lift.branch = parse_size_arg_u32_(optarg, argc, argv, optind, "--lift_branch");
+                break;
+            }
+            case 4003: {
+                cfg.liftover.lift.min_len = parse_size_arg_u32_(optarg, argc, argv, optind, "--lift_min_len");
+                break;
+            }
+            case 4004: {
+                cfg.liftover.lift.min_frac = std::max(0.0, std::atof(optarg));
+                break;
+            }
+            case 4005: {
+                cfg.liftover.lift.max_steps = parse_size_arg_u32_(optarg, argc, argv, optind, "--lift_max_steps");
+                break;
+            }
+
+            case 't': {
+                cfg.global.threads = std::max(1, std::stoi(optarg));
+                break;
+            }
+            case 'h': {
+                help_liftover(argv);
+                std::exit(0);
+            }
+            case 'H': {
+                help_liftover(argv, true);
+                std::exit(0);
+            }
+            default: {
+                help_liftover(argv);
+                std::exit(1);
+            }
+        }
+    }
+
+    if (cfg.liftover.outFile.empty())  cfg.liftover.outFile = "-";
+
+    validate_and_print(argc, argv, cfg);
+
+    return cfg;
+}
+
+void help_stat(char** argv) {
+    HelpPrinter hp;
+    std::cerr
+        << "Usage: " << argv[0] << " " << argv[1] << " -g FILE ...\n\n"
+        << "Collect statistics about GFA file\n";
+
+    hp.blank();
+
+    hp.section("Input/Output");
+    hp.line("-g, --gfa", "FILE ...", "input GFA file(s)");
+
+    hp.blank();
+
+    hp.section("General options");
+    hp.line("-h, --help", "", "show basic options");
+
+    hp.blank();
+}
+
+AppConfig main_stat(int argc, char** argv) {
+    if (argc < 3) { help_stat(argv); std::exit(1); }
+
+    AppConfig cfg;
+    cfg.mode = ToolMode::stat;
+
+    const struct option long_opts[] = {
+        {"gfa",      required_argument, nullptr, 'g'},
+
+        {"help",     no_argument,       nullptr, 'h'},
+        {"advanced", no_argument,       nullptr, 'H'},
+        {0,0,0,0}
+    };
+    const char* short_opts = "g:hH";
+
+    int idx = 0, c;
+    while ((c = getopt_long(argc, argv, short_opts, long_opts, &idx)) != -1) {
+        switch (c) {
+            case 'g': {
+                cfg.stat.gfaFiles.emplace_back(optarg);
+                while (optind < argc && !is_flag_(argv[optind])) {
+                    cfg.stat.gfaFiles.emplace_back(argv[optind]);
+                    ++optind;
+                }
+                break;
+            }
+
+            case 'h':
+            case 'H': {
+                help_stat(argv);
+                std::exit(0);
+            }
+            default: {
+                help_stat(argv);
+                std::exit(1);
+            }
+        }
+    }
+
+    validate_and_print(argc, argv, cfg);
+
+    return cfg;
+}
+
+void help_seq(char** argv) {
+    HelpPrinter hp;
+    std::cerr
+        << "Usage: " << argv[0] << " " << argv[1] << " -g FILE ... -p FILE [options]\n\n"
+        << "Extract sequences for compact marker paths or open walks (one record per line)\n";
+
+    hp.blank();
+
+    hp.section("Input/Output");
+    hp.line("-g, --gfa", "FILE ...", "input GFA file(s)");
+    hp.line("-p, --path", "FILE", "text file of paths/open walks (one per line)");
+    hp.note(" * path format: '>S1<S2>S3' or 'S1+,S2-,S3+'");
+    hp.note(" * open-walk format: 'S1<TAB>+/-<TAB>LEN'");
+    hp.line("-o, --output", "FILE", "output file, fasta format [stdout]");
+
+    hp.blank();
+
+    hp.section("General options");
+    hp.line("-h, --help", "", "show basic options");
+
+    hp.blank();
+}
+
+AppConfig main_seq(int argc, char** argv) {
+    if (argc < 3) { help_seq(argv); std::exit(1); }
+
+    AppConfig cfg;
+    cfg.mode = ToolMode::seq;
+
+    const struct option long_opts[] = {
+        {"gfa",       required_argument, nullptr, 'g'},
+        {"path",      required_argument, nullptr, 'p'},
+        {"output",    required_argument, nullptr, 'o'},
+
+        {"help",      no_argument,       nullptr, 'h'},
+        {"advanced",  no_argument,       nullptr, 'H'},
+        {0,0,0,0}
+    };
+    const char* short_opts = "g:p:o:hH";
+
+    int idx = 0, c;
+    while ((c = getopt_long(argc, argv, short_opts, long_opts, &idx)) != -1) {
+        switch (c) {
+            case 'g': {
+                cfg.seq.gfaFiles.emplace_back(optarg);
+                while (optind < argc && !is_flag_(argv[optind])) {
+                    cfg.seq.gfaFiles.emplace_back(argv[optind]);
+                    ++optind;
+                }
+                break;
+            }
+            case 'p': {
+                cfg.seq.pathFile = optarg;
+                break;
+            }
+            case 'o': {
+                cfg.seq.outFile = optarg;
+                break;
+            }
+
+            case 'h':
+            case 'H': {
+                help_seq(argv);
+                std::exit(0);
+            }
+            default: {
+                help_seq(argv);
+                std::exit(1);
+            }
+        }
+    }
+
+    validate_and_print(argc, argv, cfg);
+
+    return cfg;
+}
+
+void help_bubble(char** argv, bool advanced) {
+    HelpPrinter hp;
+    std::cerr
+        << "Usage: " << argv[0] << " " << argv[1] << " -g FILE ... [options]\n\n"
+        << "Find bubbles in GFA graphs and write them as GFA, and as VCF with --write_vcf\n";
+
+    hp.blank();
+
+    hp.section("Input/Output");
+    hp.line("-g, --gfa", "FILE ...", "input GFA file(s)");
+    hp.line("-n, --name", "STR ...", "sample names");
+    hp.note(" * default: liftasm SN tags, else file name prefixes");
+    hp.line("-p, --prefix", "STR", "output prefix [" + BubbleOpts().out_prefix + "]");
+    hp.note(" * <prefix>.bubbles.{gfa,noseq.gfa,vcf}");
+    hp.line("--write_vcf", "", "also write the bubbles as VCF");
+    hp.line("--ref", "FILE", "reference FASTA for the REF alleles of the VCF");
+    hp.line("--paf", "FILE", "contig-to-reference PAF, to give the VCF reference positions");
+    hp.note(" * must contain cg tag; e.g. minimap2 -cx asm5 ref.fa ctg.fa > aln.paf");
+    hp.line("--min_mapq", "INT", "use PAF records with mapping quality at least INT [" + std::to_string(BubbleOpts().min_mapq) + "]");
+    hp.line("--min_ali_len", "INT", "use PAF records of at least INT bp [" + format_size_arg_(BubbleOpts().min_ali_len) + "]");
+
+    hp.blank();
+
+    hp.section("Mosaic mutation options");
+    hp.line("--mosaic_freq", "FLOAT", "an ALT allele carried by at most FLOAT of the tissues is mosaic [" + format_double_(BubbleOpts().mosaic_freq) + "]");
+
+    hp.blank();
+
+    hp.section("Bubble options");
+    if (advanced) hp.line("--max_depth", "INT", "walk at most INT nodes inside one bubble [" + std::to_string(BubbleOpts().max_depth) + "]");
+    hp.line("--max_paths", "INT|auto", "keep at most INT paths per bubble [auto]");
+    hp.note(" * auto: two per sample in the graph, at least 20");
+    if (advanced) hp.line("--max_states", "INT", "stop searching a bubble after INT search steps [" + std::to_string(BubbleOpts().max_states) + "]");
+    hp.line("--path_sim", "FLOAT", "merge paths at least FLOAT similar into one allele [" + format_double_(BubbleOpts().path_sim) + "]");
+    if (advanced) hp.line("--stall_rounds", "INT", "stop searching a bubble after INT rounds find no new path [" + std::to_string(BubbleOpts().stall_round_limit) + "]");
+    hp.line("--min_bubble_len", "INT", "write only bubbles of at least INT bp; 0 writes all [" + format_size_arg_(BubbleOpts().min_bubble_len) + "]");
+    hp.line("--min_bubble_nodes", "INT", "write only bubbles of at least INT nodes; 0 writes all [" + std::to_string(BubbleOpts().min_bubble_nodes) + "]");
+    hp.line("--keep_nested", "", "also write bubbles inside larger ones");
+    if (advanced) {
+        hp.line("--no_cx", "", "do not flag complex regions (CX:i:1)");
+        hp.line("--cx_branch_deg", "INT", "nodes with at least INT links count as branches [" + std::to_string(BubbleOpts().cx_branch_degree) + "]");
+        hp.line("--cx_hub_deg", "INT", "nodes with at least INT links count as hubs [" + std::to_string(BubbleOpts().cx_hub_degree) + "]");
+        hp.line("--cx_min_nodes", "INT", "a complex region has at least INT nodes [" + std::to_string(BubbleOpts().cx_min_nodes) + "]");
+        hp.line("--cx_min_branches", "INT", "a complex region has at least INT branches [" + std::to_string(BubbleOpts().cx_min_branches) + "]");
+
+        hp.blank();
+
+        hp.section("Homologous path options");
+        hp.line("--same_sim", "FLOAT", "two paths leaving one node are homologous when at least FLOAT similar [" + format_double_(BubbleOpts().same_sim) + "]");
+        hp.line("--same_len", "INT", "and when each is at least INT bp [" + format_size_arg_(BubbleOpts().same_min_len) + "]");
+        hp.line("--diff_src_len", "INT", "compare paths from two start nodes only when both are at least INT bp [" + format_size_arg_(BubbleOpts().diff_min_src) + "]");
+        hp.line("--diff_sim", "FLOAT", "two paths from two start nodes are homologous when at least FLOAT similar [" + format_double_(BubbleOpts().diff_sim) + "]");
+        hp.line("--diff_len", "INT", "and when each is at least INT bp [" + format_size_arg_(BubbleOpts().diff_min_len) + "]");
+        hp.line("--homo_paths", "INT", "search at most INT paths from each start node [" + std::to_string(BubbleOpts().homo_paths) + "]");
+        hp.line("--homo_k", "INT", "k-mer length of the minimizers comparing paths [" + std::to_string(BubbleOpts().homo_k) + "]");
+        hp.line("--homo_w", "INT", "window of those minimizers [" + std::to_string(BubbleOpts().homo_w) + "]");
+        hp.line("--homo_extend", "INT", "extend paths by INT bp per round [" + format_size_arg_(BubbleOpts().homo_extend) + "]");
+        hp.line("--homo_bits", "INT", "size of each path sketch in bits [" + std::to_string(BubbleOpts().homo_bits) + "]");
+        hp.line("--homo_hashes", "INT", "hash functions per path sketch [" + std::to_string(BubbleOpts().homo_hashes) + "]");
+    }
+
+    hp.blank();
+
+    hp.section("General options");
+    hp.line("-t, --threads", "INT", "number of threads [" + std::to_string(GlobalOpts().threads) + "]");
+    if (advanced) hp.line("-d, --debug", "", "debug mode (forces threads=1)");
+    hp.line("-h, --help", "", "show basic options");
+    hp.line("-H, --advanced", "", "show advanced options");
+
+    hp.blank();
+}
+
+AppConfig main_bubble(int argc, char** argv) {
+    if (argc < 3) { help_bubble(argv); std::exit(1); }
+
+    AppConfig cfg;
+    cfg.mode = ToolMode::bubble;
+
+    const struct option long_opts[] = {
+        {"gfa",             required_argument, nullptr, 'g'},
+        {"name",            required_argument, nullptr, 'n'},
+        {"prefix",          required_argument, nullptr, 'p'},
+        {"write_vcf",       no_argument,       nullptr, 0001},
+        {"ref",             required_argument, nullptr, 0002},
+        {"paf",             required_argument, nullptr, 0003},
+        {"min_mapq",        required_argument, nullptr, 0004},
+        {"min_ali_len",     required_argument, nullptr, 0005},
+        {"mosaic_freq",     required_argument, nullptr, 0006},
+
+        {"max_depth",       required_argument, nullptr, 1001},
+        {"max_paths",       required_argument, nullptr, 1002},
+        {"max_states",      required_argument, nullptr, 1003},
+        {"path_sim",        required_argument, nullptr, 1004},
+        {"stall_rounds",    required_argument, nullptr, 1005},
+        {"min_bubble_len",  required_argument, nullptr, 1006},
+        {"min_bubble_nodes",required_argument, nullptr, 1007},
+        {"keep_nested",     no_argument,       nullptr, 1008},
+        {"no_cx",           no_argument,       nullptr, 1009},
+        {"cx_branch_deg",   required_argument, nullptr, 1010},
+        {"cx_hub_deg",      required_argument, nullptr, 1011},
+        {"cx_min_nodes",    required_argument, nullptr, 1012},
+        {"cx_min_branches", required_argument, nullptr, 1013},
+
+        {"same_sim",        required_argument, nullptr, 2001},
+        {"same_len",        required_argument, nullptr, 2002},
+        {"diff_src_len",    required_argument, nullptr, 2003},
+        {"diff_sim",        required_argument, nullptr, 2004},
+        {"diff_len",        required_argument, nullptr, 2005},
+        {"homo_paths",      required_argument, nullptr, 2006},
+        {"homo_k",          required_argument, nullptr, 2007},
+        {"homo_w",          required_argument, nullptr, 2008},
+        {"homo_extend",     required_argument, nullptr, 2009},
+        {"homo_bits",       required_argument, nullptr, 2010},
+        {"homo_hashes",     required_argument, nullptr, 2011},
+
+        {"threads",         required_argument, nullptr, 't'},
+        {"debug",           no_argument,       nullptr, 'd'},
+        {"help",            no_argument,       nullptr, 'h'},
+        {"advanced",        no_argument,       nullptr, 'H'},
+        {0,0,0,0}
+    };
+    const char* short_opts = "g:n:p:t:dhH";
+
+    int idx = 0, c;
+    while ((c = getopt_long(argc, argv, short_opts, long_opts, &idx)) != -1) {
+        switch (c) {
+            case 'g': {
+                cfg.bubble.gfaFiles.emplace_back(optarg);
+                while (optind < argc && !is_flag_(argv[optind])) {
+                    cfg.bubble.gfaFiles.emplace_back(argv[optind]);
+                    ++optind;
+                }
+                break;
+            }
+            case 'n': {
+                cfg.bubble.gfaNames.emplace_back(optarg);
+                while (optind < argc && !is_flag_(argv[optind])) {
+                    cfg.bubble.gfaNames.emplace_back(argv[optind]);
+                    ++optind;
+                }
+                break;
+            }
+            case 'p': {
+                cfg.bubble.out_prefix = optarg;
+                break;
+            }
+            case 0001: {
+                cfg.bubble.write_vcf = true;
+                break;
+            }
+            case 0002: {
+                cfg.bubble.ref_file = optarg;
+                break;
+            }
+            case 0003: {
+                cfg.bubble.paf_file = optarg;
+                break;
+            }
+            case 0004: {
+                cfg.bubble.min_mapq = parse_size_arg_u32_(optarg, argc, argv, optind, "--min_mapq");
+                break;
+            }
+            case 0005: {
+                cfg.bubble.min_ali_len = parse_size_arg_u32_(optarg, argc, argv, optind, "--min_ali_len");
+                break;
+            }
+            case 0006: {
+                cfg.bubble.mosaic_freq = std::stod(optarg);
+                break;
+            }
+
+            case 1001: {
+                cfg.bubble.max_depth = parse_size_arg_u32_(optarg, argc, argv, optind, "--max_depth");
+                break;
+            }
+            case 1002: {
+                cfg.bubble.max_paths = std::string(optarg) == "auto" ? 0 : parse_size_arg_u16_(optarg, argc, argv, optind, "--max_paths");
+                break;
+            }
+            case 1003: {
+                cfg.bubble.max_states = parse_size_arg_u64_(optarg, argc, argv, optind, "--max_states");
+                break;
+            }
+            case 1004: {
+                cfg.bubble.path_sim = std::stod(optarg);
+                break;
+            }
+            case 1005: {
+                cfg.bubble.stall_round_limit = parse_size_arg_u32_(optarg, argc, argv, optind, "--stall_rounds");
+                break;
+            }
+            case 1006: {
+                cfg.bubble.min_bubble_len = parse_size_arg_u32_(optarg, argc, argv, optind, "--min_bubble_len");
+                break;
+            }
+            case 1007: {
+                cfg.bubble.min_bubble_nodes = parse_size_arg_u32_(optarg, argc, argv, optind, "--min_bubble_nodes");
+                break;
+            }
+            case 1008: {
+                cfg.bubble.keep_nested = true;
+                break;
+            }
+            case 1009: {
+                cfg.bubble.check_complex = false;
+                break;
+            }
+            case 1010: {
+                cfg.bubble.cx_branch_degree = parse_size_arg_u16_(optarg, argc, argv, optind, "--cx_branch_deg");
+                break;
+            }
+            case 1011: {
+                cfg.bubble.cx_hub_degree = parse_size_arg_u16_(optarg, argc, argv, optind, "--cx_hub_deg");
+                break;
+            }
+            case 1012: {
+                cfg.bubble.cx_min_nodes = parse_size_arg_u32_(optarg, argc, argv, optind, "--cx_min_nodes");
+                break;
+            }
+            case 1013: {
+                cfg.bubble.cx_min_branches = parse_size_arg_u32_(optarg, argc, argv, optind, "--cx_min_branches");
+                break;
+            }
+
+            case 2001: {
+                cfg.bubble.same_sim = std::stod(optarg);
+                break;
+            }
+            case 2002: {
+                cfg.bubble.same_min_len = parse_size_arg_u64_(optarg, argc, argv, optind, "--same_len");
+                break;
+            }
+            case 2003: {
+                cfg.bubble.diff_min_src = parse_size_arg_u32_(optarg, argc, argv, optind, "--diff_src_len");
+                break;
+            }
+            case 2004: {
+                cfg.bubble.diff_sim = std::stod(optarg);
+                break;
+            }
+            case 2005: {
+                cfg.bubble.diff_min_len = parse_size_arg_u64_(optarg, argc, argv, optind, "--diff_len");
+                break;
+            }
+            case 2006: {
+                cfg.bubble.homo_paths = parse_size_arg_u32_(optarg, argc, argv, optind, "--homo_paths");
+                break;
+            }
+            case 2007: {
+                cfg.bubble.homo_k = parse_size_arg_u32_(optarg, argc, argv, optind, "--homo_k");
+                break;
+            }
+            case 2008: {
+                cfg.bubble.homo_w = parse_size_arg_u32_(optarg, argc, argv, optind, "--homo_w");
+                break;
+            }
+            case 2009: {
+                cfg.bubble.homo_extend = parse_size_arg_u32_(optarg, argc, argv, optind, "--homo_extend");
+                break;
+            }
+            case 2010: {
+                cfg.bubble.homo_bits = parse_size_arg_u64_(optarg, argc, argv, optind, "--homo_bits");
+                break;
+            }
+            case 2011: {
+                cfg.bubble.homo_hashes = parse_size_arg_u32_(optarg, argc, argv, optind, "--homo_hashes");
+                break;
+            }
+
+            case 't': {
+                cfg.global.threads = std::max(1, std::stoi(optarg));
+                break;
+            }
+            case 'd': {
+                cfg.global.debug = true;
+                break;
+            }
+            case 'h': {
+                help_bubble(argv);
+                std::exit(0);
+            }
+            case 'H': {
+                help_bubble(argv, true);
+                std::exit(0);
+            }
+            default: {
+                help_bubble(argv);
+                std::exit(1);
+            }
+        }
+    }
+
+    validate_and_print(argc, argv, cfg);
+
+    return cfg;
+}
+
+void help_augment(char** argv, bool advanced) {
+    HelpPrinter hp;
+    std::cerr
+        << "Usage: " << argv[0] << " " << argv[1] << " -g FILE -v FILE [options]\n\n"
+        << "Add the alleles of a VCF to a GFA as bubbles\n";
+
+    hp.blank();
+
+    hp.section("Input/Output");
+    hp.line("-g, --gfa", "FILE", "input GFA file");
+    hp.line("-v, --vcf", "FILE", "input VCF or VCF.GZ file");
+    hp.line("-p, --prefix", "STR", "output prefix [" + AugmentOpts().prefix + "]");
+    hp.note(" * <prefix>.augment.{gfa,noseq.gfa,map}");
+    hp.note(" * all literal ALT alleles are added; SN tags use VCF genotypes when present");
+    hp.note(" * VCF INFO/MT values are written as VT:Z tags on allele nodes");
+
+    hp.blank();
+
+    hp.section("Index options");
+    hp.line("-k, --kmer", "INT", "k-mer length of the minimizers [" + std::to_string(GlobalOpts().kmerLen) + "]");
+    hp.line("-w, --window", "INT", "minimizer window [" + std::to_string(GlobalOpts().minimizerW) + "]");
+
+    hp.blank();
+
+    hp.section("Align options");
+    if (advanced) {
+        hp.line("-x, --preset", "STR", "minimap2 preset: asm5/asm10/asm20/sr/lr:hq [" + CollapseOpts().mm2_preset + "]");
+        hp.line("--use_wfa", "", "align with WFA instead of minimap2 (beta)");
+        hp.line("-z, --zdrop", "INT", "stop extending an alignment where its score drops INT below the best [" + std::to_string(MapOpts().extendOpts.dyn_zdrop) + "]");
+    }
+    hp.line("--min_match", "FLOAT", "keep alignments where at least FLOAT of the aligned bases match [" + format_double_(CollapseOpts().min_match_ratio) + "]");
+    hp.line("--min_ali_ratio", "FLOAT", "keep alignments spanning at least FLOAT of the shorter sequence [" + format_double_(CollapseOpts().min_ali_ratio) + "]");
+    hp.line("--min_mapq", "INT", "keep alignments with mapping quality at least INT (at most 60) [" + std::to_string(int(CollapseOpts().min_mapq)) + "]");
+
+    hp.blank();
+
+    hp.section("Collapse options");
+    hp.line("--min_eq", "INT", "merge aligned sequences only along exact matches of at least INT bp [" + std::to_string(CollapseOpts().min_eq) + "]");
+    if (advanced) {
+        hp.line("--max_iters", "INT", "spread cut points between aligned sequences for at most INT rounds [" + std::to_string(CollapseOpts().max_iters) + "]");
+        hp.line("--abnormal_cut", "LEN,COUNT", "drop the inner cut points of COUNT or more intervals of at most LEN bp in a row [" + std::to_string(CollapseOpts().max_abnormal_cut_len) + "," + std::to_string(CollapseOpts().min_abnormal_cut_count) + "]");
+        hp.note(" * e.g. with 4,2 the cut points 0-3-6-9-100 become 0-9-100");
+        hp.line("--min_trans_len", "INT", "pass a merge on to further aligned sequences only for intervals over INT bp [" + format_size_arg_(CollapseOpts().min_trans_len) + "]");
+    }
+
+    hp.blank();
+
+    hp.section("General options");
+    hp.line("-t, --threads", "INT", "number of threads [" + std::to_string(GlobalOpts().threads) + "]");
+    if (advanced) hp.line("-d, --debug", "", "debug mode (forces threads=1)");
+    hp.line("-h, --help", "", "show basic options");
+    hp.line("-H, --advanced", "", "show advanced options");
+
+    hp.blank();
+}
+
+AppConfig main_augment(int argc, char** argv) {
+    if (argc < 3) { help_augment(argv); std::exit(1); }
+
+    AppConfig cfg;
+    cfg.mode = ToolMode::augment;
+    const struct option long_opts[] = {
+        {"gfa",           required_argument, nullptr, 'g'},
+        {"vcf",           required_argument, nullptr, 'v'},
+        {"prefix",        required_argument, nullptr, 'p'},
+
+        {"kmer",          required_argument, nullptr, 'k'},
+        {"window",        required_argument, nullptr, 'w'},
+
+        {"preset",        required_argument, nullptr, 'x'},
+        {"use_wfa",       no_argument,       nullptr, 2001},
+        {"zdrop",         required_argument, nullptr, 'z'},
+        {"min_match",     required_argument, nullptr, 2002},
+        {"min_ali_ratio", required_argument, nullptr, 2003},
+        {"min_mapq",      required_argument, nullptr, 2004},
+
+        {"min_eq",        required_argument, nullptr, 3001},
+        {"max_iters",     required_argument, nullptr, 3002},
+        {"abnormal_cut",  required_argument, nullptr, 3003},
+        {"min_trans_len", required_argument, nullptr, 3004},
+
+        {"threads",       required_argument, nullptr, 't'},
+        {"debug",         no_argument,       nullptr, 'd'},
+        {"help",          no_argument,       nullptr, 'h'},
+        {"advanced",      no_argument,      nullptr, 'H'},
+        {0,0,0,0}
+    };
+    const char* short_opts = "g:v:p:k:w:x:z:t:dhH";
+
+    int idx = 0, c;
+    while ((c = getopt_long(argc, argv, short_opts, long_opts, &idx)) != -1) {
+        switch (c) {
+            case 'g': {
+                cfg.augment.gfa_file = optarg;
+                break;
+            }
+            case 'v': {
+                cfg.augment.vcf_file = optarg;
+                break;
+            }
+            case 'p': {
+                cfg.augment.prefix = optarg;
+                break;
+            }
+            case 'k': {
+                cfg.global.kmerLen = std::max(1, std::stoi(optarg));
+                break;
+            }
+            case 'w': {
+                cfg.global.minimizerW = std::max(1, std::stoi(optarg));
+                break;
+            }
+
+            case 'x': {
+                cfg.collapse.mm2_preset = optarg;
+                break;
+            }
+            case 2001: {
+                cfg.map.use_wfa = true;
+                break;
+            }
+            case 'z': {
+                cfg.map.zdrop = std::max(1, std::stoi(optarg));
+                cfg.map.zdrop_set = true;
+                break;
+            }
+            case 2002: {
+                cfg.collapse.min_match_ratio = std::max(0.0, std::stod(optarg));
+                break;
+            }
+            case 2003: {
+                cfg.collapse.min_ali_ratio = std::max(0.0, std::stod(optarg));
+                break;
+            }
+            case 2004: {
+                const unsigned long value = std::stoul(optarg);
+                if (value > 60) { error_stream() << "--min_mapq must be <= 60\n"; std::exit(1); }
+                cfg.collapse.min_mapq = static_cast<uint8_t>(value);
+                break;
+            }
+
+            case 3001: {
+                cfg.collapse.min_eq = std::stoi(optarg);
+                break;
+            }
+            case 3002: {
+                cfg.collapse.max_iters = std::stoi(optarg);
+                break;
+            }
+            case 3003: {
+                parse_abnormal_seg_(optarg, cfg.collapse);
+                break;
+            }
+            case 3004: {
+                cfg.collapse.min_trans_len = parse_size_arg_u32_(optarg, argc, argv, optind, "--min_trans_len");
+                break;
+            }
+
+            case 't': {
+                cfg.global.threads = std::max(1, std::stoi(optarg));
+                break;
+            }
+            case 'd': {
+                cfg.global.debug = true;
+                break;
+            }
+            case 'h': {
+                help_augment(argv, false);
+                std::exit(0);
+            }
+            case 'H': {
+                help_augment(argv, true);
+                std::exit(0);
+            }
+            default: {
+                help_augment(argv);
+                std::exit(1);
+            }
+        }
+    }
+    validate_and_print(argc, argv, cfg);
+    finalize_opt_cfg(cfg);
+    return cfg;
+}
+
+void help_deoverlap(char** argv, bool advanced) {
+    HelpPrinter hp;
+    std::cerr
+        << "Usage: " << argv[0] << " " << argv[1] << " -g FILE ... [options]\n\n"
+        << "Convert an overlap-based GFA into a non-overlap GFA\n";
+
+    hp.blank();
+
+    hp.section("Input/Output");
+    hp.line("-g, --gfa", "FILE ...", "input GFA file(s)");
+    hp.line("-n, --name", "STR ...", "sample names");
+    hp.note(" * default: liftasm SN tags, else file name prefixes");
+    hp.line("-p, --prefix", "STR", "output prefix [" + CollapseOpts().prefix + "]");
+    hp.note(" * <prefix>.deoverlap.{gfa,noseq.gfa,map}");
+
+    hp.blank();
+
+    hp.section("Index options");
+    hp.line("-k, --kmer", "INT", "k-mer length of the minimizers [" + std::to_string(GlobalOpts().kmerLen) + "]");
+    hp.line("-w, --window", "INT", "minimizer window [" + std::to_string(GlobalOpts().minimizerW) + "]");
+
+    hp.blank();
+
+    hp.section("Align options");
+    if (advanced) {
+        hp.line("-x, --preset", "STR", "minimap2 preset: asm5/asm10/asm20/sr/lr:hq [" + CollapseOpts().mm2_preset + "]");
+        hp.line("--use_wfa", "", "align with WFA instead of minimap2 (beta)");
+        hp.line("--min_freq", "FLOAT", "ignore the most repetitive FLOAT fraction of minimizers [" + format_double_(MapOpts().minimizer_freq) + "]");
+        hp.line("--max_occ", "INT", "ignore minimizers seen more than INT times [" + std::to_string(MapOpts().max_occ) + "]");
+        hp.line("-z, --zdrop", "INT", "stop extending an alignment where its score drops INT below the best [" + std::to_string(MapOpts().extendOpts.dyn_zdrop) + "]");
+    }
+    hp.line("--min_match", "FLOAT", "keep alignments where at least FLOAT of the aligned bases match [" + format_double_(CollapseOpts().min_match_ratio) + "]");
+    hp.line("--min_ali_ratio", "FLOAT", "keep alignments spanning at least FLOAT of the shorter sequence [" + format_double_(CollapseOpts().min_ali_ratio) + "]");
+    hp.line("--min_mapq", "INT", "keep alignments with mapping quality at least INT (at most 60) [" + std::to_string(int(CollapseOpts().min_mapq)) + "]");
+    if (advanced) {
+        hp.line("--trim_len", "INT", "trim apart two slightly overlapping alignments of at least INT bp each [" + format_size_arg_(CollapseOpts().trim_min_len) + "]");
+        hp.line("--trim_ovlp", "FLOAT", "largest overlap so trimmed, as a fraction of the shorter alignment [" + format_double_(CollapseOpts().trim_max_overlap) + "]");
+    }
+
+    hp.blank();
+
+    hp.section("Collapse options");
+    hp.line("--min_eq", "INT", "merge aligned sequences only along exact matches of at least INT bp [" + std::to_string(CollapseOpts().min_eq) + "]");
+    if (advanced) {
+        hp.line("--max_iters", "INT", "spread cut points between aligned sequences for at most INT rounds [" + std::to_string(CollapseOpts().max_iters) + "]");
+        hp.line("--abnormal_cut", "LEN,COUNT", "drop the inner cut points of COUNT or more intervals of at most LEN bp in a row [" + std::to_string(CollapseOpts().max_abnormal_cut_len) + "," + std::to_string(CollapseOpts().min_abnormal_cut_count) + "]");
+        hp.note(" * e.g. with 4,2 the cut points 0-3-6-9-100 become 0-9-100");
+        hp.line("--min_trans_len", "INT", "pass a merge on to further aligned sequences only for intervals over INT bp [" + format_size_arg_(CollapseOpts().min_trans_len) + "]");
+    }
+
+    hp.blank();
+
+    hp.section("General options");
+    hp.line("-t, --threads", "INT", "number of threads [" + std::to_string(GlobalOpts().threads) + "]");
+    if (advanced) hp.line("-d, --debug", "", "debug mode (forces threads=1)");
+    hp.line("-h, --help", "", "show basic options");
+    hp.line("-H, --advanced", "", "show advanced options");
+
+    hp.blank();
+}
+
+AppConfig main_deoverlap(int argc, char** argv) {
+    if (argc < 3) { help_deoverlap(argv); std::exit(1); }
+
+    AppConfig cfg;
+    cfg.mode = ToolMode::deoverlap;
+
+    const struct option long_opts[] = {
+        {"gfa",          required_argument, nullptr, 'g'},
+        {"name",         required_argument, nullptr, 'n'},
+        {"prefix",       required_argument, nullptr, 'p'},
+
+        {"kmer",         required_argument, nullptr, 'k'},
+        {"window",       required_argument, nullptr, 'w'},
+
+        {"preset",       required_argument, nullptr, 'x'},
+        {"use_wfa",      no_argument,       nullptr, 2001},
+        {"min_freq",     required_argument, nullptr, 2002},
+        {"max_occ",      required_argument, nullptr, 2003},
+        {"zdrop",        required_argument, nullptr, 'z'},
+        {"min_match",    required_argument, nullptr, 2004},
+        {"min_ali_ratio",required_argument, nullptr, 2005},
+        {"min_mapq",     required_argument, nullptr, 2006},
+        {"trim_len",      required_argument, nullptr, 2007},
+        {"trim_ovlp",     required_argument, nullptr, 2008},
+
+        {"min_eq",       required_argument, nullptr, 3001},
+        {"max_iters",    required_argument, nullptr, 3002},
+        {"abnormal_cut", required_argument, nullptr, 3003},
+        {"min_trans_len",required_argument, nullptr, 3004},
+
+        {"threads",      required_argument, nullptr, 't'},
+        {"debug",        no_argument,       nullptr, 'd'},
+        {"help",         no_argument,       nullptr, 'h'},
+        {"advanced",     no_argument,       nullptr, 'H'},
+        {0,0,0,0}
+    };
+    const char* short_opts = "g:n:p:k:w:x:z:t:dhH";
+
+    int idx = 0, c;
+    while ((c = getopt_long(argc, argv, short_opts, long_opts, &idx)) != -1) {
+        switch (c) {
+            case 'g': {
+                cfg.collapse.gfaFiles.emplace_back(optarg);
+                while (optind < argc && !is_flag_(argv[optind])) {
+                    cfg.collapse.gfaFiles.emplace_back(argv[optind]);
+                    ++optind;
+                }
+                break;
+            }
+            case 'n': {
+                cfg.collapse.gfaNames.emplace_back(optarg);
+                while (optind < argc && !is_flag_(argv[optind])) {
+                    cfg.collapse.gfaNames.emplace_back(argv[optind]);
+                    ++optind;
+                }
+                break;
+            }
+            case 'p': {
+                cfg.collapse.prefix = optarg;
+                break;
+            }
+
+            case 'k': {
+                cfg.global.kmerLen = std::max(1, std::stoi(optarg));
+                break;
+            }
+            case 'w': {
+                cfg.global.minimizerW = std::max(1, std::stoi(optarg));
+                break;
+            }
+
+            case 'x': {
+                cfg.collapse.mm2_preset = optarg;
+                break;
+            }
+            case 2001: {
+                cfg.map.use_wfa = true;
+                break;
+            }
+            case 2002: {
+                cfg.map.minimizer_freq = std::stod(optarg);
+                break;
+            }
+            case 2003: {
+                cfg.map.max_occ = std::stoi(optarg);
+                break;
+            }
+            case 'z': {
+                cfg.map.zdrop = std::max(1, std::stoi(optarg));
+                cfg.map.zdrop_set = true;
+                break;
+            }
+            case 2004: {
+                cfg.collapse.min_match_ratio = std::max(0.0, std::stod(optarg));
+                break;
+            }
+            case 2005: {
+                cfg.collapse.min_ali_ratio = std::max(0.0, std::stod(optarg));
+                break;
+            }
+            case 2006: {
+                const unsigned long v = std::stoul(optarg);
+                if (v > 60) {
+                    error_stream() << "--min_mapq must be <= 60\n";
+                    std::exit(1);
+                }
+                cfg.collapse.min_mapq = static_cast<uint8_t>(v);
+                break;
+            }
+            case 2007: {
+                cfg.collapse.trim_min_len = parse_size_arg_u32_(optarg, argc, argv, optind, "--trim_len");
+                break;
+            }
+            case 2008: {
+                cfg.collapse.trim_max_overlap = std::stod(optarg);
+                break;
+            }
+
+            case 3001: {
+                cfg.collapse.min_eq = std::stoi(optarg);
+                break;
+            }
+            case 3002: {
+                cfg.collapse.max_iters = std::stoi(optarg);
+                break;
+            }
+            case 3003: {
+                parse_abnormal_seg_(optarg, cfg.collapse);
+                break;
+            }
+            case 3004: {
+                cfg.collapse.min_trans_len = parse_size_arg_u32_(optarg, argc, argv, optind, "--min_trans_len");
+                break;
+            }
+
+            case 't': {
+                cfg.global.threads = std::max(1, std::stoi(optarg));
+                break;
+            }
+            case 'd': {
+                cfg.global.debug = true; break;
+            }
+            case 'h': {
+                help_deoverlap(argv);
+                std::exit(0);
+            }
+            case 'H': {
+                help_deoverlap(argv, true);
+                std::exit(0);
+            }
+            default : {
+                help_deoverlap(argv);
+                std::exit(1);
+            }
+        }
+    }
+
+    validate_and_print(argc, argv, cfg);
+
+    finalize_opt_cfg(cfg);
+
+    return cfg;
+}
+
+void help_gfa2fa(char** argv) {
+    HelpPrinter hp;
+    std::cerr
+        << "Usage: " << argv[0] << " " << argv[1] << " -g FILE ... [options]\n\n"
+        << "Export all segments of a GFA to FASTA, extending both ends by Y bp\n"
+        << "for segments whose effective length is shorter than X bp.\n";
+
+    hp.blank();
+
+    hp.section("Input/Output");
+    hp.line("-g, --gfa", "FILE ...", "input GFA file(s)");
+    hp.line("-o, --output", "FILE", "output FASTA file [stdout]");
+
+    hp.blank();
+
+    hp.section("Extension options");
+    hp.line("--min_len", "INT", "only extend nodes with len < X [" + std::to_string(Gfa2FaOpts().min_len_xbp) + "]");
+    hp.line("--extend", "INT", "extend Y bp on both sides [" + std::to_string(Gfa2FaOpts().extend_ybp) + "]");
+    hp.line("--wrap", "INT", "FASTA wrap width; 0 = no wrap [" + std::to_string(Gfa2FaOpts().wrap_width) + "]");
+    hp.line("--keep_unknown", "", "include nodes with '*' or zero length");
+    hp.note(" * by default such nodes are skipped");
+
+    hp.blank();
+
+    hp.section("General options");
+    hp.line("-h, --help", "", "show basic options");
+
+    hp.blank();
+}
+
+AppConfig main_gfa2fa(int argc, char** argv) {
+    if (argc < 3) { help_gfa2fa(argv); std::exit(1); }
+
+    AppConfig cfg;
+    cfg.mode = ToolMode::gfa2fa;
+
+    const struct option long_opts[] = {
+        {"gfa",         required_argument, nullptr, 'g'},
+        {"output",      required_argument, nullptr, 'o'},
+
+        {"min_len",     required_argument, nullptr, 1001},
+        {"extend",      required_argument, nullptr, 1002},
+        {"wrap",        required_argument, nullptr, 1003},
+        {"keep_unknown",no_argument,       nullptr, 1004},
+
+        {"help",        no_argument,       nullptr, 'h'},
+        {"advanced",    no_argument,       nullptr, 'H'},
+        {0,0,0,0}
+    };
+    const char* short_opts = "g:o:hH";
+
+    int idx = 0, c;
+    while ((c = getopt_long(argc, argv, short_opts, long_opts, &idx)) != -1) {
+        switch (c) {
+            case 'g': {
+                cfg.gfa2fa.gfaFiles.emplace_back(optarg);
+                while (optind < argc && !is_flag_(argv[optind])) {
+                    cfg.gfa2fa.gfaFiles.emplace_back(argv[optind]);
+                    ++optind;
+                }
+                break;
+            }
+            case 'o': {
+                cfg.gfa2fa.outFile = optarg;
+                break;
+            }
+            case 1001: {
+                cfg.gfa2fa.min_len_xbp = std::stoi(optarg);
+                break;
+            }
+            case 1002: {
+                cfg.gfa2fa.extend_ybp = std::stoi(optarg);
+                break;
+            }
+            case 1003: {
+                cfg.gfa2fa.wrap_width = std::stoi(optarg);
+                break;
+            }
+            case 1004: {  // include '*' or zero-len nodes
+                cfg.gfa2fa.skip_unknown = false;
+                break;
+            }
+
+            case 'h':
+            case 'H': {
+                help_gfa2fa(argv);
+                std::exit(0);
+            }
+            default: {
+                help_gfa2fa(argv);
+                std::exit(1);
+            }
+        }
+    }
+
+    validate_and_print(argc, argv, cfg);
+
+    return cfg;
+}
+
+void help_depth(char** argv, bool advanced) {
+    HelpPrinter hp;
+    std::cerr
+        << "Usage: " << argv[0] << " " << argv[1] << " -g FILE ... [options]\n\n"
+        << "Compute node depth information from GFA (A-lines) / reads / GAF for a GFA graph\n\n"
+        << "Three ways to compute depth:\n"
+        << "  1. k-mer mode (provide -r):\n"
+        << "       " << argv[0] << " " << argv[1] << " -g graph.gfa -r reads.fq -o graph.depth\n"
+        << "  2. alignment mode (provide --gaf):\n"
+        << "       " << argv[0] << " " << argv[1] << " -g graph.gfa --gaf aln.gaf -o graph.depth\n"
+        << "  3. GFA-only mode (depth is calculated from 'A' lines in the GFA file):\n"
+        << "       " << argv[0] << " " << argv[1] << " -g graph.gfa -o graph.depth\n";
+
+    hp.blank();
+
+    hp.section("Input/Output");
+    hp.line("-g, --gfa", "FILE ...", "input GFA file(s)");
+    hp.line("-r, --read", "FILE ...", "input sequencing data file(s) for k-mer mode");
+    hp.note(" * depth calculated from k-mer coverage");
+    hp.line("--gaf", "FILE", "input GAF alignment file for alignment mode");
+    hp.note(" * depth calculated directly from alignment");
+    hp.line("-o, --output", "FILE", "output depth information to file [stdout]");
+    hp.line("--base_depth", "", "output per-base depth");
+
+    hp.blank();
+
+    hp.section("Index options");
+    hp.line("-k, --kmer", "INT", "k-mer length [" + std::to_string(GlobalOpts().kmerLen) + "]");
+
+    hp.blank();
+
+    hp.section("GFA loading options");
+    hp.line("--min_mapq", "INT", "minimum mapping quality (MAPQ) to keep [" + std::to_string(DepthOpts().min_mapq) + "]");
+    hp.line("--min_frac", "FLOAT", "minimum aligned-length / read-length ratio to keep [" + format_double_(DepthOpts().min_frac) + "]");
+
+    hp.blank();
+
+    hp.section("General options");
+    hp.line("-t, --threads", "INT", "number of threads [" + std::to_string(GlobalOpts().threads) + "]");
+    if (advanced) hp.line("-d, --debug", "", "debug mode (forces threads=1)");
+    hp.line("-h, --help", "", "show basic options");
+    hp.line("-H, --advanced", "", "show advanced options");
+
+    hp.blank();
+}
+
+AppConfig main_depth(int argc, char** argv) {
+    if (argc < 3) { help_depth(argv); std::exit(1); }
+
+    AppConfig cfg;
+    cfg.mode = ToolMode::depth;
+
+    const struct option long_opts[] = {
+        {"gfa",        required_argument, nullptr, 'g'},
+        {"read",       required_argument, nullptr, 'r'},
+        {"gaf",        required_argument, nullptr, 0001},
+        {"output",     required_argument, nullptr, 'o'},
+        {"base_depth", no_argument,       nullptr, 0002},
+
+        {"kmer",       required_argument, nullptr, 'k'},
+
+        {"min_mapq",   required_argument, nullptr, 2001},
+        {"min_frac",   required_argument, nullptr, 2002},
+
+        {"threads",    required_argument, nullptr, 't'},
+        {"debug",      no_argument,       nullptr, 'd'},
+        {"help",       no_argument,       nullptr, 'h'},
+        {"advanced",   no_argument,       nullptr, 'H'},
+        {0,0,0,0}
+    };
+    const char* short_opts = "g:r:o:k:t:dhH";
+
+    int idx = 0, c;
+    while ((c = getopt_long(argc, argv, short_opts, long_opts, &idx)) != -1) {
+        switch (c) {
+            case 'g': {
+                cfg.depth.gfaFiles.emplace_back(optarg);
+                while (optind < argc && !is_flag_(argv[optind])) {
+                    cfg.depth.gfaFiles.emplace_back(argv[optind]);
+                    ++optind;
+                }
+                break;
+            }
+            case 'r': {
+                cfg.depth.reads.emplace_back(optarg);
+                while (optind < argc && !is_flag_(argv[optind])) {
+                    cfg.depth.reads.emplace_back(argv[optind]); ++optind;
+                }
+                break;
+            }
+            case 0001: {
+                cfg.depth.gafFile = optarg;
+                break;
+            }
+            case 'o': {
+                cfg.depth.outFile = optarg;
+                break;
+            }
+            case 0002: {
+                cfg.depth.base_depth = true;
+                break;
+            }
+
+            case 'k': {
+                cfg.global.kmerLen = std::stoi(optarg);
+                break;
+            }
+
+            case 2001: {
+                cfg.depth.min_mapq = std::max(0, std::atoi(optarg));
+                break;
+            }
+            case 2002: {
+                cfg.depth.min_frac = std::max(0.0, std::atof(optarg));
+                break;
+            }
+
+            case 't': {
+                cfg.global.threads = std::max(1, std::stoi(optarg));
+                break;
+            }
+            case 'd': {
+                cfg.global.debug = true;
+                break;
+            }
+            case 'h': {
+                help_depth(argv);
+                std::exit(0);
+            }
+            case 'H': {
+                help_depth(argv, true);
+                std::exit(0);
+            }
+            default: {
+                help_depth(argv);
+                std::exit(1);
+            }
+        }
+    }
+
+    validate_and_print(argc, argv, cfg);
+
+    return cfg;
+}
+
+void help_align(char** argv, bool advanced) {
+    HelpPrinter hp;
+    std::cerr
+        << "Usage: " << argv[0] << " " << argv[1] << " -g FILE ... -r FILE ... [options]\n\n"
+        << "Align sequencing data to a GFA\n";
+
+    hp.blank();
+
+    hp.section("Input/Output");
+    hp.line("-g, --gfa", "FILE ...", "input GFA file(s)");
+    hp.line("-r, --read", "FILE ...", "input sequencing data file(s)");
+    hp.line("-p, --paf", "", "output PAF (default SAM)");
+    hp.line("-o, --output", "FILE", "output alignments to file [stdout]");
+
+    hp.blank();
+
+    hp.section("Index options");
+    hp.line("-k, --kmer", "INT", "k-mer length [" + std::to_string(GlobalOpts().kmerLen) + "]");
+    hp.line("-w, --window", "INT", "minimizer window [" + std::to_string(GlobalOpts().minimizerW) + "]");
+
+    hp.blank();
+
+    hp.section("Alignment options");
+    hp.line("-x, --preset", "STR", "hifi/ont/illumina/other [" + MapOpts().preset + "]");
+    hp.line("-s, --secondary", "FLOAT", "min ratio secondary/primary [" + format_double_(MapOpts().sec_pri_ratio) + "]");
+    hp.line("-N", "INT", "number of secondary to keep [" + std::to_string(MapOpts().sec_pri_num) + "]");
+
+    hp.blank();
+
+    hp.section("General options");
+    hp.line("-t, --threads", "INT", "number of threads [" + std::to_string(GlobalOpts().threads) + "]");
+    if (advanced) hp.line("-d, --debug", "", "debug mode (forces threads=1)");
+    hp.line("-h, --help", "", "show basic options");
+    hp.line("-H, --advanced", "", "show advanced options");
+
+    hp.blank();
+}
+
+AppConfig main_align(int argc, char** argv) {
+    if (argc < 3) { help_align(argv); std::exit(1); }
+
+    AppConfig cfg;
+    cfg.mode = ToolMode::align;
+
+    const struct option long_opts[] = {
+        {"gfa",       required_argument, nullptr, 'g'},
+        {"read",      required_argument, nullptr, 'r'},
+        {"paf",       no_argument,       nullptr, 'p'},
+        {"output",    required_argument, nullptr, 'o'},
+
+        {"kmer",      required_argument, nullptr, 'k'},
+        {"window",    required_argument, nullptr, 'w'},
+
+        {"preset",    required_argument, nullptr, 'x'},
+        {"secondary", required_argument, nullptr, 's'},
+        {"N",         required_argument, nullptr, 'N'},
+
+        {"threads",   required_argument, nullptr, 't'},
+        {"debug",     no_argument,       nullptr, 'd'},
+        {"help",      no_argument,       nullptr, 'h'},
+        {"advanced",  no_argument,       nullptr, 'H'},
+        {0,0,0,0}
+    };
+    const char* short_opts = "g:r:po:k:w:x:s:N:t:dhH";
+
+    int idx = 0, c;
+    while ((c = getopt_long(argc, argv, short_opts, long_opts, &idx)) != -1) {
+        switch (c) {
+            case 'g': {
+                cfg.map.gfaFiles.emplace_back(optarg);
+                while (optind < argc && !is_flag_(argv[optind])) {
+                    cfg.map.gfaFiles.emplace_back(argv[optind]);
+                    ++optind;
+                }
+                break;
+            }
+            case 'r': {
+                cfg.map.reads.emplace_back(optarg);
+                while (optind < argc && !is_flag_(argv[optind])) {
+                    cfg.map.reads.emplace_back(argv[optind]); ++optind;
+                }
+                break;
+            }
+            case 'p': {
+                cfg.map.outPAF = true;
+                break;
+            }
+            case 'o': {
+                cfg.map.outFile = optarg;
+                break;
+            }
+
+            case 'k': {
+                cfg.global.kmerLen = std::stoi(optarg);
+                break;
+            }
+            case 'w': {
+                cfg.global.minimizerW = std::stoi(optarg);
+                break;
+            }
+
+            case 'x': {
+                cfg.map.preset = optarg;
+                break;
+            }
+            case 's': {
+                cfg.map.sec_pri_ratio = std::stod(optarg);
+                break;
+            }
+            case 'N': {
+                cfg.map.sec_pri_num = std::stoi(optarg);
+                break;
+            }
+
+            case 't': {
+                cfg.global.threads = std::max(1, std::stoi(optarg));
+                break;
+            }
+            case 'd': {
+                cfg.global.debug = true;
+                break;
+            }
+            case 'h': {
+                help_align(argv);
+                std::exit(0);
+            }
+            case 'H': {
+                help_align(argv, true);
+                std::exit(0);
+            }
+            default: {
+                help_align(argv);
+                std::exit(1);
+            }
+        }
+    }
+
+    validate_and_print(argc, argv, cfg);
+
+    return cfg;
+}
+
+void help_res_cut(char** argv) {
+    HelpPrinter hp;
+    std::cerr
+        << "Usage: " << argv[0] << " " << argv[1] << " -g FILE -e STR ... [options]\n\n"
+        << "Build restriction cut-site index from a genome\n";
+
+    hp.blank();
+
+    hp.section("Input/Output");
+    hp.line("-g, --genome", "FILE", "input genome FASTA");
+    hp.line("-o, --output", "FILE", "output BED file (optional)");
+
+    hp.blank();
+
+    hp.section("Scan options");
+    hp.line("-e, --enzyme", "STR ...", "enzyme sites, with the cut marked '^'");
+    hp.note(" * e.g. G^AATTC  A^AGCTT  G^ANTC");
+    hp.line("--rc", "", "scan reverse-complement motifs");
+
+    hp.blank();
+
+    hp.section("General options");
+    hp.line("-t, --threads", "INT", "number of threads [" + std::to_string(GlobalOpts().threads) + "]");
+    hp.line("-h, --help", "", "show basic options");
+
+    hp.blank();
+}
+
+AppConfig main_res_cut(int argc, char** argv) {
+    if (argc < 3) { help_res_cut(argv); std::exit(1); }
+
+    AppConfig cfg;
+    cfg.mode = ToolMode::ressit;
+
+    const struct option long_opts[] = {
+        {"genome",    required_argument, nullptr, 'g'},
+        {"output",    required_argument, nullptr, 'o'},
+
+        {"enzyme",    required_argument, nullptr, 'e'},
+        {"rc",        no_argument,       nullptr, 1001},
+
+        {"threads",   required_argument, nullptr, 't'},
+        {"help",      no_argument,       nullptr, 'h'},
+        {"advanced",  no_argument,       nullptr, 'H'},
+        {0,0,0,0}
+    };
+    const char* short_opts = "g:o:e:t:hH";
+
+    int idx = 0, c;
+    while ((c = getopt_long(argc, argv, short_opts, long_opts, &idx)) != -1) {
+        switch (c) {
+            case 'g': {
+                cfg.ressit.genome_file = optarg;
+                break;
+            }
+            case 'o': {
+                cfg.ressit.out_bed = optarg;
+                break;
+            }
+
+            case 'e': {
+                cfg.ressit.enzymes.emplace_back(optarg);
+                while (optind < argc && !is_flag_(argv[optind])) {
+                    cfg.ressit.enzymes.emplace_back(argv[optind]);
+                    ++optind;
+                }
+                break;
+            }
+            case 1001: {
+                cfg.ressit.scan_revcomp = true;
+                break;
+            }
+
+            case 't': {
+                cfg.global.threads = std::max(1, std::stoi(optarg));
+                break;
+            }
+            case 'h':
+            case 'H': {
+                help_res_cut(argv);
+                std::exit(0);
+            }
+            default: {
+                help_res_cut(argv);
+                std::exit(1);
+            }
+        }
+    }
+
+    validate_and_print(argc, argv, cfg);
+
+    return cfg;
+}
+
+void help_split(char** argv) {
+    HelpPrinter hp;
+    std::cerr
+        << "Usage: " << argv[0] << " " << argv[1] << " -g FILE ... [options]\n\n"
+        << "Split graph by connected components\n";
+
+    hp.blank();
+
+    hp.section("Input/Output");
+    hp.line("-g, --gfa", "FILE ...", "input GFA file(s)");
+    hp.line("-n, --name", "STR ...", "sample names");
+    hp.note(" * default: liftasm SN tags, else file name prefixes");
+    hp.line("-p, --prefix", "STR", "output prefix [" + SplitOpts().prefix + "]");
+    hp.note(" * <prefix>.compN.{gfa,noseq.gfa}");
+
+    hp.blank();
+
+    hp.section("General options");
+    hp.line("-h, --help", "", "show basic options");
+
+    hp.blank();
+}
+
+AppConfig main_split(int argc, char** argv) {
+    if (argc < 3) { help_split(argv); std::exit(1); }
+
+    AppConfig cfg;
+    cfg.mode = ToolMode::split;
+
+    const struct option long_opts[] = {
+        {"gfa",      required_argument, nullptr, 'g'},
+        {"name",     required_argument, nullptr, 'n'},
+        {"prefix",   required_argument, nullptr, 'p'},
+        {"help",     no_argument,       nullptr, 'h'},
+        {"advanced", no_argument,       nullptr, 'H'},
+        {0,0,0,0}
+    };
+    const char* short_opts = "g:n:p:hH";
+
+    int idx = 0, c;
+    while ((c = getopt_long(argc, argv, short_opts, long_opts, &idx)) != -1) {
+        switch (c) {
+            case 'g': {
+                cfg.split.gfaFiles.emplace_back(optarg);
+                while (optind < argc && !is_flag_(argv[optind])) {
+                    cfg.split.gfaFiles.emplace_back(argv[optind]);
+                    ++optind;
+                }
+                break;
+            }
+            case 'n': {
+                cfg.split.gfaNames.emplace_back(optarg);
+                while (optind < argc && !is_flag_(argv[optind])) {
+                    cfg.split.gfaNames.emplace_back(argv[optind]);
+                    ++optind;
+                }
+                break;
+            }
+            case 'p': {
+                cfg.split.prefix = optarg;
+                break;
+            }
+            case 'h':
+            case 'H': {
+                help_split(argv);
+                std::exit(0);
+            }
+            default: {
+                help_split(argv);
+                std::exit(1);
+            }
+        }
+    }
+
+    validate_and_print(argc, argv, cfg);
+
+    return cfg;
+}
+
 void finalize_opt_cfg(AppConfig& cfg) {
     opt::InitParams params;
     params.k = cfg.global.kmerLen;
@@ -4476,14 +4475,14 @@ void finalize_opt_cfg(AppConfig& cfg) {
     cfg.map.extendOpts = std::move(options.extend);
     cfg.map.alignOpts = std::move(options.align);
 
-    if (cfg.mode == ToolMode::collapse || cfg.mode == ToolMode::deoverlap || cfg.mode == ToolMode::augment || cfg.mode == ToolMode::gapfill || cfg.mode == ToolMode::msfix) {
+    if (cfg.mode == ToolMode::collapse || cfg.mode == ToolMode::msfix || cfg.mode == ToolMode::gapfill || cfg.mode == ToolMode::augment || cfg.mode == ToolMode::deoverlap) {
         opt::Preset::map_asm_5(cfg.map.chainOpts, cfg.map.anchorOpts, cfg.map.extendOpts, cfg.map.alignOpts);
     }
 
     if (cfg.map.zdrop_set) {
         cfg.map.extendOpts.dyn_zdrop = cfg.map.zdrop;
     }
-    if (cfg.mode == ToolMode::deoverlap || cfg.mode == ToolMode::collapse || cfg.mode == ToolMode::gapfill || cfg.mode == ToolMode::msfix) {
+    if (cfg.mode == ToolMode::collapse || cfg.mode == ToolMode::msfix || cfg.mode == ToolMode::gapfill || cfg.mode == ToolMode::deoverlap) {
         cfg.map.chainOpts.mid_occ_frac = static_cast<float>(cfg.map.minimizer_freq);
         cfg.map.chainOpts.max_mid_occ = cfg.map.max_occ;
     }

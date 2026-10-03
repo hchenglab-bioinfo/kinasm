@@ -25,7 +25,7 @@ public:
         uint32_t sink,
         uint32_t max_depth,
         uint32_t max_paths,
-        uint64_t dfs_guard,
+        uint64_t max_states,
         uint32_t stall_limit,
         bool use_topo,
         uint32_t src_rank,
@@ -57,7 +57,7 @@ public:
     void greedy_discard(const std::vector<uint32_t>& path, const std::string& reason, uint32_t next_stall) const;
     void greedy_summary(size_t path_count, size_t covered_count, uint64_t dfs_states, uint32_t rounds) const;
 
-    void open_header(uint32_t src, uint64_t walk_bp, uint32_t max_depth, uint64_t dfs_guard) const;
+    void open_header(uint32_t src, uint64_t walk_bp, uint32_t max_depth, uint64_t max_states) const;
     void open_step(uint32_t from, uint32_t to) const;
     void open_summary(const std::vector<uint32_t>& path, uint64_t bp) const;
 

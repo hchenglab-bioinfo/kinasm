@@ -29,7 +29,7 @@ uint32_t GfaGapfillMisassembly::source_id_(const GfaGapfill::Fragment& fragment)
 // Return the minimum node support that ends a terminal low-support run.
 // Zero disables terminal misassembly detection for the component.
 uint32_t GfaGapfillMisassembly::required_haplotype_support_(uint32_t component) const {
-    if (graph_.params_.ms_haps > 0) return graph_.params_.ms_haps;
+    if (graph_.params_.misasm_haps > 0) return graph_.params_.misasm_haps;
     const auto found = component_haplotypes_.find(component);
     const size_t total = found == component_haplotypes_.end() ? 0 : found->second.size();
     if (total <= 2) return 0;
@@ -132,7 +132,7 @@ void GfaGapfillMisassembly::find_terminals_() {
         };
 
         // A left candidate is the maximal contiguous low-support prefix. It is
-        // retained only when its sequence length reaches --ms_len.
+        // retained only when its sequence length reaches --misasm_len.
         uint32_t left_anchor = 0;
         while (left_anchor < count && has_low_support(left_anchor)) ++left_anchor;
         if (left_anchor == count) {
@@ -145,7 +145,7 @@ void GfaGapfillMisassembly::find_terminals_() {
             continue;
         }
         const uint64_t left_bp = fragment.path_bp[left_anchor];
-        if (left_anchor > 0 && left_bp >= graph_.params_.ms_len) {
+        if (left_anchor > 0 && left_bp >= graph_.params_.misasm_len) {
             terminals_.push_back({
                 fragment_id, 0, left_anchor, UINT32_MAX,
                 left_bp, 0.0, true, false, false, {}
@@ -161,7 +161,7 @@ void GfaGapfillMisassembly::find_terminals_() {
         if (right_anchor == 0 && has_low_support(0)) continue;
         const uint32_t right_begin = right_anchor + 1;
         const uint64_t right_bp = fragment.length - fragment.path_bp[right_begin];
-        if (right_begin < count && right_bp >= graph_.params_.ms_len) {
+        if (right_begin < count && right_bp >= graph_.params_.misasm_len) {
             terminals_.push_back({
                 fragment_id, right_begin, count, UINT32_MAX,
                 right_bp, 0.0, false, false, false, {}

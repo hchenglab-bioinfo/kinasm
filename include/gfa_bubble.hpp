@@ -43,7 +43,7 @@ public:
     void find_bubbles();
     void filter_nested_bubbles();
     const std::vector<Bubble>& get_bubbles() const noexcept { return bubbles_; }
-    void save_bubble_as_gfa(const std::string& output_file, const uint32_t min_len, const uint32_t min_num, bool write_seq = true, const std::string& command_line = "") const;
+    void save_bubble_as_gfa(const std::string& output_file, const uint32_t min_bubble_len, const uint32_t min_bubble_nodes, bool write_seq = true, const std::string& command_line = "") const;
     std::vector<MosaicSite> save_bubble_as_vcf(
         const std::string& output_prefix,
         const std::string& paf_file,
@@ -257,8 +257,8 @@ private:
     HomologousPath emit_result_();
 
 private:
-    uint32_t DFS_DEPTH_;
-    uint64_t DFS_GUARD_;
+    uint32_t max_depth_;   // 10 x --max_depth
+    uint64_t max_states_;  // 10 x --max_states
 
     const GfaBubbleFinder& finder_;
     const GfaGraph& graph_;
@@ -437,8 +437,8 @@ public:
 
     void save_gfa(
         const std::string& output_file,
-        uint32_t min_len,
-        uint32_t min_num,
+        uint32_t min_bubble_len,
+        uint32_t min_bubble_nodes,
         bool write_seq = true,
         const std::string& command_line = ""
     ) const;
@@ -450,7 +450,7 @@ public:
         uint32_t min_mapq,
         uint32_t min_aln_len,
         const std::vector<ReferencePath>* reference_paths,
-        double max_mosaic_freq
+        double mosaic_freq
     ) const;
 
 private:

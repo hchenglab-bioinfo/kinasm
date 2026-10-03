@@ -11,8 +11,8 @@ namespace GfaBubble {
 
 BubbleAnnotation::BubbleAnnotation(
     const std::vector<std::string>& sample_names,
-    double max_mosaic_freq
-) : max_mosaic_freq_(max_mosaic_freq)
+    double mosaic_freq
+) : mosaic_freq_(mosaic_freq)
 {
     std::unordered_map<std::string, uint32_t> tissues;
     tissues.reserve(sample_names.size());
@@ -90,10 +90,10 @@ void BubbleAnnotation::annotate(VcfRecord& record) const
         constexpr double epsilon = 1e-12;
         if (carriers == 0) {
             types.emplace_back("unsupported");
-        } else if (frequency <= max_mosaic_freq_ + epsilon) {
+        } else if (frequency <= mosaic_freq_ + epsilon) {
             types.emplace_back("mosaic_candidate");
             record.mosaic = true;
-        } else if (frequency + epsilon >= 1.0 - max_mosaic_freq_) {
+        } else if (frequency + epsilon >= 1.0 - mosaic_freq_) {
             types.emplace_back("germline_likely");
         } else {
             types.emplace_back("tissue_shared");

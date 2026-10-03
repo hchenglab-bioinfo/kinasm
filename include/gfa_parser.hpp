@@ -101,7 +101,7 @@ public:
     std::vector<std::vector<uint32_t>> enumerate_paths_greedy_DFS(
         const uint32_t src, const uint32_t sink, const std::unordered_set<uint32_t>& region_set,
         const uint32_t max_depth, const uint32_t max_paths,
-        const bool skip_comp, bool& hit_limits, const uint64_t DFS_guard, const uint32_t stall_round_limit,
+        const bool skip_comp, bool& hit_limits, const uint64_t max_states, const uint32_t stall_round_limit,
         const uint32_t required_sample = UINT32_MAX
     ) const;
     std::vector<std::vector<uint32_t>> open_walk(
@@ -109,7 +109,7 @@ public:
         const std::unordered_set<uint32_t>& region_set,
         const uint32_t max_depth,
         const bool skip_comp,
-        const uint64_t DFS_guard,
+        const uint64_t max_states,
         const uint64_t walk_bp,
         const std::unordered_set<uint32_t>* blocked_seg = nullptr,
         const uint32_t required_sample = UINT32_MAX

@@ -8,7 +8,7 @@ Graph commands take more than filenames because liftasm needs to know which samp
 
 - `collapse -i FILE` reads one sample per row from a header-driven, whitespace-delimited table. Column order is arbitrary. The header selects UTG or CTG mode, and sample names must be unique.
 - Other graph commands that accept multiple GFAs use `-n, --name` for input labels in the same order as their GFA files.
-- `-t, --threads` controls compute threads. Use it with `collapse`, `deoverlap`, `gapfill`, `liftover`, and `mapq_boost`. `collapse` may need about 5 GB RAM for each thread, so choose a lower value on memory-limited machines.
+- `-t, --threads` controls compute threads. Use it with `collapse`, `gapfill`, `mapq_boost`, `liftover`, and `deoverlap`. `collapse` may need about 5 GB RAM for each thread, so choose a lower value on memory-limited machines.
 
 ## Which workflow fits the input?
 
@@ -17,8 +17,8 @@ Graph commands take more than filenames because liftasm needs to know which samp
 | One or more hifiasm `p_utg` GFAs | `collapse -i samples.utg.tsv` | UTG mode: directly collapses homologous graph sequence. Overlap is handled internally when needed. |
 | Paired hap1/hap2 `p_ctg` GFAs from different tissues or samples | `collapse -i samples.ctg.tsv` | CTG mode: compares paired contigs and builds a combined graph. |
 | Final graph from CTG mode | `gapfill -g` | Uses spanning-contig evidence and source-aware graph walks to fill conservative contig gaps. |
-| BED coordinates plus graph/assembly relationships | `liftover -m -b` | Transfers BED intervals through one or more coordinate maps. |
 | SAM/BAM with low MAPQ in known homologous regions | `mapq_boost -m` | Removes homology-only ambiguity from MAPQ decisions. |
+| BED coordinates plus graph/assembly relationships | `liftover -m -b` | Transfers BED intervals through one or more coordinate maps. |
 | A standalone non-overlap graph is needed | `deoverlap -g` | Converts an overlap GFA and writes a map. |
 
 ## `collapse`: the main graph operation
@@ -95,53 +95,15 @@ This command first writes collapsed GFAs for each tissue, then writes the combin
 | `--min_match FLOAT[,..]` `[0.9]` | Required matching-base fraction in a retained alignment. | Raise for stricter merges; lower only for more divergent assemblies. |
 | `--min_ali_ratio FLOAT[,..]` `[0.05,0.01,0.001]` | Minimum aligned fraction of a sequence. | Raise to ignore short local similarities. |
 | `--min_mapq INT` `[30]` | Minimum mapping quality for graph alignments. | Raise when repetitive regions introduce weak matches. |
-| `--min_jaccard FLOAT[,..]` `[0.8]` | How similar two path memberships must be before grouping. | Raise to make path grouping more conservative. |
+| `--min_jaccard FLOAT[,..]` `[0.8]` | Two sequences are aligned only when their matches cover this fraction of them. | Raise to align only more similar sequences. |
 | `--min_eq INT[,..]` `[1000,3,3]` | Minimum exact-match length used to introduce graph cut points. | The default uses `1000` bp in round 1 to avoid over-cutting, then `3` bp in later rounds to refine existing homologous regions. Raise it for fewer, more conservative cuts; lower it only when finer collapse is needed and the graph is well supported. |
-| `--depth INT` `[100kb]` | Maximum graph distance explored inside a bubble. | Increase for long bubbles; it can increase run time. |
-| `--paths INT` `[0]` | Maximum alternative paths kept per bubble. | Raise only if a real bubble has more alternatives than the default retains. |
+| `--max_depth INT` `[100000]` | Most nodes walked inside a bubble. | Increase for long bubbles; it can increase run time. |
+| `--max_paths INT\|auto` `[auto]` | Most paths kept per bubble; `auto` keeps two per sample in the graph, at least 20. | Raise only if a real bubble has more alternatives than that. |
 | `--ctg_min_len INT` `[2Mb]` | Minimum input contig length in CTG mode. | Lower when short contigs are important; `0` disables filtering. |
 | `--ctg_side INT` `[2Mb]` | Contig stretches longer than this that a component backbone misses (another haplotype that differs much) are aligned too. | Lower it to collapse shorter divergent stretches; `0` disables. |
 | `--anchor_only` | Align only shared-read anchors in CTG mode. | Use when full-contig alignment is unnecessary or too expensive. |
 
 For difficult repetitive graphs, `--repeat_mask MIN_LEN,MAX_PERIOD,MAX_MISMATCH` controls tandem-repeat detection. UTG mode masks repeat matches during alignment; CTG mode uses the final contig P-lines to normalize repeat-only bubbles. `--no_cx` disables complex-region filtering and can permit unreliable complex-graph merges.
-
-## `gapfill`: use source-aware node walks to close contig gaps
-
-`gapfill` takes the final output of CTG-mode `collapse`, not the original `p_ctg` GFAs. A real spanning contig must support both sides of a gap and establish trusted shared-node boundaries; the co-assembled contigs `msfix` brings in (`coasm<locus>.*`) may span gaps of any size where no sample bridges, but are neither filled nor written as samples. The sequence between those anchors is then selected by a source-aware graph walk: it prefers one sample/haplotype source and softly avoids nodes already used by the other haplotype, while shared homologous nodes remain available. Ambiguous connections are rejected.
-
-```bash
-liftasm gapfill \
-  -t 16 \
-  -g out.iter3.collapse.gfa
-```
-
-With the default prefix, the report is `out.gapfill.tsv`. The command also writes a relocation report and an HTML report, plus per-tissue, primary, and low-quality haplotype GFAs. Bubbles that map unambiguously to the final primary node paths are written separately as `out.primary.hap1.gapfill.bubbles.vcf` and `out.primary.hap2.gapfill.bubbles.vcf`; each file uses its own primary haplotype as the reference coordinate system and standard 1-based VCF coordinates.
-
-`--full_phase` accepts one or more base sample names (the first column of the `collapse` input table). Full-phase targets may exchange haplotype contigs according to local bubble-phase evidence, and only listed full-phase samples may supply their bridges. Samples not listed are joined within the original haplotype.
-
-| Option | What it controls | When to change it |
-| --- | --- | --- |
-| `--full_phase STR ...` | Samples assembled with chromosome-scale phase information. | List Hi-C, Pore-C, or trio-phased samples; omit ordinary locally phased assemblies. |
-| `--depth INT` `[100k]` | Maximum graph distance searched for one bubble or gap walk. | Increase only when a valid walk exceeds the default node depth. |
-| `--DFS_guard INT` `[1M]` | Maximum visited states for one bubble or gap walk. | Increase when a complex but valid region reaches the search limit. |
-| `--min_match FLOAT` `[0.9]` | Minimum matching-base fraction in relocation and deduplication alignments. | Raise it for more conservative sequence checks. |
-| `--min_ali_ratio FLOAT` `[0.05]` | Minimum aligned fraction in relocation and deduplication alignments. | Raise it to ignore short local hits. |
-| `--ms_len INT` `[10M]` | Minimum low-support sequence at a contig end. | Lower it to inspect shorter terminal errors. |
-| `--min_jaccard FLOAT` `[0.7]` | Fraction of a contig end that one other component must cover, to cut the end off and relocate it there. | Raise it for more conservative splitting. |
-| `--ms_haps INT\|auto` `[auto]` | Minimum supporting haplotypes, computed per component. | Use an integer to replace the automatic 2/3-haplotype rule. |
-| `--ctg_side INT` `[2Mb]` | Relocated contig ends may also go to contig stretches longer than this that a component backbone misses. | As in `collapse`; `0` disables. |
-| `--min_mapq INT` `[30]` | Minimum mapping quality in relocation and deduplication alignments. | Raise it when repeats create ambiguous hits. |
-| `--min_contig INT` `[1Mb]` | Shortest contig considered as evidence. | Raise it to avoid noisy short contigs. |
-| `--max_gap INT` `[10Mb]` | Largest graph gap eligible for filling. | Lower it when only short joins are trusted. |
-| `--max_discard INT` `[5Mb]` | Maximum sequence discarded from either target contig. | Lower it to preserve more terminal sequence. |
-| `--max_overlap FLOAT` `[0.1]` | Largest allowed overlap between the two target contigs. | Lower it to reject heavily overlapping target pairs. |
-| `--min_overlap INT` `[1Mb]` | Required shared-node overlap between a bridge and each target contig. | Raise for stricter connection evidence. |
-| `--min_similarity FLOAT` `[0.7]` | Required shared-node similarity for homologous spanning evidence. | Raise for closer samples or stricter sibling-path evidence. |
-| `--phase_len INT` `[10]` | Use only bubbles whose every internal path is at most this many bp. | Normally leave unchanged. |
-| `--phase_win` | Local window used once for bubble phase evidence. | Defaults to 500 kb; a boundary with no bubble evidence is reported as `.`. |
-| `--dedup_sim FLOAT` `[0.95]` | Similarity threshold for removing redundant contigs/components. | Lower only if legitimate near-duplicate contigs must be retained. |
-| `--haploid_overlap FLOAT` `[0]` | Moves a chrX/chrY split over two haplotypes onto the longer one, as `msreads` does (`0` disables). | Not needed after `msfix`; set it, e.g. `0.5`, for other graphs. |
-| `--haploid_dup FLOAT` `[0.999]` | Removes or trims the duplicate contigs the move leaves, as `msreads` does (`0` disables). | Normally leave unchanged. |
 
 ## `msreads`: extract reads of low-confidence regions
 
@@ -175,24 +137,49 @@ Outputs: `out.msfix.gfa` and `out.msfix.noseq.gfa` (the patched graph, for `gapf
 | Option | What it controls |
 | --- | --- |
 | `-a FILE` | Required table with the columns `locus`, `ctg1` and `ctg2`: the hap1 and hap2 p_ctg GFA assembled from the reads of each region. |
-| `--min_jaccard FLOAT` `[0.8]` | A co-assembled contig is merged when its alignments to the component of its region cover this fraction of it. |
+| `--min_jaccard FLOAT` `[0.8]` | A co-assembled contig is merged only when its alignments to the component of its region cover this fraction of it. |
 | `--flank INT` `[2Mb]` | Co-assembled contigs are aligned to the backbone within this distance of their region only. |
 | `--ctg_side INT` `[500kb]`, `-z INT` `[400]` | Contig stretches longer than this that the backbone misses are aligned to as well (`0` disables); the z-drop that stops an alignment where the haplotypes part, so the rest can align to such a stretch. |
 | `--min_match FLOAT` `[0.9]`, `--min_ali_ratio FLOAT` `[0.001]`, `--min_ali_len INT` `[10kb]`, `--min_mapq INT` `[30]` | Each alignment kept: matching-base fraction, fraction of the shorter sequence spanned, length spanned (a shorter sequence needs `--min_jaccard` of it aligned), mapping quality. |
 | `-k INT` `[25]`, `-w INT` `[30]`, `--min_freq FLOAT` `[0.0002]`, `--max_occ INT` `[100]`, `--min_eq INT` `[3]` | Minimizer index and repeat filters of the alignment, and the shortest exact match merged; `-H` shows the advanced ones (`-x`, `--trim_len`, `--trim_ovlp`, cut-point options). |
 
-## `deoverlap`: create a standalone non-overlap graph
+## `gapfill`: use source-aware node walks to close contig gaps
 
-`deoverlap` is useful when another program needs a non-overlap graph or when you want to inspect this intermediate representation. It is optional before UTG-mode `collapse`.
+`gapfill` takes the final output of CTG-mode `collapse`, not the original `p_ctg` GFAs. A real spanning contig must support both sides of a gap and establish trusted shared-node boundaries; the co-assembled contigs `msfix` brings in (`coasm<locus>.*`) may span gaps of any size where no sample bridges, but are neither filled nor written as samples. The sequence between those anchors is then selected by a source-aware graph walk: it prefers one sample/haplotype source and softly avoids nodes already used by the other haplotype, while shared homologous nodes remain available. Ambiguous connections are rejected.
 
 ```bash
-liftasm deoverlap \
+liftasm gapfill \
   -t 16 \
-  -g blood.p_utg.gfa \
-  -n blood
+  -g out.iter3.collapse.gfa
 ```
 
-It produces `.deoverlap.gfa`, `.deoverlap.noseq.gfa`, and `.deoverlap.map` files. `--min_match` `[0.9]`, `--min_ali_ratio` `[0.001]`, and `--min_mapq` `[30]` filter alignments used to resolve overlaps. Higher values make transformations more conservative. `--trim_len` and `--trim_ovlp` are advanced controls for trimming small overlaps between long alignments.
+With the default prefix, the report is `out.gapfill.tsv`. The command also writes a relocation report and an HTML report, plus per-tissue, primary, and low-quality haplotype GFAs. Bubbles that map unambiguously to the final primary node paths are written separately as `out.primary.hap1.gapfill.bubbles.vcf` and `out.primary.hap2.gapfill.bubbles.vcf`; each file uses its own primary haplotype as the reference coordinate system and standard 1-based VCF coordinates.
+
+`--full_phase` accepts one or more base sample names (the first column of the `collapse` input table). Full-phase targets may exchange haplotype contigs according to local bubble-phase evidence, and only listed full-phase samples may supply their bridges. Samples not listed are joined within the original haplotype.
+
+| Option | What it controls | When to change it |
+| --- | --- | --- |
+| `--full_phase STR ...` | Samples assembled with chromosome-scale phase information. | List Hi-C, Pore-C, or trio-phased samples; omit ordinary locally phased assemblies. |
+| `--max_depth INT` `[100000]` | Most nodes walked inside one bubble or gap. | Increase only when a valid walk exceeds the default node depth. |
+| `--max_states INT` `[1000000]` | Most search steps for one bubble or gap walk. | Increase when a complex but valid region reaches the search limit. |
+| `--min_match FLOAT` `[0.9]` | Minimum matching-base fraction in relocation and deduplication alignments. | Raise it for more conservative sequence checks. |
+| `--min_ali_ratio FLOAT` `[0.05]` | Minimum aligned fraction in relocation and deduplication alignments. | Raise it to ignore short local hits. |
+| `--misasm_len INT` `[10M]` | Minimum low-support sequence at a contig end. | Lower it to inspect shorter terminal errors. |
+| `--min_jaccard FLOAT` `[0.7]` | Fraction of a contig end that one other component must cover, to cut the end off and relocate it there. | Raise it for more conservative splitting. |
+| `--misasm_haps INT\|auto` `[auto]` | Minimum supporting haplotypes, computed per component. | Use an integer to replace the automatic 2/3-haplotype rule. |
+| `--ctg_side INT` `[2Mb]` | Relocated contig ends may also go to contig stretches longer than this that a component backbone misses. | As in `collapse`; `0` disables. |
+| `--min_mapq INT` `[30]` | Minimum mapping quality in relocation and deduplication alignments. | Raise it when repeats create ambiguous hits. |
+| `--min_contig INT` `[1Mb]` | Shortest contig considered as evidence. | Raise it to avoid noisy short contigs. |
+| `--max_gap INT` `[10Mb]` | Largest graph gap eligible for filling. | Lower it when only short joins are trusted. |
+| `--max_discard INT` `[5Mb]` | Maximum sequence discarded from either target contig. | Lower it to preserve more terminal sequence. |
+| `--max_overlap FLOAT` `[0.1]` | Largest allowed overlap between the two target contigs. | Lower it to reject heavily overlapping target pairs. |
+| `--min_overlap INT` `[1Mb]` | Required shared-node overlap between a bridge and each target contig. | Raise for stricter connection evidence. |
+| `--min_similarity FLOAT` `[0.7]` | Required shared-node similarity for homologous spanning evidence. | Raise for closer samples or stricter sibling-path evidence. |
+| `--phase_len INT` `[10]` | Use only bubbles whose every internal path is at most this many bp. | Normally leave unchanged. |
+| `--phase_win` | Local window used once for bubble phase evidence. | Defaults to 500 kb; a boundary with no bubble evidence is reported as `.`. |
+| `--dedup_sim FLOAT` `[0.95]` | Similarity threshold for removing redundant contigs/components. | Lower only if legitimate near-duplicate contigs must be retained. |
+| `--haploid_overlap FLOAT` `[0]` | Moves a chrX/chrY split over two haplotypes onto the longer one, as `msreads` does (`0` disables). | Not needed after `msfix`; set it, e.g. `0.5`, for other graphs. |
+| `--haploid_dup FLOAT` `[0.999]` | Removes or trims the duplicate contigs the move leaves, as `msreads` does (`0` disables). | Normally leave unchanged. |
 
 ## `file2map` and `liftover`: move BED coordinates
 
@@ -214,13 +201,13 @@ PAF conversion requires minimap2 `-c` so each alignment has a `cg` CIGAR tag. Th
 
 | Option | What it controls |
 | --- | --- |
+| `file2map --min_ali_len INT` `[50kb]` | Minimum PAF alignment length retained. |
+| `file2map --min_mapq INT` `[5]` | Minimum PAF MAPQ retained. |
 | `liftover -m FILE ...` | One or more maps, in any order that creates a connected coordinate path. |
 | `liftover --min_frac FLOAT` `[0.9]` | Minimum fraction of a BED interval that must map. |
 | `liftover --lift_hops INT` `[8]` | Maximum number of map records chained to reach a contig. Lower it to restrict indirect mappings. |
 | `liftover --regex STR` | Keep only destination labels matching a regular expression. |
 | `liftover --check -r FASTA` | Check sequence consistency; useful for validating important mappings. |
-| `file2map --min_len INT` `[50kb]` | Minimum PAF alignment length retained. |
-| `file2map --min_mapq INT` `[5]` | Minimum PAF MAPQ retained. |
 
 ## `mapq_boost`: correct homology-driven MAPQ loss
 
@@ -247,7 +234,20 @@ liftasm mapq_boost \
 | `--io_threads INT` `[4]` | HTSlib input/output threads; independent of compute `-t`. |
 | `-g FASTA -e MOTIF [MOTIF ...] --rc` | Optional restriction-site evidence for Hi-C, Pore-C, or CiFi data. `^` marks the cut position. |
 
-The advanced `--K_*`, `--W_*`, and `--close_as_eps` options change how MAPQ, alignment score, match length, edit distance, and restriction-site evidence are weighted. Keep their defaults unless you have benchmark data for a different scoring model.
+The advanced `--scale_*`, `--weight_*`, and `--close_as_eps` options change how MAPQ, alignment score, match length, edit distance, and restriction-site evidence are weighted. Keep their defaults unless you have benchmark data for a different scoring model.
+
+## `deoverlap`: create a standalone non-overlap graph
+
+`deoverlap` is useful when another program needs a non-overlap graph or when you want to inspect this intermediate representation. It is optional before UTG-mode `collapse`.
+
+```bash
+liftasm deoverlap \
+  -t 16 \
+  -g blood.p_utg.gfa \
+  -n blood
+```
+
+It produces `.deoverlap.gfa`, `.deoverlap.noseq.gfa`, and `.deoverlap.map` files. `--min_match` `[0.9]`, `--min_ali_ratio` `[0.001]`, and `--min_mapq` `[30]` filter alignments used to resolve overlaps. Higher values make transformations more conservative. `--trim_len` and `--trim_ovlp` are advanced controls for trimming small overlaps between long alignments.
 
 ## Checking a run
 
@@ -259,4 +259,4 @@ liftasm collapse --advanced
 liftasm gapfill --help
 ```
 
-For graph operations, keep the final `.gfa`, `.map`, and gapfill reports together. For liftover, use `--check` on consequential intervals. For MAPQ boosting, inspect the change count in the program log and compare downstream results with the unmodified BAM.
+For graph operations, keep the final `.gfa`, `.map`, and gapfill reports together. For MAPQ boosting, inspect the change count in the program log and compare downstream results with the unmodified BAM. For liftover, use `--check` on consequential intervals.

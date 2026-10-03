@@ -112,9 +112,9 @@ int map_reader(
 }
 
 int paf_reader(
-    const std::string paf_file, 
-    const uint32_t min_mapq, 
-    const uint32_t min_len, 
+    const std::string& paf_file,
+    const uint32_t min_mapq,
+    const uint32_t min_ali_len,
     std::unordered_map<std::string, std::vector<Pafinfo>>& pafs,
     std::unordered_map<std::string, std::vector<uint32_t>>& paf_ends,
     std::unordered_map<std::string, std::vector<uint32_t>>& paf_idx_ends
@@ -135,7 +135,7 @@ int paf_reader(
         paf::Reader pr(paf_file);
         paf::Record r;
         while (pr.next(r)) {
-            if (r.mapq < min_mapq || r.alen < min_len) continue;
+            if (r.mapq < min_mapq || r.alen < min_ali_len) continue;
             if (r.strand != '+' && r.strand != '-') continue;
             if (r.tname == r.qname) {
                 error_stream() << "PAF record with identical query and target: " << r.qname << std::endl;
@@ -232,18 +232,17 @@ std::vector<std::string> liftover(const LiftoverOpts& opt)
     std::unordered_map<std::string, std::vector<uint32_t>> paf_ends;
     std::unordered_map<std::string, std::vector<uint32_t>> paf_idx_ends;
 
-    // file_reader(opt, beds, M, pafs, paf_ends, paf_idx_ends);
-    bed_reader(opt.bedFile, beds);
     map_reader(opt.mapFiles, M);
-    paf_reader(opt.pafFile, opt.min_mapq, opt.min_len, pafs, paf_ends, paf_idx_ends);
 
-    log_stream() << "Liftover BED intervals ..." << "\n";
-
-    // Check mode
+    // Check mode: needs no BED or PAF
     if (opt.do_check) {
         check(M, opt);
         return blocks;
     }
+    bed_reader(opt.bedFile, beds);
+    paf_reader(opt.pafFile, opt.min_mapq, opt.min_ali_len, pafs, paf_ends, paf_idx_ends);
+
+    log_stream() << "Liftover BED intervals ..." << "\n";
 
     // Compile regex once (thread-safe for const usage)
     std::shared_ptr<const std::regex> rxp;
@@ -916,7 +915,7 @@ void check(const coordmap::CoordMap& M, const LiftoverOpts& opt) {
     }
 
     CheckStats st;
-    log_stream() << "Win=" << opt.win << " step=" << opt.step << "\n";
+    log_stream() << "Win=" << opt.check_win << " step=" << opt.check_step << "\n";
 
     for (const auto& ctg : db.names) {
         const std::string* src_seq = db.get(ctg);
@@ -924,8 +923,8 @@ void check(const coordmap::CoordMap& M, const LiftoverOpts& opt) {
         const uint32_t L = (uint32_t)src_seq->size();
         if (!L) continue;
 
-        for (uint32_t qbeg = 0; qbeg < L; qbeg += opt.step) {
-            uint32_t qend = std::min<uint32_t>(qbeg + opt.win, L);
+        for (uint32_t qbeg = 0; qbeg < L; qbeg += opt.check_step) {
+            uint32_t qend = std::min<uint32_t>(qbeg + opt.check_win, L);
             if (qbeg >= qend) continue;
             ++st.windows_total;
 

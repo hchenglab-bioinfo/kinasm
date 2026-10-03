@@ -117,7 +117,7 @@ std::string GfaSeq::extract_open_walk_(const OpenWalkRequest& req) const {
         region_set,
         /*max_depth=*/0,
         /*skip_comp=*/false,
-        /*DFS_guard=*/1000000,
+        /*max_states=*/1000000,
         req.len
     );
 

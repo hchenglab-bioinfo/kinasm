@@ -7,24 +7,24 @@ _liftasm_completion()
 
     if [[ $COMP_CWORD -eq 1 ]]; then
         local subcommands="
+            collapse
+            msreads
+            msfix
+            gapfill
+            clean
+            file2map
+            mapq_boost
+            liftover
             stat
             seq
-            gfa2fa
-            depth
             bubble
             augment
-            clean
-            collapse
-            file2map
-            liftover
-            mapq_boost
             deoverlap
+            gfa2fa
+            depth
             align
             ressit
             split
-            gapfill
-            msreads
-            msfix
         "
 
         COMPREPLY=($(compgen -W "$subcommands" -- "$cur"))

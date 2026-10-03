@@ -351,7 +351,7 @@ std::vector<std::vector<uint32_t>> GfaWalker::enumerate_paths_greedy_DFS(
     uint32_t max_paths,
     bool skip_comp,
     bool& hit_limits,
-    uint64_t DFS_guard,
+    uint64_t max_states,
     uint32_t stall_round_limit,
     uint32_t required_sample
 ) const {
@@ -375,7 +375,7 @@ std::vector<std::vector<uint32_t>> GfaWalker::enumerate_paths_greedy_DFS(
         sink,
         max_depth,
         max_paths,
-        DFS_guard,
+        max_states,
         stall_round_limit,
         ctx.use_topo_filter(),
         ctx.src_rank(),
@@ -434,9 +434,9 @@ std::vector<std::vector<uint32_t>> GfaWalker::enumerate_paths_greedy_DFS(
         };
 
         while (!stack.empty()) {
-            if (++dfs_states > DFS_guard) {
+            if (++dfs_states > max_states) {
                 hit_limits = true;
-                log.greedy_discard(path, "exceed DFS_guard", branches.last_stall() + 1);
+                log.greedy_discard(path, "exceed max_states", branches.last_stall() + 1);
                 return out;
             }
 
@@ -541,7 +541,7 @@ std::vector<std::vector<uint32_t>> GfaWalker::open_walk(
     const std::unordered_set<uint32_t>& region_set,
     uint32_t max_depth,
     bool skip_comp,
-    uint64_t DFS_guard,
+    uint64_t max_states,
     uint64_t walk_bp,
     const std::unordered_set<uint32_t>* blocked_seg,
     uint32_t required_sample
@@ -555,7 +555,7 @@ std::vector<std::vector<uint32_t>> GfaWalker::open_walk(
     const uint32_t depth_limit = max_depth == 0 ? static_cast<uint32_t>(std::min<uint64_t>(V, UINT32_MAX)) : max_depth;
 
     GfaWalkerLogger log(graph_);
-    log.open_header(src, walk_bp, depth_limit, DFS_guard);
+    log.open_header(src, walk_bp, depth_limit, max_states);
 
     std::vector<uint32_t> path;
     path.reserve(std::min<size_t>(depth_limit + uint64_t(1), 4096));
@@ -578,7 +578,7 @@ std::vector<std::vector<uint32_t>> GfaWalker::open_walk(
         const uint32_t from_sid = NodeHandle::get_segment_id(from);
 
         for (const GfaArc* arc : graph_.getArcsFromVertex(from)) {
-            if (DFS_guard > 0 && examined_arcs >= DFS_guard) {
+            if (max_states > 0 && examined_arcs >= max_states) {
                 guard_hit = true;
                 return false;
             }
@@ -609,7 +609,7 @@ std::vector<std::vector<uint32_t>> GfaWalker::open_walk(
         bool guard_hit = false;
 
         for (const GfaArc* arc : graph_.getArcsFromVertex(cur)) {
-            if (DFS_guard > 0 && examined_arcs >= DFS_guard) {
+            if (max_states > 0 && examined_arcs >= max_states) {
                 guard_hit = true;
                 break;
             }

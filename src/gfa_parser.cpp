@@ -1103,11 +1103,11 @@ std::vector<const GfaArc*> GfaGraph::getArcsToVertex(uint32_t v, bool skip_self)
 std::vector<std::vector<uint32_t>> GfaGraph::enumerate_paths_greedy_DFS(
     const uint32_t src, const uint32_t sink, const std::unordered_set<uint32_t>& region_set,
     const uint32_t max_depth, const uint32_t max_paths,
-    const bool skip_comp, bool& hit_limits, const uint64_t DFS_guard, const uint32_t stall_round_limit,
+    const bool skip_comp, bool& hit_limits, const uint64_t max_states, const uint32_t stall_round_limit,
     const uint32_t required_sample
 ) const {
     GfaWalker walker(*this);
-    return walker.enumerate_paths_greedy_DFS(src, sink, region_set, max_depth, max_paths, skip_comp, hit_limits, DFS_guard, stall_round_limit, required_sample);
+    return walker.enumerate_paths_greedy_DFS(src, sink, region_set, max_depth, max_paths, skip_comp, hit_limits, max_states, stall_round_limit, required_sample);
 };
 
 std::vector<std::vector<uint32_t>> GfaGraph::open_walk(
@@ -1115,13 +1115,13 @@ std::vector<std::vector<uint32_t>> GfaGraph::open_walk(
     const std::unordered_set<uint32_t>& region_set,
     const uint32_t max_depth,
     const bool skip_comp,
-    const uint64_t DFS_guard,
+    const uint64_t max_states,
     const uint64_t walk_bp,
     const std::unordered_set<uint32_t>* blocked_seg,
     const uint32_t required_sample
 ) const {
     GfaWalker walker(*this);
-    return walker.open_walk(src, region_set, max_depth, skip_comp, DFS_guard, walk_bp, blocked_seg, required_sample);
+    return walker.open_walk(src, region_set, max_depth, skip_comp, max_states, walk_bp, blocked_seg, required_sample);
 }
 
 

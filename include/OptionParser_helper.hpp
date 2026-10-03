@@ -2,6 +2,7 @@
 
 #include "logger.hpp"
 
+#include <algorithm>
 #include <cerrno>
 #include <cctype>
 #include <cmath>
@@ -33,7 +34,7 @@ static inline void parse_abnormal_seg_(const char* arg, CollapseOpts& opt) {
     const size_t p = s.find(',');
 
     if (p == std::string::npos) {
-        error_stream() << "invalid --abnormal_seg, expected LEN,COUNT, got: " << s << "\n";
+        error_stream() << "invalid --abnormal_cut, expected LEN,COUNT, got: " << s << "\n";
         std::exit(1);
     }
 
@@ -279,28 +280,49 @@ static inline std::string format_double_(double x) {
     return oss.str();
 }
 
+// Help lines in three columns (option, type, description), each column its longest entry plus gap spaces; printed when it goes out of scope
 class HelpPrinter {
 public:
-    explicit HelpPrinter(std::ostream& out = std::cerr, int kOptWidth = 19, int kTypeWidth = 13) : out_(out), kOptWidth_(kOptWidth), kTypeWidth_(kTypeWidth) {}
+    explicit HelpPrinter(int gap = 4, std::ostream& out = std::cerr) : gap_(gap), out_(out) {}
 
-    void section(const std::string& title) const {
-        out_ << title << ":\n";
+    ~HelpPrinter() {
+        int opt_width = 0, type_width = 0;
+        for (const Row& row : rows_) {
+            if (row.plain) continue;
+            opt_width = std::max(opt_width, static_cast<int>(row.opt.size()));
+            type_width = std::max(type_width, static_cast<int>(row.type.size()));
+        }
+        opt_width += gap_;
+        if (type_width != 0) type_width += gap_;
+        for (const Row& row : rows_) {
+            if (row.plain) out_ << row.opt << "\n";
+            else out_ << "  " << std::left << std::setw(opt_width) << row.opt << std::setw(type_width) << row.type << row.desc << "\n";
+        }
     }
 
-    void line(const std::string& opt, const std::string& type, const std::string& desc) const {
-        out_ << "  " << std::left << std::setw(kOptWidth_) << opt << std::setw(kTypeWidth_) << type << desc << "\n";
+    void section(const std::string& title) {
+        rows_.push_back({title + ":", "", "", true});
     }
 
-    void note(const std::string& desc) const {
+    void line(const std::string& opt, const std::string& type, const std::string& desc) {
+        rows_.push_back({opt, type, desc, false});
+    }
+
+    void note(const std::string& desc) {
         line("", "", desc);
     }
 
-    void blank() const {
-        out_ << "\n";
+    void blank() {
+        rows_.push_back({"", "", "", true});
     }
 
 private:
-    int kOptWidth_;
-    int kTypeWidth_;
+    struct Row {
+        std::string opt, type, desc;
+        bool plain;  // a section title or a blank line, printed as is
+    };
+
+    const int gap_;  // spaces after the longest option and after the longest type
     std::ostream& out_;
+    std::vector<Row> rows_;
 };

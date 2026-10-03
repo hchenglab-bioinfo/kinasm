@@ -87,101 +87,6 @@ CollapseOpts collapse_options(
     return options;
 }
 
-void run_stat(int argc, char** argv, const std::string& command_line)
-{
-    AppConfig cfg = main_stat(argc, argv);
-    GfaGraph G;
-    G.load_from_GFA(cfg.stat.gfaFiles);
-}
-
-void run_seq(int argc, char** argv, const std::string& command_line)
-{
-    AppConfig cfg = main_seq(argc, argv);
-    GfaSeq G;
-    G.load_from_GFA(cfg.seq.gfaFiles);
-    std::vector<std::string> paths, seqs;
-    G.extract_from_file(cfg.seq.pathFile, paths, seqs);
-    G.save_to_file(cfg.seq.outFile, paths, seqs);
-}
-
-void run_gfa2fa(int argc, char** argv, const std::string& command_line)
-{
-    AppConfig cfg = main_gfa2fa(argc, argv);
-    Gfa2fa G(cfg.gfa2fa);
-    G.load_from_GFA(cfg.gfa2fa.gfaFiles);
-    G.dump_to_file(cfg.gfa2fa.outFile);
-}
-
-void run_depth(int argc, char** argv, const std::string& command_line)
-{
-    AppConfig cfg = main_depth(argc, argv);
-    opt::AlignmentOptions options = alignment_options(cfg);
-
-    // Load graph
-    DepthOpts params = cfg.depth;
-    params.forbid_overlap = !cfg.depth.reads.empty() || !cfg.depth.gafFile.empty();
-    GfaDepth G(std::move(params));
-    G.load_from_GFA(cfg.depth.gfaFiles);
-
-    if (cfg.depth.reads.size() > 0) {
-        auto name_seqs = G.getSeqVec(cfg.global.kmerLen);
-        mmidx::MinimizerIndex GIndex(name_seqs, options);
-        GIndex.build_mm(true);
-        GIndex.print_index_stats();
-        GIndex.count_depth(cfg.depth.reads);
-        G.count_from_kmer(GIndex, cfg.depth.outFile);
-    } else if (cfg.depth.gafFile.size() > 0) {
-        G.count_from_gaf(cfg.depth.gafFile, cfg.depth.outFile);
-    } else {
-        G.count_from_A(cfg.depth.outFile);
-    }
-}
-
-void run_bubble(int argc, char** argv, const std::string& command_line)
-{
-    AppConfig cfg = main_bubble(argc, argv);
-    GfaGraph G;
-    G.load_from_GFA(cfg.bubble.gfaFiles, cfg.bubble.gfaNames);
-    G.build_component_index();
-    G.build_vertex_topological_index();
-    if (cfg.bubble.check_complex) {
-        G.detect_complex_regions(
-            cfg.bubble.cx_branch_degree, cfg.bubble.cx_hub_degree,
-            cfg.bubble.cx_min_nodes, cfg.bubble.cx_min_branches, /*skip_comp=*/false
-        );
-    }
-
-    GfaBubble::GfaBubbleFinder finder(G, bubble_options(cfg));
-
-    finder.find_bubbles();
-    finder.find_homologous_paths();
-
-    if (DEBUG_ENABLED) finder.print_bubbles();
-    if (DEBUG_ENABLED) finder.print_homologous_paths();
-
-    finder.save_bubble_as_gfa(cfg.bubble.out_prefix + ".bubbles.gfa", cfg.bubble.min_len, cfg.bubble.min_num, /*write_seq=*/true, command_line);
-    finder.save_bubble_as_gfa(cfg.bubble.out_prefix + ".bubbles.noseq.gfa", cfg.bubble.min_len, cfg.bubble.min_num, /*write_seq=*/false, command_line);
-    if (cfg.bubble.write_vcf) {
-        finder.save_bubble_as_vcf(cfg.bubble.out_prefix, cfg.bubble.paf_file, cfg.bubble.ref_file, cfg.bubble.ali_min_mapq, cfg.bubble.ali_min_len);
-    }
-}
-
-void run_deoverlap(int argc, char** argv, const std::string& command_line)
-{
-    AppConfig cfg = main_deoverlap(argc, argv);
-
-    GfaDeoverlapper G(cfg.collapse);
-
-    G.set_opts(graph_alignment_options(cfg));
-    G.load_from_GFA(cfg.collapse.gfaFiles, cfg.collapse.gfaNames);
-    G.print_graph_stats();
-
-    G.deoverlap(cfg.collapse.prefix);
-
-    G.save_to_disk(cfg.collapse.prefix + ".deoverlap.gfa", /*write_paths=*/false, /*write_align=*/false, /*write_seq=*/true, command_line);
-    G.save_to_disk(cfg.collapse.prefix + ".deoverlap.noseq.gfa", /*write_paths=*/false, /*write_align=*/false, /*write_seq=*/false, command_line);
-}
-
 void run_collapse(int argc, char** argv, const std::string& command_line)
 {
     AppConfig cfg = main_collapse(argc, argv);
@@ -307,12 +212,48 @@ void run_collapse(int argc, char** argv, const std::string& command_line)
         const bool write_paths = G.getNumPaths() > 0;
         G.save_to_disk(iter_gfa, /*write_paths=*/write_paths, /*write_align=*/false, /*write_seq=*/true, command_line);
         G.save_to_disk(iter_noseq, /*write_paths=*/write_paths, /*write_align=*/false, /*write_seq=*/false, command_line);
-        finder.save_bubble_as_gfa(iter_bubble_noseq, cfg.bubble.min_len, cfg.bubble.min_num, /*write_seq=*/false, command_line);
+        finder.save_bubble_as_gfa(iter_bubble_noseq, cfg.bubble.min_bubble_len, cfg.bubble.min_bubble_nodes, /*write_seq=*/false, command_line);
 
         cur_gfa_files.assign(1, iter_gfa);
 
         cur_gfa_names.assign(1, "");
     }
+}
+
+void run_msreads(int argc, char** argv, const std::string& command_line)
+{
+    AppConfig cfg = main_msreads(argc, argv);
+    MsReadsOpts params = cfg.msreads;
+    params.threads = static_cast<uint32_t>(cfg.global.threads);
+
+    GfaMsReads G(params);
+    G.load_from_GFA({params.gfa_file});
+    G.build_component_index(false);
+    G.build_vertex_topological_index(false);
+    G.run();
+}
+
+void run_msfix(int argc, char** argv, const std::string& command_line)
+{
+    AppConfig cfg = main_msfix(argc, argv);
+    MsFixOpts params = cfg.msfix;
+
+    // One collapse round with the settings of the later collapse iterations
+    CollapseOpts collapse = collapse_options(
+        cfg,
+        cfg.collapse.min_jaccards.back(),
+        cfg.collapse.min_eqs.back(),
+        cfg.collapse.min_match_ratios.back(),
+        cfg.collapse.min_ali_ratios.back()
+    );
+    GfaMsFix G(std::move(collapse), std::move(params));
+    G.disable_repeat_mask();
+    G.set_opts(graph_alignment_options(cfg));
+    G.set_complex_marking(false);
+    G.load_from_GFA({cfg.msfix.gfa_file});
+    G.build_component_index(false);
+    G.build_vertex_topological_index(false);
+    G.run(command_line);
 }
 
 void run_gapfill(int argc, char** argv, const std::string& command_line)
@@ -327,10 +268,10 @@ void run_gapfill(int argc, char** argv, const std::string& command_line)
         BubbleOpts params = bubble_options(cfg);
         params.max_depth = cfg.gapfill.max_depth;
         params.max_paths = cfg.gapfill.max_paths;
-        params.DFS_guard = cfg.gapfill.DFS_guard;
+        params.max_states = cfg.gapfill.max_states;
         params.path_sim = cfg.gapfill.path_sim;
         params.stall_round_limit = cfg.gapfill.stall_round_limit;
-        params.max_mosaic_freq = cfg.gapfill.max_mosaic_freq;
+        params.mosaic_freq = cfg.gapfill.mosaic_freq;
         params.keep_nested = true;
 
         const bool debug = DEBUG_ENABLED;
@@ -350,7 +291,7 @@ void run_gapfill(int argc, char** argv, const std::string& command_line)
                 + std::to_string(hap + 1) + ".gapfill";
             const std::vector<GfaBubble::MosaicSite> sites = finder.save_bubble_as_vcf(
                 prefix,
-                "", "", cfg.bubble.ali_min_mapq, cfg.bubble.ali_min_len,
+                "", "", cfg.bubble.min_mapq, cfg.bubble.min_ali_len,
                 &paths[hap]
             );
             GfaGapfillMosaic(
@@ -451,54 +392,21 @@ void run_gapfill(int argc, char** argv, const std::string& command_line)
     cleanup_gapfill_intermediates();
 }
 
-void run_msreads(int argc, char** argv, const std::string& command_line)
+void run_clean(int argc, char** argv, const std::string& command_line)
 {
-    AppConfig cfg = main_msreads(argc, argv);
-    MsReadsOpts params = cfg.msreads;
-    params.threads = static_cast<uint32_t>(cfg.global.threads);
-
-    GfaMsReads G(params);
-    G.load_from_GFA({params.gfa_file});
-    G.build_component_index(false);
-    G.build_vertex_topological_index(false);
-    G.run();
-}
-
-void run_msfix(int argc, char** argv, const std::string& command_line)
-{
-    AppConfig cfg = main_msfix(argc, argv);
-    MsFixOpts params = cfg.msfix;
-
-    // One collapse round with the settings of the later collapse iterations
-    CollapseOpts collapse = collapse_options(
-        cfg,
-        cfg.collapse.min_jaccards.back(),
-        cfg.collapse.min_eqs.back(),
-        cfg.collapse.min_match_ratios.back(),
-        cfg.collapse.min_ali_ratios.back()
-    );
-    GfaMsFix G(std::move(collapse), std::move(params));
-    G.disable_repeat_mask();
-    G.set_opts(graph_alignment_options(cfg));
-    G.set_complex_marking(false);
-    G.load_from_GFA({cfg.msfix.gfa_file});
-    G.build_component_index(false);
-    G.build_vertex_topological_index(false);
-    G.run(command_line);
+    AppConfig cfg = main_clean(argc, argv);
+    GfaCleaner G(cfg.clean);
+    G.load_from_GFA({cfg.clean.utg_file});
+    G.clean(cfg.clean.ctg_files);
+    G.save_read_placements(cfg.clean.prefix + ".clean.reads.tsv");
+    G.save_to_disk(cfg.clean.prefix + ".clean.gfa", /*write_paths=*/true, /*write_align=*/true, /*write_seq=*/true, command_line);
+    G.save_to_disk(cfg.clean.prefix + ".clean.noseq.gfa", /*write_paths=*/true, /*write_align=*/true, /*write_seq=*/false, command_line);
 }
 
 void run_file2map(int argc, char** argv, const std::string& command_line)
 {
     AppConfig cfg = main_file2map(argc, argv);
     mapconv::file_to_map_auto(cfg.file2map);
-}
-
-void run_liftover(int argc, char** argv, const std::string& command_line)
-{
-    AppConfig cfg = main_liftover(argc, argv);
-    cfg.liftover.threads = cfg.global.threads;
-    std::vector<std::string> blocks = liftover::liftover(cfg.liftover);
-    liftover::save_liftover_results(cfg.liftover.outFile, blocks);
 }
 
 void run_mapq_boost(int argc, char** argv, const std::string& command_line)
@@ -519,6 +427,120 @@ void run_mapq_boost(int argc, char** argv, const std::string& command_line)
     mapqboost::MapqBooster booster(coormap_idx, rsite_idx, cfg.homq);
 
     booster.run(cfg.homq.in_bam, cfg.homq.out_bam);
+}
+
+void run_liftover(int argc, char** argv, const std::string& command_line)
+{
+    AppConfig cfg = main_liftover(argc, argv);
+    cfg.liftover.threads = cfg.global.threads;
+    std::vector<std::string> blocks = liftover::liftover(cfg.liftover);
+    liftover::save_liftover_results(cfg.liftover.outFile, blocks);
+}
+
+void run_stat(int argc, char** argv, const std::string& command_line)
+{
+    AppConfig cfg = main_stat(argc, argv);
+    GfaGraph G;
+    G.load_from_GFA(cfg.stat.gfaFiles);
+}
+
+void run_seq(int argc, char** argv, const std::string& command_line)
+{
+    AppConfig cfg = main_seq(argc, argv);
+    GfaSeq G;
+    G.load_from_GFA(cfg.seq.gfaFiles);
+    std::vector<std::string> paths, seqs;
+    G.extract_from_file(cfg.seq.pathFile, paths, seqs);
+    G.save_to_file(cfg.seq.outFile, paths, seqs);
+}
+
+void run_bubble(int argc, char** argv, const std::string& command_line)
+{
+    AppConfig cfg = main_bubble(argc, argv);
+    GfaGraph G;
+    G.load_from_GFA(cfg.bubble.gfaFiles, cfg.bubble.gfaNames);
+    G.build_component_index();
+    G.build_vertex_topological_index();
+    if (cfg.bubble.check_complex) {
+        G.detect_complex_regions(
+            cfg.bubble.cx_branch_degree, cfg.bubble.cx_hub_degree,
+            cfg.bubble.cx_min_nodes, cfg.bubble.cx_min_branches, /*skip_comp=*/false
+        );
+    }
+
+    GfaBubble::GfaBubbleFinder finder(G, bubble_options(cfg));
+
+    finder.find_bubbles();
+    finder.find_homologous_paths();
+
+    if (DEBUG_ENABLED) finder.print_bubbles();
+    if (DEBUG_ENABLED) finder.print_homologous_paths();
+
+    finder.save_bubble_as_gfa(cfg.bubble.out_prefix + ".bubbles.gfa", cfg.bubble.min_bubble_len, cfg.bubble.min_bubble_nodes, /*write_seq=*/true, command_line);
+    finder.save_bubble_as_gfa(cfg.bubble.out_prefix + ".bubbles.noseq.gfa", cfg.bubble.min_bubble_len, cfg.bubble.min_bubble_nodes, /*write_seq=*/false, command_line);
+    if (cfg.bubble.write_vcf) {
+        finder.save_bubble_as_vcf(cfg.bubble.out_prefix, cfg.bubble.paf_file, cfg.bubble.ref_file, cfg.bubble.min_mapq, cfg.bubble.min_ali_len);
+    }
+}
+
+void run_augment(int argc, char** argv, const std::string& command_line)
+{
+    AppConfig cfg = main_augment(argc, argv);
+    GfaAugmenter G(cfg.collapse);
+    G.set_opts(graph_alignment_options(cfg));
+    G.load_from_GFA({cfg.augment.gfa_file});
+    G.augment(cfg.augment.vcf_file, cfg.augment.prefix);
+    G.save_to_disk(cfg.augment.prefix + ".augment.gfa", /*write_paths=*/false, /*write_align=*/false, /*write_seq=*/true, command_line);
+    G.save_to_disk(cfg.augment.prefix + ".augment.noseq.gfa", /*write_paths=*/false, /*write_align=*/false, /*write_seq=*/false, command_line);
+}
+
+void run_deoverlap(int argc, char** argv, const std::string& command_line)
+{
+    AppConfig cfg = main_deoverlap(argc, argv);
+
+    GfaDeoverlapper G(cfg.collapse);
+
+    G.set_opts(graph_alignment_options(cfg));
+    G.load_from_GFA(cfg.collapse.gfaFiles, cfg.collapse.gfaNames);
+    G.print_graph_stats();
+
+    G.deoverlap(cfg.collapse.prefix);
+
+    G.save_to_disk(cfg.collapse.prefix + ".deoverlap.gfa", /*write_paths=*/false, /*write_align=*/false, /*write_seq=*/true, command_line);
+    G.save_to_disk(cfg.collapse.prefix + ".deoverlap.noseq.gfa", /*write_paths=*/false, /*write_align=*/false, /*write_seq=*/false, command_line);
+}
+
+void run_gfa2fa(int argc, char** argv, const std::string& command_line)
+{
+    AppConfig cfg = main_gfa2fa(argc, argv);
+    Gfa2fa G(cfg.gfa2fa);
+    G.load_from_GFA(cfg.gfa2fa.gfaFiles);
+    G.dump_to_file(cfg.gfa2fa.outFile);
+}
+
+void run_depth(int argc, char** argv, const std::string& command_line)
+{
+    AppConfig cfg = main_depth(argc, argv);
+    opt::AlignmentOptions options = alignment_options(cfg);
+
+    // Load graph
+    DepthOpts params = cfg.depth;
+    params.forbid_overlap = !cfg.depth.reads.empty() || !cfg.depth.gafFile.empty();
+    GfaDepth G(std::move(params));
+    G.load_from_GFA(cfg.depth.gfaFiles);
+
+    if (cfg.depth.reads.size() > 0) {
+        auto name_seqs = G.getSeqVec(cfg.global.kmerLen);
+        mmidx::MinimizerIndex GIndex(name_seqs, options);
+        GIndex.build_mm(true);
+        GIndex.print_index_stats();
+        GIndex.count_depth(cfg.depth.reads);
+        G.count_from_kmer(GIndex, cfg.depth.outFile);
+    } else if (cfg.depth.gafFile.size() > 0) {
+        G.count_from_gaf(cfg.depth.gafFile, cfg.depth.outFile);
+    } else {
+        G.count_from_A(cfg.depth.outFile);
+    }
 }
 
 void run_align(int argc, char** argv, const std::string& command_line)
@@ -575,28 +597,6 @@ void run_split(int argc, char** argv, const std::string& command_line)
     );
 }
 
-void run_augment(int argc, char** argv, const std::string& command_line)
-{
-    AppConfig cfg = main_augment(argc, argv);
-    GfaAugmenter G(cfg.collapse);
-    G.set_opts(graph_alignment_options(cfg));
-    G.load_from_GFA({cfg.augment.gfa_file});
-    G.augment(cfg.augment.vcf_file, cfg.augment.prefix);
-    G.save_to_disk(cfg.augment.prefix + ".augment.gfa", /*write_paths=*/false, /*write_align=*/false, /*write_seq=*/true, command_line);
-    G.save_to_disk(cfg.augment.prefix + ".augment.noseq.gfa", /*write_paths=*/false, /*write_align=*/false, /*write_seq=*/false, command_line);
-}
-
-void run_clean(int argc, char** argv, const std::string& command_line)
-{
-    AppConfig cfg = main_clean(argc, argv);
-    GfaCleaner G(cfg.clean);
-    G.load_from_GFA({cfg.clean.utg_file});
-    G.clean(cfg.clean.ctg_files);
-    G.save_read_placements(cfg.clean.prefix + ".clean.reads.tsv");
-    G.save_to_disk(cfg.clean.prefix + ".clean.gfa", /*write_paths=*/true, /*write_align=*/true, /*write_seq=*/true, command_line);
-    G.save_to_disk(cfg.clean.prefix + ".clean.noseq.gfa", /*write_paths=*/true, /*write_align=*/true, /*write_seq=*/false, command_line);
-}
-
 }  // namespace
 
 int run_command(
@@ -605,36 +605,8 @@ int run_command(
     char** argv,
     const std::string& command_line
 ) {
-    if (subcommand == "stat") {
-        run_stat(argc, argv, command_line);
-        return 0;
-    }
-    if (subcommand == "seq") {
-        run_seq(argc, argv, command_line);
-        return 0;
-    }
-    if (subcommand == "gfa2fa") {
-        run_gfa2fa(argc, argv, command_line);
-        return 0;
-    }
-    if (subcommand == "depth") {
-        run_depth(argc, argv, command_line);
-        return 0;
-    }
-    if (subcommand == "bubble") {
-        run_bubble(argc, argv, command_line);
-        return 0;
-    }
-    if (subcommand == "deoverlap") {
-        run_deoverlap(argc, argv, command_line);
-        return 0;
-    }
     if (subcommand == "collapse") {
         run_collapse(argc, argv, command_line);
-        return 0;
-    }
-    if (subcommand == "gapfill") {
-        run_gapfill(argc, argv, command_line);
         return 0;
     }
     if (subcommand == "msreads") {
@@ -645,16 +617,52 @@ int run_command(
         run_msfix(argc, argv, command_line);
         return 0;
     }
+    if (subcommand == "gapfill") {
+        run_gapfill(argc, argv, command_line);
+        return 0;
+    }
+    if (subcommand == "clean") {
+        run_clean(argc, argv, command_line);
+        return 0;
+    }
     if (subcommand == "file2map") {
         run_file2map(argc, argv, command_line);
+        return 0;
+    }
+    if (subcommand == "mapq_boost") {
+        run_mapq_boost(argc, argv, command_line);
         return 0;
     }
     if (subcommand == "liftover") {
         run_liftover(argc, argv, command_line);
         return 0;
     }
-    if (subcommand == "mapq_boost") {
-        run_mapq_boost(argc, argv, command_line);
+    if (subcommand == "stat") {
+        run_stat(argc, argv, command_line);
+        return 0;
+    }
+    if (subcommand == "seq") {
+        run_seq(argc, argv, command_line);
+        return 0;
+    }
+    if (subcommand == "bubble") {
+        run_bubble(argc, argv, command_line);
+        return 0;
+    }
+    if (subcommand == "augment") {
+        run_augment(argc, argv, command_line);
+        return 0;
+    }
+    if (subcommand == "deoverlap") {
+        run_deoverlap(argc, argv, command_line);
+        return 0;
+    }
+    if (subcommand == "gfa2fa") {
+        run_gfa2fa(argc, argv, command_line);
+        return 0;
+    }
+    if (subcommand == "depth") {
+        run_depth(argc, argv, command_line);
         return 0;
     }
     if (subcommand == "align") {
@@ -667,14 +675,6 @@ int run_command(
     }
     if (subcommand == "split") {
         run_split(argc, argv, command_line);
-        return 0;
-    }
-    if (subcommand == "augment") {
-        run_augment(argc, argv, command_line);
-        return 0;
-    }
-    if (subcommand == "clean") {
-        run_clean(argc, argv, command_line);
         return 0;
     }
 

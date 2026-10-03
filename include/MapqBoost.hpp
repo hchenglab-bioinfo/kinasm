@@ -69,6 +69,8 @@ private:
     const MapqBoostOpts params_;
 
 private:
+    double score_formula(const SubRec& r) const;
+
     // Build subgroups for one read group:
     // 1. same read_end_id (0/1/2), 2. query intervals overlap (on forward read coordinates)
     void build_subgroups_by_query_overlap(

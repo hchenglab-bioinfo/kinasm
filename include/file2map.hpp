@@ -127,19 +127,19 @@ static inline void validate_paf_record_names(const paf::Record& r) {
     }
 }
 
-static inline bool keep_paf_record(const paf::Record& r, bool primary_only, uint32_t min_len, int min_mapq) {
-    if (!primary_only) return true;
+static inline bool keep_paf_record(const paf::Record& r, bool primary_only, uint32_t min_ali_len, int min_mapq) {
     const uint32_t tlen = r.tend - r.tstart;
     const uint32_t qlen = r.qend - r.qstart;
-    if (std::max(tlen, qlen) < min_len) return false;
+    if (std::max(tlen, qlen) < min_ali_len) return false;
     if (r.mapq < static_cast<uint32_t>(min_mapq)) return false;
+    if (!primary_only) return true;
     char ty=0; std::string_view v;
     if (!paf::find_tag(r, "tp", ty, v)) return true;
     if (ty!='A' || v.empty()) return true;
     return v[0]=='P';
 }
 
-static inline void paf_to_map(const std::vector<std::string>& pafFiles, std::ostream& out, bool primary_only, uint32_t min_len, int min_mapq) {
+static inline void paf_to_map(const std::vector<std::string>& pafFiles, std::ostream& out, bool primary_only, uint32_t min_ali_len, int min_mapq) {
     log_stream() << "Converting PAF to map format ..." << "\n";
     for (const auto& pafFile : pafFiles) {
         log_stream() << "  - " << pafFile << "\n";
@@ -147,7 +147,7 @@ static inline void paf_to_map(const std::vector<std::string>& pafFiles, std::ost
         paf::Record r;
         while (rd.next(r)) {
             validate_paf_record_names(r);  // Name check to prevent confusion with map coordinate formats (e.g., "chr1:100-200+")
-            if (!keep_paf_record(r, primary_only, min_len, min_mapq)) continue;  // primary, alignment length and mapq filter
+            if (!keep_paf_record(r, primary_only, min_ali_len, min_mapq)) continue;  // primary, alignment length and mapq filter
             paf_emit_match_blocks(r, out);
         }
     }
@@ -189,7 +189,7 @@ static inline void file_to_map_auto(const File2mapOpts& params) {
     if (!paf_files.empty()) {
         paf_to_map(
             paf_files, *out, params.paf_primary_only,
-            params.min_len, params.min_mapq
+            params.min_ali_len, params.min_mapq
         );
     }
 }

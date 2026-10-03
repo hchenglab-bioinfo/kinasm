@@ -258,7 +258,7 @@ void GfaMsReads::index_support_() {
     }
 }
 
-// Haplotypes a node needs to be trusted, the automatic rule of gapfill --ms_haps. 0 disables the component.
+// Haplotypes a node needs to be trusted, the automatic rule of gapfill --misasm_haps. 0 disables the component.
 uint32_t GfaMsReads::min_support_(uint32_t component) const {
     if (options_.min_haps > 0) return options_.min_haps;
     const auto found = component_haps_.find(component);

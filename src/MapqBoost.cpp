@@ -251,34 +251,31 @@ MapqBooster::MapqBooster(
 {}
 
 // Score formula:
-//   score = W_mapq * mapq_norm
-//         + W_rs   * rs_good    (only if both flanking restriction sites are found)
-//         + W_as   * as_norm
-//         + W_ml   * ml_norm
-//         - W_nm   * nm_pen
+//   score = weight_mapq * mapq_norm
+//         + weight_rs   * rs_good    (only if both flanking restriction sites are found)
+//         + weight_as   * as_norm
+//         + weight_ml   * ml_norm
+//         - weight_nm   * nm_pen
 //
 // Michaelis-Menten normalization:
-//   mapq_norm = MAPQ  / (MAPQ  + K_mapq)
-//   as_norm   = AS    / (AS    + K_as)    (0 if AS unavailable)
-//   ml_norm   = ML    / (ML    + K_ml)
-//   nm_pen    = NM    / (NM    + K_nm)
+//   mapq_norm = MAPQ  / (MAPQ  + scale_mapq)
+//   as_norm   = AS    / (AS    + scale_as)    (0 if AS unavailable)
+//   ml_norm   = ML    / (ML    + scale_ml)
+//   nm_pen    = NM    / (NM    + scale_nm)
 //
 // restriction-site term:
 //   closer  = min(dist_L, dist_R)
 //   dvd     = 0.5*(dist_L + dist_R) - closer
-//   rs_good = 0.7 / (1 + closer/K_rs) + 0.3 / (1 + dvd/K_rs)
+//   rs_good = 0.7 / (1 + closer/scale_rs) + 0.3 / (1 + dvd/scale_rs)
 //
-static inline double score_formula(
-    const SubRec& r, const sam_hdr_t* hdr,
-    const double K_mapq, const double K_rs, const double K_as, const double K_ml, const double K_nm,
-    const double W_mapq, const double W_rs, const double W_as, const double W_ml, const double W_nm
-) {
-    if (K_mapq == 0.0 || K_rs == 0.0 || K_as == 0.0 || K_ml == 0.0 || K_nm == 0.0) {
+double MapqBooster::score_formula(const SubRec& r) const
+{
+    if (params_.scale_mapq == 0.0 || params_.scale_rs == 0.0 || params_.scale_as == 0.0 || params_.scale_ml == 0.0 || params_.scale_nm == 0.0) {
         return (double)r.mapq;
     }
 
-    const double mapq_norm = (double)r.mapq / ((double)r.mapq + K_mapq);
-    const double mapq_term = W_mapq * mapq_norm;
+    const double mapq_norm = (double)r.mapq / ((double)r.mapq + params_.scale_mapq);
+    const double mapq_term = params_.weight_mapq * mapq_norm;
 
     double rs_term = 0.0;
     if (r.rsite_found_L && r.rsite_found_R) {
@@ -289,20 +286,20 @@ static inline double score_formula(
         const double closer = std::min(L, R);
         const double dvd    = both - closer;
 
-        const double closer_good = 1.0 / (1.0 + closer / K_rs);
-        const double dvd_good    = 1.0 / (1.0 + dvd    / K_rs);
+        const double closer_good = 1.0 / (1.0 + closer / params_.scale_rs);
+        const double dvd_good    = 1.0 / (1.0 + dvd    / params_.scale_rs);
 
         const double rs_good = 0.7 * closer_good + 0.3 * dvd_good;
-        rs_term = W_rs * rs_good;
+        rs_term = params_.weight_rs * rs_good;
     }
 
-    const double as_norm = (r.as == INT32_MIN) ? 0.0 : ((double)std::max(0, r.as) / ((double)std::max(0, r.as) + K_as));
+    const double as_norm = (r.as == INT32_MIN) ? 0.0 : ((double)std::max(0, r.as) / ((double)std::max(0, r.as) + params_.scale_as));
 
-    const double ml_norm = (double)r.ml / ((double)r.ml + K_ml);
+    const double ml_norm = (double)r.ml / ((double)r.ml + params_.scale_ml);
 
-    const double nm_pen  = (double)std::max<int32_t>(0, r.nm) / ((double)std::max<int32_t>(0, r.nm) + K_nm);
+    const double nm_pen  = (double)std::max<int32_t>(0, r.nm) / ((double)std::max<int32_t>(0, r.nm) + params_.scale_nm);
 
-    return  mapq_term + rs_term + W_as * as_norm + W_ml * ml_norm - W_nm * nm_pen;;
+    return mapq_term + rs_term + params_.weight_as * as_norm + params_.weight_ml * ml_norm - params_.weight_nm * nm_pen;
 }
 
 void MapqBooster::build_subgroups_by_query_overlap(
@@ -390,7 +387,7 @@ void MapqBooster::build_subgroups_by_query_overlap(
                 }
             }
 
-            r.score = score_formula(r, hdr, params_.K_mapq, params_.K_rs, params_.K_as, params_.K_ml, params_.K_nm, params_.W_mapq, params_.W_rs, params_.W_as, params_.W_ml, params_.W_nm);
+            r.score = score_formula(r);
 
             return r;
         };

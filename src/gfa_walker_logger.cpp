@@ -40,7 +40,7 @@ void GfaWalkerLogger::greedy_header(
     uint32_t sink,
     uint32_t max_depth,
     uint32_t max_paths,
-    uint64_t dfs_guard,
+    uint64_t max_states,
     uint32_t stall_limit,
     bool use_topo,
     uint32_t src_rank,
@@ -55,7 +55,7 @@ void GfaWalkerLogger::greedy_header(
     debug_stream() << indent(1) << "sink      : " << node_name(sink) << "\n";
     debug_stream() << indent(1) << "max_depth : " << max_depth << "\n";
     debug_stream() << indent(1) << "max_paths : " << max_paths << "\n";
-    debug_stream() << indent(1) << "DFS_guard : " << dfs_guard << "\n";
+    debug_stream() << indent(1) << "max_states : " << max_states << "\n";
     debug_stream() << indent(1) << "stall_lim : " << stall_limit << "\n";
     debug_stream() << indent(1) << "region_sz : " << region_size << "\n";
 
@@ -163,7 +163,7 @@ void GfaWalkerLogger::greedy_summary(size_t path_count, size_t covered_count, ui
     debug_stream() << "=========================================\n";
 }
 
-void GfaWalkerLogger::open_header(uint32_t src, uint64_t walk_bp, uint32_t max_depth, uint64_t dfs_guard) const {
+void GfaWalkerLogger::open_header(uint32_t src, uint64_t walk_bp, uint32_t max_depth, uint64_t max_states) const {
     if (!enabled_) return;
 
     debug_stream() << "=========================================\n";
@@ -171,7 +171,7 @@ void GfaWalkerLogger::open_header(uint32_t src, uint64_t walk_bp, uint32_t max_d
     debug_stream() << indent(1) << "src       : " << node_name(src) << "\n";
     debug_stream() << indent(1) << "walk_bp   : " << walk_bp << "\n";
     debug_stream() << indent(1) << "max_depth : " << max_depth << "\n";
-    debug_stream() << indent(1) << "arc_guard : " << dfs_guard << "\n";
+    debug_stream() << indent(1) << "arc_guard : " << max_states << "\n";
 }
 
 void GfaWalkerLogger::open_step(uint32_t from, uint32_t to) const {

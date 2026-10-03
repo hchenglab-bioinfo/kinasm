@@ -53,9 +53,9 @@ int map_reader(
 );
 
 int paf_reader(
-    const std::string paf_file, 
-    const uint32_t min_mapq, 
-    const uint32_t min_len, 
+    const std::string& paf_file,
+    const uint32_t min_mapq,
+    const uint32_t min_ali_len,
     std::unordered_map<std::string, std::vector<Pafinfo>>& pafs,
     std::unordered_map<std::string, std::vector<uint32_t>>& paf_ends,
     std::unordered_map<std::string, std::vector<uint32_t>>& paf_idx_ends

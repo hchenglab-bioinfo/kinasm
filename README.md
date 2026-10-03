@@ -7,7 +7,7 @@ The central `collapse` command reads a header-driven sample/GFA table and select
 - **p_utg mode:** every row contains a sample name and one `p_utg` GFA. The graphs are de-overlapped when necessary and homologous graph sequence is collapsed.
 - **p_ctg mode:** every row contains a sample name, its `p_utg` GFA, and its paired haplotype-contig (`p_ctg`) GFAs. The final combined graph can be passed to `gapfill` to fill supported gaps and identify variants between haplotypes or tissues.
 
-liftasm also writes coordinate maps that can be used for `liftover` and `mapq_boost`.
+liftasm also writes coordinate maps that can be used for `mapq_boost` and `liftover`.
 
 ## Installation
 
@@ -131,13 +131,7 @@ liftasm msfix -t 16 -g out.iter3.collapse.gfa -l out.msreads.loci.tsv -a coasm.t
 
 This is the central command. It searches graph bubbles and longer homologous paths, then merges supported equivalent sequence into shared nodes.
 
-The most useful controls are `--iterations` (how many rounds to run), `--min_match` and `--min_ali_ratio` (how strict alignments must be), `--min_mapq` (minimum alignment confidence), `--min_eq` (minimum exact-match length used to create segment cut points), `--depth` and `--paths` (how broadly bubbles are explored), and `--ctg_min_len` (ignore short contigs in CTG mode). The default `--min_eq 1000,3,3` uses a conservative first round, then allows shorter exact matches in later rounds to refine the graph.
-
-### `gapfill`
-
-This command is intended for the final graph from CTG-mode `collapse`. A real spanning contig first establishes the connection and trusted shared-node boundaries; the gap sequence is then chosen by a source-aware node walk rather than copied from that contig. `--full_phase` lists samples with chromosome-scale phase information. Their haplotypes may be paired across a gap using local bubble phase, and only listed full-phase samples can support those connections. Other samples are joined within each haplotype.
-
-Before filling gaps, long low-support contig ends are checked against trusted haplotypes from other components. `--ms_haps` sets the support threshold per component, and `--min_jaccard` requires one other component to cover the end by itself.
+The most useful controls are `--iterations` (how many rounds to run), `--min_match` and `--min_ali_ratio` (how strict alignments must be), `--min_mapq` (minimum alignment confidence), `--min_eq` (minimum exact-match length used to create segment cut points), `--max_depth` and `--max_paths` (how broadly bubbles are explored), and `--ctg_min_len` (ignore short contigs in CTG mode). The default `--min_eq 1000,3,3` uses a conservative first round, then allows shorter exact matches in later rounds to refine the graph.
 
 ### `msreads`
 
@@ -147,20 +141,15 @@ Uses the collapsed graph to find gaps and low-confidence regions, then extracts 
 
 Replaces the low-confidence stretches of each msreads region and collapses the co-assembled contigs into the graph, as bridges for `gapfill`.
 
-### `deoverlap`
+### `gapfill`
 
-Use `deoverlap` when you need a non-overlap GFA as a standalone output, for another tool, or for inspection. It is not a prerequisite for UTG-mode `collapse`.
+This command is intended for the final graph from CTG-mode `collapse`. A real spanning contig first establishes the connection and trusted shared-node boundaries; the gap sequence is then chosen by a source-aware node walk rather than copied from that contig. `--full_phase` lists samples with chromosome-scale phase information. Their haplotypes may be paired across a gap using local bubble phase, and only listed full-phase samples can support those connections. Other samples are joined within each haplotype.
 
-```bash
-liftasm deoverlap \
-  -t 16 \
-  -g blood.p_utg.gfa \
-  -n blood
-```
+Before filling gaps, long low-support contig ends are checked against trusted haplotypes from other components. `--misasm_haps` sets the support threshold per component, and `--min_jaccard` requires one other component to cover the end by itself.
 
-### `liftover` and `file2map`
+### `file2map` and `liftover`
 
-`liftover` moves BED intervals through one or more map files. Maps can come from `collapse`, `deoverlap`, or `file2map`.
+`liftover` moves BED intervals through one or more map files. Maps can come from `collapse`, `file2map`, or `deoverlap`.
 
 ```bash
 liftasm liftover \
@@ -202,6 +191,17 @@ liftasm mapq_boost \
 ```
 
 It only changes alignments at or below `--mapq_low` (default: 3), never raises them beyond `--mapq_cap` (default: 60), and leaves unsupported ambiguous mappings unchanged.
+
+### `deoverlap`
+
+Use `deoverlap` when you need a non-overlap GFA as a standalone output, for another tool, or for inspection. It is not a prerequisite for UTG-mode `collapse`.
+
+```bash
+liftasm deoverlap \
+  -t 16 \
+  -g blood.p_utg.gfa \
+  -n blood
+```
 
 ## Further reading
 

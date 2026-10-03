@@ -124,7 +124,7 @@ public:
         uint32_t max_paths,
         bool skip_comp,
         bool& hit_limits,
-        uint64_t DFS_guard,
+        uint64_t max_states,
         uint32_t stall_round_limit = 2,
         uint32_t required_sample = UINT32_MAX
     ) const;
@@ -134,7 +134,7 @@ public:
         const std::unordered_set<uint32_t>& region_set,
         uint32_t max_depth,
         bool skip_comp,
-        uint64_t DFS_guard,
+        uint64_t max_states,
         uint64_t walk_bp,
         const std::unordered_set<uint32_t>* blocked_seg = nullptr,
         uint32_t required_sample = UINT32_MAX

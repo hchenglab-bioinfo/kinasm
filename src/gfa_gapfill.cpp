@@ -2257,7 +2257,7 @@ bool GfaGapfill::resolve_fill_path_(
     options.soft_block_mask = soft_block_mask;
     options.max_depth = params_.max_depth;
     options.max_bp = coassembled ? UINT64_MAX : params_.max_gap;
-    options.max_states = params_.DFS_guard;
+    options.max_states = params_.max_states;
 
     const GfaSourceWalker::Result result = GfaSourceWalker(*this).walk(source, sink, options);
     if (!result || result.truncated) return false;
