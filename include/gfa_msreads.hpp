@@ -16,7 +16,7 @@
  * ================================================================================================================= */
 // Extracts, for every sample, the reads of low-confidence loci of the final collapsed graph.
 //   1.    Loci: Gap and low-confidence windows between the contigs of one haplotype, once each haploid chromosome split over two haplotypes is moved onto one (--haploid_overlap); no low-confidence window is kept where a gap lies.
-//   2. Anchors: On each side of a locus, the nearest node shared by all haplotypes in the component; a locus that no sample crosses whole on all its haplotypes reaches --flank bp further out.
+//   2. Anchors: On each side of a locus, the nearest node shared by all haplotypes of the component that its own contig walks, else the nearest on the layout; a sample is complete when each of its haplotypes walks both on one contig that msfix can walk over every stretch, and a locus with none reaches --flank bp further out for its reads.
 //   3.   Reads: All of the reads which are located in the gap/low-confidence region, for the loci no sample is complete in.
 class GfaMsReads : public GfaGapfill {
 public:
@@ -26,16 +26,17 @@ public:
 
 private:
     /**
-     * One bp inside a shared node (collapse graph) next to the locus, or --flank bp outside it when the locus needs reads; a locus has one on each side.
-     * The reads between the left and right anchors are the reads collected for the locus.
+     * An anchor point: one bp inside a shared node next to the locus, or --flank bp of shared sequence outside it when the locus needs
+     * reads. A locus has its nearest anchor and the anchor of its reads on each side; the reads between the two reads anchors are the
+     * reads collected for the locus.
      *
-     * Example: left anchor = {vertex=s1, offset=500,000, position=5,000,000}
-     *   = bp 500,000 of node s1 = layout coordinate 5,000,000 (the same point)
+     * Example: left anchor = {vertex=s1+, node_bp=500,000, layout_bp=5,000,000}
+     *   = bp 500,000 of node s1 = layout bp 5,000,000 (the same point)
      */
     struct Anchor {
-        uint32_t vertex{UINT32_MAX};  // node oriented along the layout; UINT32_MAX = no anchor on this side
-        uint32_t offset{0};  // bp from the start of the oriented node to the point
-        int64_t position{0};  // layout coordinate of the point
+        uint32_t vertex{UINT32_MAX};  // the anchor node, oriented along the layout; UINT32_MAX = no anchor on this side (open)
+        uint32_t node_bp{0};  // bp from the start of the oriented node to the anchor point
+        int64_t layout_bp{0};  // the anchor point on the layout
         bool open() const { return vertex == UINT32_MAX; }
     };
 
@@ -45,11 +46,19 @@ private:
     // Gaps and low-confidence intervals that overlap are merged into one locus.
     struct Locus {
         uint32_t component{0};
-        int64_t begin{0}, end{0};  // layout interval
+        int64_t layout_begin{0}, layout_end{0};  // on the layout, between the nearest anchors; an open side reaches the outer end of the stretch, or the far end of the contig past a gap
         std::map<Haplotype, uint8_t> causes;  // haplotype -> GAP | LOWCONF found on it
-        Anchor left, right;
-        std::map<Haplotype, std::pair<uint32_t, uint32_t>> contigs;  // haplotype -> its first and last contig across the locus
+        std::map<uint32_t, std::vector<std::pair<uint64_t, uint64_t>>> stretch_path_bp;  // contig (fragment) -> its low-confidence stretches, [begin, end) in path bp, by begin
+        Anchor near_left, near_right;  // the nearest anchors: shared nodes the contigs it was found on walk, else on the layout (the outer ones once merged)
+        Anchor reads_left, reads_right;  // the anchors of the reads and of the table: the nearest ones, or --flank further out when the locus needs reads
+        std::map<Haplotype, std::pair<uint32_t, uint32_t>> contigs;  // haplotype -> its first and last contig (fragment) across the locus
         std::vector<std::string> complete;  // samples whose haplotypes (one on a haploid chromosome) cross the locus whole: msfix fills the others from them, so no reads are needed
+    };
+
+    // A node every haplotype of its component walks through, one way along the layout, >= --min_node: an anchor node
+    struct SharedNode {
+        int64_t layout_begin{0}, layout_end{0};  // its span on the layout
+        uint32_t vertex{0};  // oriented as the contigs walk it along the layout
     };
 
     /**
@@ -125,7 +134,8 @@ private:
     // gap/low-confidence regions
     std::unordered_map<uint32_t, std::vector<uint32_t>> component_haps_;  // component_haps_[7] = [A.hap1, A.hap2, B.hap1, B.hap2]
     std::vector<uint8_t> support_;  // node -> haplotypes walking through it, support_[0] = 4
-    std::vector<uint8_t> shared_;   // node -> every haplotype of its component walks through it and it is >= --min_node
+    std::unordered_map<uint32_t, std::vector<SharedNode>> shared_nodes_;  // component -> its shared nodes, by layout_begin
+    std::vector<uint32_t> shared_index_;  // node -> its index in shared_nodes_ of its component, UINT32_MAX when it is not placed (not shared, or no contig places it)
 
     // Results
     std::vector<Locus> loci_;  // gap/low-confidence regions
@@ -142,10 +152,12 @@ private:
     void find_loci_();  // Find gap/low-confidence regions
     void index_support_();
     uint32_t min_support_(uint32_t component) const;
+    Anchor nearest_anchor_(const Fragment& fragment, int64_t i, bool leftward, const Anchor& beyond) const;
+    void add_locus_(const Fragment& left, uint64_t begin_path_bp, const Fragment& right, uint64_t end_path_bp, Cause cause, const Anchor& near_left, const Anchor& near_right);
     void add_gap_(const Fragment& left, const Fragment& right);
-    void add_lowconf_(const Fragment& fragment);
+    void add_lowconf_(uint32_t contig);
     void merge_loci_();
-    void anchor_loci_(bool extend);
+    void anchor_loci_();
     void place_haplotypes_();
     static void absorb_(Locus& into, const Locus& from);
 
@@ -162,7 +174,7 @@ private:
     void save_loci_() const;
     void save_walk_(Tables& tables, size_t locus, size_t index, uint8_t hap, const Sample& sample, const Walk& walk) const;
     std::string anchor_name_(const Anchor& anchor) const;
-    std::string contig_point_(uint32_t fragment, int64_t position) const;
+    uint64_t locus_path_bp_(uint32_t contig, const Locus& locus, bool end) const;
 };
 /* =================================================================================================================
  *                                            MISASSEMBLY READS END

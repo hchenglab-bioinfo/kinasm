@@ -21,23 +21,6 @@ extern "C" {
 #include "minimap.h"
 }
 
-bool is_global_component_path(const std::string& name) {
-    constexpr std::string_view prefix = "component";
-    return name.size() > prefix.size() && name.starts_with(prefix) &&
-        std::all_of(name.begin() + prefix.size(), name.end(), [](unsigned char c) {
-            return std::isdigit(c);
-        });
-}
-
-bool is_component_path(const std::string& name) {
-    if (is_global_component_path(name)) return true;
-    const size_t marker = name.rfind(".component");
-    if (marker == std::string::npos || marker + 10 >= name.size()) return false;
-    return std::all_of(name.begin() + marker + 10, name.end(), [](unsigned char c) {
-        return std::isdigit(c);
-    });
-}
-
 namespace {
 
 using IntervalIndex = std::unordered_map<uint32_t, std::map<uint32_t, uint32_t>>;
@@ -1049,8 +1032,8 @@ std::vector<GfaCtgCollapser::AlignedPath> GfaCtgCollapser::build_aligned_paths_(
         if (!query_targets || path.segments.empty() || !query_targets->contains(path.name)) continue;
         query_components.insert(component_of(path));
         if (!windows) continue;
-        const auto window = windows->queries.find(path.name);  // none: the whole backbone
-        const auto [begin, end] = window != windows->queries.end() ? window->second : std::pair<int64_t, int64_t>{INT64_MIN, INT64_MAX};
+        const auto window = windows->find(path.name);  // none: the whole backbone
+        const auto [begin, end] = window != windows->end() ? window->second : std::pair<int64_t, int64_t>{INT64_MIN, INT64_MAX};
         query_windows.emplace_back(query_targets->at(path.name), begin, end, path.name);
     }
     std::sort(query_windows.begin(), query_windows.end());
@@ -1061,10 +1044,22 @@ std::vector<GfaCtgCollapser::AlignedPath> GfaCtgCollapser::build_aligned_paths_(
         else std::get<2>(slices.back()) = std::max(std::get<2>(slices.back()), end);
         slice_of.emplace(query, static_cast<uint32_t>(slices.size() - 1));
     }
-    // Cuts segments [first, last) of a P line, offset bp after its start, to the slices of its component, laid out as in Windows::layout
+    struct LayoutNode {
+        int64_t layout_begin{0};  // its first base on the layout
+        bool reverse{false};  // its forward strand runs against the layout
+    };
+    std::vector<LayoutNode> layout_of(windows ? nodes_.size() : 0);  // node -> where the P line cut to the windows lays it
+    // Cuts segments [first, last) of a P line, offset bp after its start, to the slices of its component: base x of the P line
+    // lies at origin + x on the layout, or at origin - 1 - x when it runs against it
     const auto slice_run = [&](const GfaPath& path, size_t first, size_t last, uint64_t offset, int64_t origin, bool against) {
         const uint32_t component = component_of(path);
-        for (size_t k = first; k < last; ++k) holder[path.segments[k].node_id] = off_slice;
+        for (size_t k = first, bp = offset; k < last; ++k) {
+            const PathSegment& segment = path.segments[k];
+            const uint64_t length = nodes_[segment.node_id].length;
+            holder[segment.node_id] = off_slice;
+            layout_of[segment.node_id] = {against ? origin - static_cast<int64_t>(bp + length) : origin + static_cast<int64_t>(bp), segment.is_reverse != against};
+            bp += length;
+        }
         for (uint32_t id = 0; id < slices.size(); ++id) {
             const auto [slice_component, begin, end] = slices[id];
             if (slice_component != component) continue;
@@ -1072,8 +1067,8 @@ std::vector<GfaCtgCollapser::AlignedPath> GfaCtgCollapser::build_aligned_paths_(
             uint64_t bp = offset, head_bp = 0, tail_bp = 0;
             for (size_t k = first; k < last; ++k) {
                 const uint64_t length = nodes_[path.segments[k].node_id].length;
-                const int64_t start = against ? origin - static_cast<int64_t>(bp + length) : origin + static_cast<int64_t>(bp);  // on the layout
-                if (start < end && start + static_cast<int64_t>(length) > begin) {
+                const int64_t layout_begin = layout_of[path.segments[k].node_id].layout_begin;
+                if (layout_begin < end && layout_begin + static_cast<int64_t>(length) > begin) {
                     if (head == last) {
                         head = k;
                         head_bp = bp;
@@ -1153,8 +1148,8 @@ std::vector<GfaCtgCollapser::AlignedPath> GfaCtgCollapser::build_aligned_paths_(
     }
 
     // ------------------------------------------------ Side stretches ------------------------------------------------
-    // A contig run off every backbone longer than ctg_side_len (another haplotype), longest first: with windows it is cut
-    // to them by the layout of its contig; else it joins the backbone it branches off, or the backbone of its component
+    // A contig run off every backbone longer than ctg_side_len (another haplotype), longest first: with windows it is laid
+    // where it branches off and cut to them; else it joins the backbone it branches off, or the backbone of its component
     std::unordered_map<uint32_t, uint32_t> backbone_of;  // component -> its whole backbone
     for (uint32_t i = 0; i < result.size(); ++i) {
         for (const PathPiece& piece : result[i].pieces) holder[Vertex::get_segment_id(piece.vertex)] = i;
@@ -1183,9 +1178,15 @@ std::vector<GfaCtgCollapser::AlignedPath> GfaCtgCollapser::build_aligned_paths_(
     for (const Run& run : runs) {  // a longer stretch may have taken some of its nodes
         const GfaPath& path = *run.path;
         for_each_run(path, run.first, run.last, run.from, [&](size_t first, size_t last, uint64_t from, uint64_t to) {
-            if (windows) {  // a contig the layout does not place (shorter than --min_contig, or dropped by it) has no place in the windows
-                const auto placed = windows->layout.find(path.name);
-                if (placed != windows->layout.end()) slice_run(path, first, last, from, placed->second.first, placed->second.second);
+            if (windows) {  // it goes on from the node before it, or into the one after it, laid already; a contig off every backbone has no place
+                const size_t k = first > 0 ? first - 1 : last;
+                if (k == path.segments.size()) return;
+                const PathSegment& segment = path.segments[k];
+                const LayoutNode& node = layout_of[segment.node_id];
+                const int64_t length = nodes_[segment.node_id].length;
+                const int64_t before_bp = k < first ? static_cast<int64_t>(from) - length : static_cast<int64_t>(to);  // of the contig before that node
+                const bool against = segment.is_reverse != node.reverse;  // the contig runs against the layout there
+                slice_run(path, first, last, from, against ? node.layout_begin + length + before_bp : node.layout_begin - before_bp, against);
                 return;
             }
             const auto held = [&](size_t k) { return k < path.segments.size() && holder[path.segments[k].node_id] < result.size() ? holder[path.segments[k].node_id] : UINT32_MAX; };

@@ -11,10 +11,6 @@
 class CtgCollapseDebugger;
 class CtgRepeatNormalizer;
 
-// Backbone P lines of the collapse: "component<N>" for the whole graph, "<sample>.component<N>" for one sample
-bool is_global_component_path(const std::string& name);
-bool is_component_path(const std::string& name);
-
 /* ================================================================================================================
  *                                        CTG COLLAPSER START
  * ================================================================================================================ */
@@ -47,11 +43,8 @@ public:
 
     // Where place_contigs sends a contig, given a component: into it, or anywhere but there
     enum class ContigTarget { into, away_from };
-    // Windows on the layout of a component (bp along its backbone): backbones and side stretches are cut to them alike
-    struct Windows {
-        std::unordered_map<std::string, std::pair<int64_t, int64_t>> queries;  // contig to place -> [begin, end)
-        std::unordered_map<std::string, std::pair<int64_t, bool>> layout;  // contig P line -> origin, and whether it runs against the layout: base x lies at origin + x, or at origin - 1 - x
-    };
+    // Windows on the layout of a component (bp along its backbone), contig to place -> [begin, end): backbones and side stretches are cut to them alike
+    using Windows = std::unordered_map<std::string, std::pair<int64_t, int64_t>>;
 
     // Places extra contigs, used in the misassembled contig ends and co-assembled contigs.
     std::unordered_set<std::string> place_contigs(
@@ -295,7 +288,6 @@ private:
     std::unordered_map<uint32_t, std::vector<Occurrence>> starts_;
     std::vector<uint32_t> path_occurrences_;
 
-    static bool is_component_path_(const std::string& name);
     static uint32_t path_vertex_(const PathSegment& segment);
 
     PathAnnotation annotate_path_(size_t path_id) const;

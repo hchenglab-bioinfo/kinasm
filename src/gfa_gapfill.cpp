@@ -82,16 +82,6 @@ std::string output_contig_name(const std::string& name, const std::string& sampl
     return name.compare(0, prefix.size(), prefix) == 0 ? name.substr(prefix.size()) : name;
 }
 
-bool is_backbone_name(const std::string& name) {
-    constexpr char prefix[] = "component";
-    constexpr size_t prefix_length = sizeof(prefix) - 1;
-    return name.size() > prefix_length &&
-        name.compare(0, prefix_length, prefix) == 0 &&
-        std::all_of(name.begin() + prefix_length, name.end(), [](unsigned char c) {
-            return std::isdigit(c);
-        });
-}
-
 // Shared nodes of a contig pair
 struct PlotRelation {
     uint32_t a{0}, b{0};   // contig indexes
@@ -707,6 +697,7 @@ void GfaGapfill::rebuild_fragment_index_(Fragment& fragment) const {
     fragment.length = fragment.path_bp.back();
 }
 
+// Lays every contig with a unique backbone node at the median start those nodes give, and turns those laid against the other contigs; returns how many it lays
 size_t GfaGapfill::place_contigs_on_backbones_(std::vector<LayoutContig>& contigs) {
     struct BackbonePath {
         size_t path_id{0};
@@ -722,7 +713,7 @@ size_t GfaGapfill::place_contigs_on_backbones_(std::vector<LayoutContig>& contig
     std::unordered_map<uint32_t, BackbonePath> backbones;
     for (size_t path_id = 0; path_id < paths_.size(); ++path_id) {
         const GfaPath& path = paths_[path_id];
-        if (!is_backbone_name(path.name) || path.segments.empty()) continue;
+        if (!is_global_component_path(path.name) || path.segments.empty()) continue;
 
         uint32_t component = UINT32_MAX;
         uint64_t bp = 0;
@@ -774,7 +765,9 @@ size_t GfaGapfill::place_contigs_on_backbones_(std::vector<LayoutContig>& contig
 
     // ------------------------------------------------ Project each contig directly onto its backbone ------------------------------------------------
     size_t placed = 0;
-    for (LayoutContig& contig : contigs) {
+    std::vector<int64_t> other_start(contigs.size(), 0);  // contig -> its backbone start the other way round
+    for (size_t i = 0; i < contigs.size(); ++i) {
+        LayoutContig& contig = contigs[i];
         if (!backbones.count(contig.component)) continue;
 
         std::vector<int64_t> forward, reverse;
@@ -794,12 +787,66 @@ size_t GfaGapfill::place_contigs_on_backbones_(std::vector<LayoutContig>& contig
         contig.reverse = layout_deviation(reverse, reverse_start) <
             layout_deviation(forward, forward_start);
         contig.start = contig.reverse ? reverse_start : forward_start;
+        other_start[i] = contig.reverse ? forward_start : reverse_start;
         contig.placed = true;
         ++placed;
     }
 
+    // ------------------------------------------------ Turn contigs laid against the others ------------------------------------------------
+    // A contig whose few backbone nodes lie in an inversion is laid the wrong way round: it walks most of the bp it shares against the
+    // other contigs there
+    std::vector<int32_t> net_walks(nodes_.size(), 0);  // node -> placed contigs walking it forward along the layout, minus those walking it reverse
+    const auto way = [](const LayoutContig& contig, uint32_t vertex) { return Vertex::get_is_reverse(vertex) == contig.reverse ? 1 : -1; };  // along the layout
+    for (const LayoutContig& contig : contigs) {
+        if (!contig.placed) continue;
+        for (const uint32_t vertex : fragments_[contig.id].vertices) net_walks[Vertex::get_segment_id(vertex)] += way(contig, vertex);
+    }
+    std::vector<size_t> turned;  // the contigs to turn, ascending
+    for (size_t i = 0; i < contigs.size(); ++i) {
+        const LayoutContig& contig = contigs[i];
+        if (!contig.placed) continue;
+        int64_t along_bp = 0;  // bp of its nodes the other contigs walk its way, minus those they walk the other way
+        for (const uint32_t vertex : fragments_[contig.id].vertices) {
+            const uint32_t node = Vertex::get_segment_id(vertex);
+            const int32_t others = (net_walks[node] - way(contig, vertex)) * way(contig, vertex);  // > 0: most others walk it its way
+            if (others != 0) along_bp += others > 0 ? nodes_[node].length : -static_cast<int64_t>(nodes_[node].length);
+        }
+        if (along_bp < 0) turned.push_back(i);
+    }
+
+    // ------------------------------------------------ Start turned contigs where the others lay their nodes ------------------------------------------------
+    // The backbone nodes of a turned contig give a poor start the other way round: it starts where the contigs it now runs with lay
+    // the nodes they share, else at that start
+    std::unordered_map<uint32_t, std::vector<std::pair<int64_t, int>>> laid_by_others;  // node of a turned contig -> (layout bp of its centre, way) on each other placed contig
+    for (const size_t i : turned) {
+        for (const LayoutAnchor& anchor : contigs[i].anchors) laid_by_others.try_emplace(anchor.segment);
+    }
+    for (size_t i = 0; i < contigs.size() && !laid_by_others.empty(); ++i) {
+        const LayoutContig& contig = contigs[i];
+        if (!contig.placed || std::binary_search(turned.begin(), turned.end(), i)) continue;
+        for (size_t k = 0; k < contig.anchors.size(); ++k) {  // anchor k is vertex k
+            const auto found = laid_by_others.find(contig.anchors[k].segment);
+            if (found == laid_by_others.end()) continue;
+            const uint64_t offset = contig.anchors[k].offset;
+            found->second.emplace_back(contig.start + static_cast<int64_t>(contig.reverse ? contig.bp - offset : offset), way(contig, fragments_[contig.id].vertices[k]));
+        }
+    }
+    for (const size_t i : turned) {
+        LayoutContig& contig = contigs[i];
+        contig.reverse = !contig.reverse;
+        std::vector<int64_t> starts;  // that the nodes it shares with contigs running its way give
+        for (size_t k = 0; k < contig.anchors.size(); ++k) {
+            const uint64_t offset = contig.anchors[k].offset;
+            for (const auto& [layout_bp, other_way] : laid_by_others.at(contig.anchors[k].segment)) {
+                if (other_way == way(contig, fragments_[contig.id].vertices[k])) starts.push_back(layout_bp - static_cast<int64_t>(contig.reverse ? contig.bp - offset : offset));
+            }
+        }
+        contig.start = starts.empty() ? other_start[i] : layout_median(starts);
+    }
+
     log_stream() << "  - Backbone paths indexed: " << backbones.size() << '\n';
     log_stream() << "  - Contigs placed on backbone: " << placed << '\n';
+    log_stream() << "  - Contigs turned round to the others: " << turned.size() << '\n';
     log_stream() << "  - Contigs requiring graph fallback: " << contigs.size() - placed << '\n';
     return placed;
 }
@@ -3336,7 +3383,7 @@ bool GfaGapfillBoundary::find_anchors_(
     uint64_t left_sum = 0, right_sum = 0, direct_bp = 0;
     uint32_t direct_matches = 0;
     for (uint32_t left_pos = 0; left_pos < left.vertices.size(); ++left_pos) {
-        const uint32_t right_pos = find_position_(right_id, left.vertices[left_pos]);
+        const uint32_t right_pos = right.index_of(left.vertices[left_pos]);
         if (right_pos == UINT32_MAX) continue;
         left_sum += left_pos;
         right_sum += right_pos;
@@ -3361,9 +3408,9 @@ bool GfaGapfillBoundary::find_anchors_(
 
     for (uint32_t bridge_pos = 0; bridge_pos < bridge.vertices.size(); ++bridge_pos) {
         const uint32_t vertex = bridge.vertices[bridge_pos];
-        const uint32_t left_pos = find_position_(left_id, vertex);
+        const uint32_t left_pos = left.index_of(vertex);
         if (left_pos != UINT32_MAX) left_matches.emplace_back(bridge_pos, left_pos);
-        const uint32_t right_pos = find_position_(right_id, vertex);
+        const uint32_t right_pos = right.index_of(vertex);
         if (right_pos != UINT32_MAX) right_matches.emplace_back(bridge_pos, right_pos);
     }
     if (left_matches.empty() || right_matches.empty()) return false;
@@ -3413,7 +3460,7 @@ bool GfaGapfillBoundary::find_anchors_(
     bool have_crossover = false;
     uint64_t crossover_retained = 0;
     for (const auto& match : left_matches) {
-        const uint32_t right_pos = find_position_(right_id, bridge.vertices[match.first]);
+        const uint32_t right_pos = right.index_of(bridge.vertices[match.first]);
         if (right_pos == UINT32_MAX) continue;
 
         const uint64_t retained = left.path_bp[match.second + 1] +
@@ -3555,8 +3602,7 @@ GfaGapfillBoundary::PhaseSupport GfaGapfillBoundary::phase_similarity_(
     );
     for (auto it = query_begin; it != query_end; ++it) {
         const uint32_t pos = *it;
-        const uint32_t reference_id = reference == &target ? target_id : bridge_id;
-        const uint32_t reference_pos = find_position_(reference_id, query->vertices[pos]);
+        const uint32_t reference_pos = reference->index_of(query->vertices[pos]);
         if (reference_pos >= reference_region.first && reference_pos < reference_region.second) {
             support.shared_bp += gapfill_.nodes_[Vertex::get_segment_id(query->vertices[pos])].length;
         }
@@ -3564,17 +3610,6 @@ GfaGapfillBoundary::PhaseSupport GfaGapfillBoundary::phase_similarity_(
     const uint64_t compared_bp = std::min(target_bp, bridge_bp);
     support.similarity = std::min(1.0, static_cast<double>(support.shared_bp) / compared_bp);
     return support;
-}
-
-uint32_t GfaGapfillBoundary::find_position_(
-    uint32_t fragment,
-    uint32_t vertex
-) const {
-    const auto& index = gapfill_.fragments_[fragment].vertex_index;
-    const auto it = std::lower_bound(
-        index.begin(), index.end(), std::pair<uint32_t, uint32_t>{vertex, 0}
-    );
-    return it != index.end() && it->first == vertex ? it->second : UINT32_MAX;
 }
 
 /* =================================================================================================================

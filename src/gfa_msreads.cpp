@@ -10,6 +10,7 @@
 #include <charconv>
 #include <future>
 #include <map>
+#include <optional>
 #include <queue>
 #include <string_view>
 #include <tuple>
@@ -156,7 +157,7 @@ void GfaMsReads::find_loci_() {
     }
 
     // ------------------------------------------ 2. Index Support ------------------------------------------
-    index_support_();  // Used to construct the support_ and shared_ vectors
+    index_support_();  // support_ and the shared nodes on the layout
 
     // ------------------------------------------ 3. Scan Layout for Gaps and Low-Confidence Windows ------------------------------------------
     log_stream() << "Scanning contig layouts for gaps and low-confidence windows ...\n";
@@ -169,7 +170,7 @@ void GfaMsReads::find_loci_() {
             last[1] = last[2] = nullptr;
         }
         if (!fragment.eligible || fragment.hap < 1 || fragment.hap > 2) continue;
-        add_lowconf_(fragment);
+        add_lowconf_(static_cast<uint32_t>(i));
         const Fragment*& previous = last[fragment.hap];
         if (previous && layout_end(fragment) <= layout_end(*previous)) continue;  // contained in the previous contig: no junction
         if (previous) {
@@ -184,12 +185,12 @@ void GfaMsReads::find_loci_() {
     // A gap takes a haplotype away, so the nodes of the others around it lose its support and only look low-confidence
     std::unordered_map<uint32_t, std::vector<std::pair<int64_t, int64_t>>> gap_spans;  // component -> gaps
     for (const Locus& locus : loci_) {
-        if (locus.causes.begin()->second == GAP) gap_spans[locus.component].emplace_back(locus.begin, locus.end);
+        if (locus.causes.begin()->second == GAP) gap_spans[locus.component].emplace_back(locus.layout_begin, locus.layout_end);
     }
     std::erase_if(loci_, [&](const Locus& locus) {
         const auto found = gap_spans.find(locus.component);
         return locus.causes.begin()->second == LOWCONF && found != gap_spans.end() &&
-               std::any_of(found->second.begin(), found->second.end(), [&](const auto& gap) { return gap.first <= locus.end && locus.begin <= gap.second; });
+               std::any_of(found->second.begin(), found->second.end(), [&](const auto& gap) { return gap.first <= locus.layout_end && locus.layout_begin <= gap.second; });
     });
     log_stream() << "  - Low-confidence intervals away from gaps: " << loci_.size() - gaps << '\n';
 
@@ -197,17 +198,16 @@ void GfaMsReads::find_loci_() {
     merge_loci_();
     log_stream() << "  - Loci after merging overlaps: " << loci_.size() << "\n\n";
 
-    // ------------------------------------------ 6. Anchor Loci and Find Complete Samples ------------------------------------------
+    // ------------------------------------------ 6. Find Complete Samples and the Anchors of the Reads ------------------------------------------
     // A locus a sample crosses whole keeps its nearest anchors; the others reach --flank out and join the loci they cross
-    anchor_loci_(false);
     place_haplotypes_();
     for (size_t count = 0; count != loci_.size();) {  // a joined locus reaches --flank again from its new ends
         count = loci_.size();
-        anchor_loci_(true);
+        anchor_loci_();
         place_haplotypes_();
     }
     const size_t complete = std::count_if(loci_.begin(), loci_.end(), [](const Locus& locus) { return !locus.complete.empty(); });
-    const size_t anchored = std::count_if(loci_.begin(), loci_.end(), [](const Locus& locus) { return !locus.left.open() && !locus.right.open(); });
+    const size_t anchored = std::count_if(loci_.begin(), loci_.end(), [](const Locus& locus) { return !locus.reads_left.open() && !locus.reads_right.open(); });
     log_stream() << "Summarizing the loci ...\n";
     log_stream() << "  - Loci: " << loci_.size() << '\n';
     log_stream() << "  - With a complete sample, no reads needed: " << complete << '\n';
@@ -215,17 +215,21 @@ void GfaMsReads::find_loci_() {
     log_stream() << "  - Anchored on both sides: " << anchored << "\n\n";
 }
 
+// Haplotype support of every node, and the shared nodes placed on the layout: by the backbones, else by the longest contigs
 void GfaMsReads::index_support_() {
     // ------------------------------------------ 1. Record Haplotypes of Components and Nodes ------------------------------------------
+    std::vector<uint8_t> strands(nodes_.size(), 0);  // node -> the ways the eligible contigs walk it along the layout: forward = 1 | reverse = 2
     for (const Fragment& fragment : fragments_) {
         const auto found = source_ids_.find(fragment.sample + ".hap" + std::to_string(fragment.hap));
         if (found == source_ids_.end() || fragment.component == UINT32_MAX) continue;
         const uint32_t source = found->second;
         if (fragment.eligible) component_haps_[fragment.component].push_back(source);  // To record the haplotypes of each component (need to large than --min_contig)
         for (uint32_t vertex : fragment.vertices) {
-            std::vector<uint32_t>& ids = nodes_[Vertex::get_segment_id(vertex)].sample_ids;
+            const uint32_t node = Vertex::get_segment_id(vertex);
+            std::vector<uint32_t>& ids = nodes_[node].sample_ids;
             const auto pos = std::lower_bound(ids.begin(), ids.end(), source);
             if (pos == ids.end() || *pos != source) ids.insert(pos, source);
+            if (fragment.eligible) strands[node] |= Vertex::get_is_reverse(vertex) ? 2 : 1;
         }
     }
     // ------------------------------------------ 2. Deduplicate Component Haplotypes ------------------------------------------
@@ -236,7 +240,7 @@ void GfaMsReads::index_support_() {
 
     // ------------------------------------------ 3. Score Every Node ------------------------------------------
     support_.assign(nodes_.size(), 0);
-    shared_.assign(nodes_.size(), 0);
+    std::vector<uint8_t> is_shared(nodes_.size(), 0);  // node -> every haplotype of its component walks through it, one way, and it is >= --min_node
     for (uint32_t segment = 0; segment < nodes_.size(); ++segment) {
         const auto found = component_haps_.find(segment_component(segment));
         if (nodes_[segment].deleted || found == component_haps_.end()) continue;
@@ -254,7 +258,66 @@ void GfaMsReads::index_support_() {
             }
         }
         support_[segment] = static_cast<uint8_t>(std::min<uint32_t>(support, UINT8_MAX));
-        shared_[segment] = support == haps.size() && nodes_[segment].length >= options_.min_node;
+        is_shared[segment] = support == haps.size() && nodes_[segment].length >= options_.min_node && strands[segment] != 3;  // not in an inversion
+    }
+
+    // ------------------------------------------ 4. Place the Shared Nodes on the Layout ------------------------------------------
+    // Where the backbone of the component walks a shared node, else as many bp from a placed one as the longest contig walking both
+    // has between them; oriented as the contigs walk it (as the backbone when none does)
+    shared_index_.assign(nodes_.size(), UINT32_MAX);
+    const auto place = [&](uint32_t component, uint32_t vertex, int64_t layout_begin) {
+        std::vector<SharedNode>& shared = shared_nodes_[component];
+        const uint32_t node = Vertex::get_segment_id(vertex);
+        shared_index_[node] = static_cast<uint32_t>(shared.size());
+        shared.push_back({layout_begin, layout_begin + static_cast<int64_t>(nodes_[node].length), vertex});
+    };
+    for (const GfaPath& path : paths_) {
+        if (!is_global_component_path(path.name) || path.segments.empty()) continue;
+        const uint32_t component = segment_component(static_cast<uint32_t>(path.segments.front().node_id));
+        int64_t layout_bp = 0;  // of the backbone before the segment
+        for (const PathSegment& segment : path.segments) {
+            const uint32_t node = static_cast<uint32_t>(segment.node_id);
+            if (is_shared[node] && shared_index_[node] == UINT32_MAX) place(component, Vertex::make_vertex(node, strands[node] ? strands[node] == 2 : segment.is_reverse), layout_bp);
+            layout_bp += nodes_[node].length;
+        }
+    }
+    std::vector<uint32_t> longest_first;  // eligible contigs, longest first
+    for (uint32_t contig = 0; contig < fragments_.size(); ++contig) {
+        if (fragments_[contig].eligible && fragments_[contig].component != UINT32_MAX) longest_first.push_back(contig);
+    }
+    std::sort(longest_first.begin(), longest_first.end(), [&](uint32_t a, uint32_t b) { return std::tie(fragments_[b].length, a) < std::tie(fragments_[a].length, b); });
+    for (const uint32_t contig : longest_first) {
+        const Fragment& fragment = fragments_[contig];
+        const std::vector<SharedNode>& shared = shared_nodes_[fragment.component];
+        const auto placed_layout_begin = [&](size_t k) -> std::optional<int64_t> {  // of vertex k when it is placed
+            const uint32_t index = shared_index_[Vertex::get_segment_id(fragment.vertices[k])];
+            if (index == UINT32_MAX) return std::nullopt;
+            return shared[index].layout_begin;
+        };
+        size_t from = 0;  // the first vertex placed already
+        while (from < fragment.vertices.size() && !placed_layout_begin(from)) ++from;
+        if (from == fragment.vertices.size()) continue;
+        for (const int step : {1, -1}) {  // from it on, then back to the contig start
+            int64_t last_layout_begin = *placed_layout_begin(from);
+            uint64_t last_path_bp = fragment.path_bp[from];
+            for (size_t k = from + step; k < fragment.vertices.size(); k += step) {
+                const uint32_t node = Vertex::get_segment_id(fragment.vertices[k]);
+                if (const std::optional<int64_t> layout_begin = placed_layout_begin(k)) {
+                    last_layout_begin = *layout_begin;
+                    last_path_bp = fragment.path_bp[k];
+                } else if (is_shared[node]) {
+                    last_layout_begin += static_cast<int64_t>(fragment.path_bp[k]) - static_cast<int64_t>(last_path_bp);
+                    last_path_bp = fragment.path_bp[k];
+                    place(fragment.component, fragment.vertices[k], last_layout_begin);
+                }
+            }
+        }
+    }
+    for (auto& [component, shared] : shared_nodes_) {
+        std::sort(shared.begin(), shared.end(), [](const SharedNode& a, const SharedNode& b) {
+            return std::tie(a.layout_begin, a.layout_end, a.vertex) < std::tie(b.layout_begin, b.layout_end, b.vertex);
+        });
+        for (uint32_t i = 0; i < shared.size(); ++i) shared_index_[Vertex::get_segment_id(shared[i].vertex)] = i;
     }
 }
 
@@ -267,21 +330,69 @@ uint32_t GfaMsReads::min_support_(uint32_t component) const {
     return total <= 4 ? 2 : 3;
 }
 
-// The junction between two contigs of one haplotype: the gap between them, or their overlap.
-void GfaMsReads::add_gap_(const Fragment& left, const Fragment& right) {
-    const int64_t left_end = left.layout_start + static_cast<int64_t>(left.length);
-    const int64_t begin = std::min(left_end, right.layout_start);
-    const int64_t end = std::max(left_end, right.layout_start);
-    Locus locus{left.component, begin, end};
-    locus.causes[{left.sample, left.hap}] = GAP;
+// The anchor nearest to vertex i of a contig on one side, beyond another if given: a shared node it walks, else one on the layout
+GfaMsReads::Anchor GfaMsReads::nearest_anchor_(const Fragment& fragment, int64_t i, bool leftward, const Anchor& beyond) const {
+    const auto found = shared_nodes_.find(fragment.component);
+    if (found == shared_nodes_.end()) return Anchor{};
+    const std::vector<SharedNode>& shared = found->second;
+    const auto anchor = [&](const SharedNode& node) {  // at its last base leftward, its first one rightward
+        const int64_t layout_bp = leftward ? node.layout_end - 1 : node.layout_begin;
+        return Anchor{node.vertex, static_cast<uint32_t>(layout_bp - node.layout_begin), layout_bp};
+    };
+    const auto is_beyond = [&](int64_t layout_bp) { return beyond.open() || (leftward ? layout_bp < beyond.layout_bp : layout_bp > beyond.layout_bp); };
+
+    // ------------------------------------------ 1. On the Contig ------------------------------------------
+    const int64_t count = static_cast<int64_t>(fragment.vertices.size());
+    for (int64_t k = i; k >= 0 && k < count; k += leftward ? -1 : 1) {
+        const uint32_t index = shared_index_[Vertex::get_segment_id(fragment.vertices[k])];
+        if (index == UINT32_MAX) continue;
+        const Anchor nearest = anchor(shared[index]);
+        if (is_beyond(nearest.layout_bp)) return nearest;
+    }
+
+    // ------------------------------------------ 2. On the Layout Past That Point ------------------------------------------
+    // A node the contig walks lies on its own side of the point, whatever the layout says: skipped
+    const auto on_contig = [&](const SharedNode& node) { return fragment.index_of(node.vertex) != UINT32_MAX; };
+    const int64_t point_layout_bp = fragment.layout_start + static_cast<int64_t>(fragment.path_bp[leftward ? i + 1 : i]);
+    if (leftward) {  // the last node ending at or before the point and the bound
+        const int64_t bound = beyond.open() ? point_layout_bp : std::min(point_layout_bp, beyond.layout_bp);
+        auto next = std::upper_bound(shared.begin(), shared.end(), bound, [](int64_t layout_bp, const SharedNode& node) { return layout_bp < node.layout_begin; });
+        while (next != shared.begin() && (std::prev(next)->layout_end > bound || on_contig(*std::prev(next)))) --next;
+        return next == shared.begin() ? Anchor{} : anchor(*std::prev(next));
+    }
+    const int64_t bound = beyond.open() ? point_layout_bp : std::max(point_layout_bp, beyond.layout_bp + 1);  // the first node starting at or after them
+    auto next = std::lower_bound(shared.begin(), shared.end(), bound, [](const SharedNode& node, int64_t layout_bp) { return node.layout_begin < layout_bp; });
+    while (next != shared.end() && on_contig(*next)) ++next;
+    return next == shared.end() ? Anchor{} : anchor(*next);
+}
+
+// A locus of one haplotype from a path bp of its left contig to one of its right contig (one contig for a stretch), between their nearest anchors
+void GfaMsReads::add_locus_(const Fragment& left, uint64_t begin_path_bp, const Fragment& right, uint64_t end_path_bp, Cause cause, const Anchor& near_left, const Anchor& near_right) {
+    // An open side lies at its end, measured from the other anchor along the contig walking it, else projected on the layout
+    const int64_t begin_layout_bp = left.layout_start + static_cast<int64_t>(begin_path_bp), end_layout_bp = right.layout_start + static_cast<int64_t>(end_path_bp);  // the ends projected
+    const uint32_t left_index = near_left.open() ? UINT32_MAX : left.index_of(near_left.vertex);
+    const uint32_t right_index = near_right.open() ? UINT32_MAX : right.index_of(near_right.vertex);
+    Locus locus{left.component, near_left.layout_bp + 1, near_right.layout_bp};
+    if (near_left.open()) locus.layout_begin = right_index == UINT32_MAX ? begin_layout_bp : near_right.layout_bp - (right.layout_start + static_cast<int64_t>(right.path_bp[right_index]) - begin_layout_bp);
+    if (near_right.open()) locus.layout_end = left_index == UINT32_MAX ? end_layout_bp : near_left.layout_bp + 1 + (end_layout_bp - left.layout_start - static_cast<int64_t>(left.path_bp[left_index + 1]));
+    locus.causes[{left.sample, left.hap}] = cause;
+    locus.near_left = near_left;
+    locus.near_right = near_right;
     loci_.push_back(std::move(locus));
 }
 
-// Slide a --win window by --step along the contig and flag it when untrusted nodes (fewer than --min_haps
-// haplotypes) cover --frac of it. Overlapping flagged windows form one interval, trimmed to its outermost
-// untrusted nodes.
-void GfaMsReads::add_lowconf_(const Fragment& fragment) {
+// The junction between two contigs of one haplotype, between their nearest anchors outside any overlap of the two
+void GfaMsReads::add_gap_(const Fragment& left, const Fragment& right) {
+    const int64_t left_last = static_cast<int64_t>(left.vertices.size()) - 1;
+    const Anchor head = nearest_anchor_(right, 0, false, {}), tail = nearest_anchor_(left, left_last, true, {});  // the first anchor of the right contig, the last of the left one
+    const Anchor near_left = nearest_anchor_(left, left_last, true, head), near_right = nearest_anchor_(right, 0, false, tail);
+    add_locus_(left, 0, right, right.length, GAP, near_left, near_right);  // an open side reaches the far end of the contig there
+}
+
+// The low-confidence stretches of a contig, a locus each: --win windows by --step where untrusted nodes cover --frac, joined and trimmed to them
+void GfaMsReads::add_lowconf_(uint32_t contig) {
     // ------------------------------------------ 1. Trust Threshold ------------------------------------------
+    const Fragment& fragment = fragments_[contig];
     const uint32_t min_haps = min_support_(fragment.component);
     const uint32_t count = static_cast<uint32_t>(fragment.vertices.size());
     if (min_haps == 0 || count == 0) return;
@@ -297,13 +408,13 @@ void GfaMsReads::add_lowconf_(const Fragment& fragment) {
 
     // ------------------------------------------ 3. Helpers ------------------------------------------
     const auto untrusted = [&](uint32_t node) { return low_bp[node + 1] > low_bp[node]; };
-    const auto node_at = [&](uint64_t position) {
-        return static_cast<uint32_t>(std::upper_bound(path_bp.begin(), path_bp.end(), position) - path_bp.begin() - 1);
+    const auto node_at = [&](uint64_t bp) {
+        return static_cast<uint32_t>(std::upper_bound(path_bp.begin(), path_bp.end(), bp) - path_bp.begin() - 1);
     };
-    const auto low_before = [&](uint64_t position) {  // untrusted bp in [0, position)
-        if (position >= fragment.length) return low_bp[count];
-        const uint32_t node = node_at(position);
-        return low_bp[node] + (untrusted(node) ? position - path_bp[node] : 0);
+    const auto low_before = [&](uint64_t bp) {  // untrusted bp in [0, bp)
+        if (bp >= fragment.length) return low_bp[count];
+        const uint32_t node = node_at(bp);
+        return low_bp[node] + (untrusted(node) ? bp - path_bp[node] : 0);
     };
 
     // ------------------------------------------ 4. Slide Windows and Join Flagged Ones ------------------------------------------
@@ -319,120 +430,88 @@ void GfaMsReads::add_lowconf_(const Fragment& fragment) {
         if (end >= fragment.length) break;
     }
 
-    // ------------------------------------------ 5. Trim Runs to Untrusted Nodes ------------------------------------------
+    // ------------------------------------------ 5. Trim Runs to Untrusted Nodes and Anchor Them ------------------------------------------
     for (const auto& [begin, end] : runs) {
         uint32_t first = node_at(begin), last = node_at(end - 1);
         while (first <= last && !untrusted(first)) ++first;
         while (last > first && !untrusted(last)) --last;
         if (first > last) continue;
-        const int64_t layout_begin = fragment.layout_start + static_cast<int64_t>(path_bp[first]);
-        const int64_t layout_end = fragment.layout_start + static_cast<int64_t>(path_bp[last + 1]);
-        Locus locus{fragment.component, layout_begin, layout_end};
-        locus.causes[{fragment.sample, fragment.hap}] = LOWCONF;
-        loci_.push_back(std::move(locus));
+        const Anchor near_left = nearest_anchor_(fragment, static_cast<int64_t>(first) - 1, true, {});
+        const Anchor near_right = nearest_anchor_(fragment, last + 1, false, near_left);  // after the left one, should the contig run back
+        add_locus_(fragment, path_bp[first], fragment, path_bp[last + 1], LOWCONF, near_left, near_right);
+        loci_.back().stretch_path_bp[contig].emplace_back(path_bp[first], path_bp[last + 1]);
     }
 }
 
-// The loci become one, with the outer anchor on each side (an open side stays open).
+// The loci become one, with the stretches of both and the outer anchors on each side (an open side stays open).
 void GfaMsReads::absorb_(Locus& into, const Locus& from) {
-    into.begin = std::min(into.begin, from.begin);
-    into.end = std::max(into.end, from.end);
+    into.layout_begin = std::min(into.layout_begin, from.layout_begin);
+    into.layout_end = std::max(into.layout_end, from.layout_end);
     for (const auto& [haplotype, cause] : from.causes) into.causes[haplotype] |= cause;
-    if (from.left.open() || (!into.left.open() && from.left.position < into.left.position)) into.left = from.left;
-    if (from.right.open() || (!into.right.open() && from.right.position > into.right.position)) into.right = from.right;
+    for (const auto& [contig, stretches] : from.stretch_path_bp) {
+        std::vector<std::pair<uint64_t, uint64_t>>& kept = into.stretch_path_bp[contig];
+        kept.insert(kept.end(), stretches.begin(), stretches.end());
+        std::sort(kept.begin(), kept.end());
+    }
+    const auto keep_outer = [](Anchor& kept, const Anchor& other, bool left) {
+        if (other.open() || (!kept.open() && (left ? other.layout_bp < kept.layout_bp : other.layout_bp > kept.layout_bp))) kept = other;
+    };
+    keep_outer(into.near_left, from.near_left, true);
+    keep_outer(into.near_right, from.near_right, false);
+    keep_outer(into.reads_right, from.reads_right, false);  // the joins sort by the left one and read this one
 }
 
-// Intervals of any sample that overlap on the layout describe one region: they become one locus.
+// Loci of any sample whose spans between their anchors overlap describe one region: they become one locus.
 void GfaMsReads::merge_loci_() {
     std::sort(loci_.begin(), loci_.end(), [](const Locus& a, const Locus& b) {
-        return std::tie(a.component, a.begin, a.end) < std::tie(b.component, b.begin, b.end);
+        return std::tie(a.component, a.layout_begin, a.layout_end) < std::tie(b.component, b.layout_begin, b.layout_end);
     });
     std::vector<Locus> merged;
     for (Locus& locus : loci_) {
-        if (!merged.empty() && merged.back().component == locus.component && locus.begin <= merged.back().end) absorb_(merged.back(), locus);
+        if (!merged.empty() && merged.back().component == locus.component && locus.layout_begin <= merged.back().layout_end) absorb_(merged.back(), locus);
         else merged.push_back(std::move(locus));
     }
     loci_ = std::move(merged);
 }
 
-// Anchors each locus on its nearest shared nodes, or with extend --flank of shared sequence out; crossing loci join
-void GfaMsReads::anchor_loci_(bool extend) {
-    log_stream() << (extend ? "Extending the anchors of the loci without a complete sample by --flank ...\n" : "Anchoring loci on the nearest nodes shared by every haplotype ...\n");
+// The reads anchors: --flank of shared bp past the nearest ones when no sample is complete, else those; crossing loci join
+void GfaMsReads::anchor_loci_() {
+    log_stream() << "Extending the anchors of the loci without a complete sample by --flank ...\n";
 
-    // ------------------------------------------ 1. Shared Nodes Along the Layout ------------------------------------------
-    struct SharedNode {
-        int64_t begin, end;  // layout span
-        uint32_t vertex;
-    };
-    std::unordered_map<uint32_t, std::vector<SharedNode>> shared_nodes;  // component -> shared nodes
-    std::vector<uint32_t> slot(nodes_.size(), 0), weight(nodes_.size(), 0);  // node -> index, nodes of the placing contig
-    for (const Fragment& fragment : fragments_) {
-        if (!fragment.eligible || fragment.hap < 1 || fragment.hap > 2) continue;
-        std::vector<SharedNode>& shared = shared_nodes[fragment.component];
-        const uint32_t count = static_cast<uint32_t>(fragment.vertices.size());
-        for (uint32_t i = 0; i < count; ++i) {
-            const uint32_t segment = Vertex::get_segment_id(fragment.vertices[i]);
-            if (!shared_[segment] || weight[segment] >= count) continue;
-            const int64_t begin = fragment.layout_start + static_cast<int64_t>(fragment.path_bp[i]);
-            const SharedNode node{begin, begin + static_cast<int64_t>(nodes_[segment].length), fragment.vertices[i]};
-            if (weight[segment] == 0) {
-                slot[segment] = static_cast<uint32_t>(shared.size());
-                shared.push_back(node);
-            } else {
-                shared[slot[segment]] = node;
-            }
-            weight[segment] = count;
-        }
-    }
-    for (auto& item : shared_nodes) {
-        std::sort(item.second.begin(), item.second.end(), [](const SharedNode& a, const SharedNode& b) {
-            return std::tie(a.begin, a.end, a.vertex) < std::tie(b.begin, b.end, b.vertex);
-        });
-    }
-
-    // ------------------------------------------ 2. Walk Outward One Flank ------------------------------------------
-    // flank bp of shared nodes, or as many as there are; 1 takes the nearest one
-    const uint64_t flank = extend ? options_.flank : 1;
-    const auto anchor_beyond = [&](const std::vector<SharedNode>& shared, size_t index, bool leftward) {
-        uint64_t trusted = 0;
-        const SharedNode* farthest = nullptr;
-        for (; index < shared.size(); index += leftward ? -1 : 1) {
+    // ------------------------------------------ 1. Walk Outward One Flank ------------------------------------------
+    // --flank bp of shared nodes from the nearest anchor on, or as many as there are
+    const auto flank_anchor = [&](const Anchor& nearest, uint32_t component, bool leftward) {
+        if (nearest.open()) return nearest;
+        const std::vector<SharedNode>& shared = shared_nodes_.at(component);
+        uint64_t shared_bp = 0;  // of the shared nodes passed
+        for (size_t index = shared_index_[Vertex::get_segment_id(nearest.vertex)]; index < shared.size(); index += leftward ? -1 : 1) {
             const SharedNode& node = shared[index];
-            farthest = &node;
-            const uint64_t length = static_cast<uint64_t>(node.end - node.begin);
-            if (trusted + length < flank) {
-                trusted += length;
+            const uint64_t length = static_cast<uint64_t>(node.layout_end - node.layout_begin);
+            if (shared_bp + length < options_.flank) {
+                shared_bp += length;
                 continue;
             }
-            const int64_t inside = static_cast<int64_t>(flank - trusted);
-            const int64_t point = leftward ? node.end - inside : node.begin + inside - 1;
-            return Anchor{node.vertex, static_cast<uint32_t>(point - node.begin), point};
+            const int64_t inside = static_cast<int64_t>(options_.flank - shared_bp);
+            const int64_t layout_bp = leftward ? node.layout_end - inside : node.layout_begin + inside - 1;
+            return Anchor{node.vertex, static_cast<uint32_t>(layout_bp - node.layout_begin), layout_bp};
         }
-        if (!farthest) return Anchor{};  // no shared node on this side
-        const int64_t point = leftward ? farthest->begin : farthest->end - 1;  // the outer end of the farthest one
-        return Anchor{farthest->vertex, static_cast<uint32_t>(point - farthest->begin), point};
+        const SharedNode& farthest = shared[leftward ? 0 : shared.size() - 1];  // the outer end of the farthest one
+        const int64_t layout_bp = leftward ? farthest.layout_begin : farthest.layout_end - 1;
+        return Anchor{farthest.vertex, static_cast<uint32_t>(layout_bp - farthest.layout_begin), layout_bp};
     };
-    // ------------------------------------------ 3. Place Left and Right Anchors ------------------------------------------
+
+    // ------------------------------------------ 2. Place Left and Right Anchors ------------------------------------------
     for (Locus& locus : loci_) {
-        const auto found = shared_nodes.find(locus.component);
-        if (found == shared_nodes.end() || (extend && !locus.complete.empty())) continue;
-        const std::vector<SharedNode>& shared = found->second;
-
-        size_t left = std::upper_bound(shared.begin(), shared.end(), locus.begin,
-            [](int64_t position, const SharedNode& node) { return position < node.begin; }) - shared.begin();
-        while (left > 0 && shared[left - 1].end > locus.begin) --left;  // skip nodes reaching into the locus
-        if (left > 0) locus.left = anchor_beyond(shared, left - 1, true);
-
-        const size_t right = std::lower_bound(shared.begin(), shared.end(), locus.end,
-            [](const SharedNode& node, int64_t position) { return node.begin < position; }) - shared.begin();
-        if (right < shared.size()) locus.right = anchor_beyond(shared, right, false);
+        const bool reads = locus.complete.empty();
+        locus.reads_left = reads ? flank_anchor(locus.near_left, locus.component, true) : locus.near_left;
+        locus.reads_right = reads ? flank_anchor(locus.near_right, locus.component, false) : locus.near_right;
     }
 
-    // ------------------------------------------ 4. Join Loci with Crossing Anchors ------------------------------------------
-    const auto from = [](const Locus& locus) { return locus.left.open() ? INT64_MIN : locus.left.position; };
-    const auto to = [](const Locus& locus) { return locus.right.open() ? INT64_MAX : locus.right.position; };
+    // ------------------------------------------ 3. Join Loci with Crossing Anchors ------------------------------------------
+    const auto from = [](const Locus& locus) { return locus.reads_left.open() ? INT64_MIN : locus.reads_left.layout_bp; };
+    const auto to = [](const Locus& locus) { return locus.reads_right.open() ? INT64_MAX : locus.reads_right.layout_bp; };
     std::sort(loci_.begin(), loci_.end(), [&](const Locus& a, const Locus& b) {
-        return std::make_tuple(a.component, from(a), a.begin) < std::make_tuple(b.component, from(b), b.begin);
+        return std::make_tuple(a.component, from(a), a.layout_begin) < std::make_tuple(b.component, from(b), b.layout_begin);
     });
     std::vector<Locus> merged;
     for (Locus& locus : loci_) {
@@ -445,18 +524,50 @@ void GfaMsReads::anchor_loci_(bool extend) {
 
 // The first and last contig of each haplotype across each locus, and the samples crossing it whole on one contig, both haplotypes (one on a haploid chromosome)
 void GfaMsReads::place_haplotypes_() {
+    // ------------------------------------------ 1. A Contig Crossing a Locus, as msfix Walks It ------------------------------------------
     const auto layout_end = [](const Fragment& fragment) { return fragment.layout_start + static_cast<int64_t>(fragment.length); };
-    const auto crosses = [&](const Fragment& fragment, const Locus& locus) {  // as msfix places a haplotype: from anchor to anchor, or to the contig end on an open side
-        if (locus.begin < fragment.layout_start || locus.end > layout_end(fragment)) return false;
-        const auto index = [&](const Anchor& anchor) -> int64_t {  // position of the anchor on the contig, -1 when absent
-            const auto it = std::lower_bound(fragment.vertex_index.begin(), fragment.vertex_index.end(), std::make_pair(anchor.vertex, 0u));
-            return it != fragment.vertex_index.end() && it->first == anchor.vertex ? static_cast<int64_t>(it->second) : -1;
-        };
-        const int64_t first = locus.left.open() ? 0 : index(locus.left), last = locus.right.open() ? static_cast<int64_t>(fragment.vertices.size()) - 1 : index(locus.right);
-        if (first < 0 || last < first) return false;
-        const auto bp = [&](int64_t position) { return static_cast<uint64_t>(std::clamp<int64_t>(position - fragment.layout_start, 0, fragment.length)); };
-        return (locus.left.open() || fragment.path_bp[first + 1] <= bp(locus.begin)) && (locus.right.open() || bp(locus.end) <= fragment.path_bp[last]);  // anchors outside the locus
+    const auto walks = [](const Fragment& fragment, const Anchor& anchor) { return !anchor.open() && fragment.index_of(anchor.vertex) != UINT32_MAX; };
+    // The contig walks the nearest anchors, the left one first, and past a gap on an open side it reaches as many bp past the other
+    // anchor as the locus. msfix can walk it over each stretch it replaces: from the nearest node they share at or before the stretch to
+    // the nearest at or after it, in that order, or on an open side without one from the contig end, reaching as far as the stretch contig
+    const auto crosses = [&](const Fragment& fragment, const Locus& locus) {
+        const bool open_left = locus.near_left.open(), open_right = locus.near_right.open();
+        const uint32_t first = open_left ? 0 : fragment.index_of(locus.near_left.vertex);
+        const uint32_t last = open_right ? static_cast<uint32_t>(fragment.vertices.size()) - 1 : fragment.index_of(locus.near_right.vertex);
+        if ((open_left && open_right) || first == UINT32_MAX || last == UINT32_MAX || first >= last) return false;
+        const bool gap = std::any_of(locus.causes.begin(), locus.causes.end(), [](const auto& item) { return (item.second & GAP) != 0; });
+        if (gap && (open_left ? static_cast<int64_t>(fragment.path_bp[last]) < locus.near_right.layout_bp - locus.layout_begin
+                              : open_right && static_cast<int64_t>(fragment.length - fragment.path_bp[first + 1]) < locus.layout_end - locus.near_left.layout_bp - 1)) return false;
+        for (const auto& [contig, stretches] : locus.stretch_path_bp) {
+            const Fragment& stretch_contig = fragments_[contig];
+            const int64_t count = static_cast<int64_t>(stretch_contig.vertices.size());
+            const int64_t stretch_first = open_left ? 0 : stretch_contig.index_of(locus.near_left.vertex);
+            const int64_t stretch_last = open_right ? count - 1 : stretch_contig.index_of(locus.near_right.vertex);  // its anchors, as first and last are the fragment's
+            if (locus.causes.at({stretch_contig.sample, stretch_contig.hap}) != LOWCONF || stretch_first == UINT32_MAX || stretch_last == UINT32_MAX || stretch_first >= stretch_last) continue;  // no row msfix replaces
+            const auto index_on_fragment = [&](int64_t k) {  // the index on the fragment of vertex k of the stretch contig, between the fragment's anchors; UINT32_MAX when not there
+                const uint32_t index = fragment.index_of(stretch_contig.vertices[k]);
+                return index >= first && index <= last ? index : UINT32_MAX;
+            };
+            const auto scan = [&](int64_t k, int64_t step) {  // the first vertex from k on that both walk, between the stretch contig's anchors; -1 when none
+                for (; k >= stretch_first && k <= stretch_last; k += step) {
+                    if (index_on_fragment(k) != UINT32_MAX) return k;
+                }
+                return int64_t{-1};
+            };
+            const auto vertex_at = [&](uint64_t path_bp) { return std::lower_bound(stretch_contig.path_bp.begin(), stretch_contig.path_bp.end(), path_bp) - stretch_contig.path_bp.begin(); };
+            for (const auto& [begin_path_bp, end_path_bp] : stretches) {
+                const int64_t begin = std::clamp<int64_t>(vertex_at(begin_path_bp), stretch_first, stretch_last), end = std::clamp<int64_t>(vertex_at(end_path_bp) - 1, begin, stretch_last);  // its first and last vertex
+                const int64_t from = scan(begin, -1), to = scan(from < 0 ? end : std::max(end, from + 1), 1);  // the shared nodes msfix walks from and to
+                if ((from < 0 && (!open_left || to < 0)) || (to < 0 && !open_right)) return false;  // none on a closed side
+                if (from >= 0 && to >= 0 && index_on_fragment(from) >= index_on_fragment(to)) return false;  // the fragment walks them the other way round
+                if (to < 0 && fragment.length - fragment.path_bp[index_on_fragment(from) + 1] < stretch_contig.length - stretch_contig.path_bp[from + 1]) return false;  // short of the stretch contig's end
+                if (from < 0 && fragment.path_bp[index_on_fragment(to)] < stretch_contig.path_bp[to]) return false;  // short of its start
+            }
+        }
+        return true;
     };
+
+    // ------------------------------------------ 2. Contigs of Each Component ------------------------------------------
     std::unordered_map<uint32_t, std::vector<uint32_t>> contigs;  // component -> its contigs
     std::map<std::pair<uint32_t, std::string>, uint8_t> sample_haps;  // (component, sample) -> its haplotypes there: hap1 = 1 | hap2 = 2
     for (uint32_t i = 0; i < fragments_.size(); ++i) {
@@ -466,20 +577,36 @@ void GfaMsReads::place_haplotypes_() {
         sample_haps[{fragment.component, fragment.sample}] |= fragment.hap;
     }
 
+    // ------------------------------------------ 3. Ends and Complete Samples of Each Locus ------------------------------------------
     for (Locus& locus : loci_) {
         locus.contigs.clear();
         locus.complete.clear();
+        // One contig is both ends of its haplotype when it holds a stretch of a haplotype with no gap there (one crossing the locus first)
+        // or crosses the locus; else the first contig walking the left anchor and the first walking the right one (contigs come in layout
+        // order), and where none does, the outer ones the layout puts across it
+        const auto rank = [&](uint32_t contig) {
+            const Fragment& fragment = fragments_[contig];
+            const bool stretch_rows = locus.stretch_path_bp.count(contig) && locus.causes.at({fragment.sample, fragment.hap}) == LOWCONF;  // a row per stretch
+            return (stretch_rows ? 2 : 0) + (crosses(fragment, locus) ? 1 : 0);
+        };
         for (uint32_t contig : contigs[locus.component]) {
             const Fragment& fragment = fragments_[contig];
-            if (layout_end(fragment) < locus.begin || fragment.layout_start > locus.end) continue;
-            auto& [left, right] = locus.contigs.try_emplace({fragment.sample, fragment.hap}, contig, contig).first->second;
-            if (fragment.layout_start < fragments_[left].layout_start) left = contig;
-            if (layout_end(fragment) > layout_end(fragments_[right])) right = contig;
+            const bool head = walks(fragment, locus.near_left), tail = walks(fragment, locus.near_right);
+            if (!head && !tail && (layout_end(fragment) < locus.layout_begin || fragment.layout_start > locus.layout_end)) continue;
+            const auto [entry, inserted] = locus.contigs.try_emplace({fragment.sample, fragment.hap}, contig, contig);
+            auto& [left, right] = entry->second;
+            if (inserted) continue;
+            const int kept_rank = left == right ? rank(left) : 0, contig_rank = rank(contig);
+            if (contig_rank > kept_rank) {
+                left = right = contig;
+            } else if (kept_rank == 0) {
+                if (head && !walks(fragments_[left], locus.near_left)) left = contig;
+                if (!walks(fragments_[right], locus.near_right) && (tail || layout_end(fragment) > layout_end(fragments_[right]))) right = contig;
+            }
         }
         std::map<std::string, uint8_t> whole;  // sample -> haplotypes crossing the locus whole: hap1 = 1 | hap2 = 2, in the order of the rows
         for (const auto& [haplotype, ends] : locus.contigs) {
-            const Fragment& contig = fragments_[ends.first];
-            if (!locus.causes.count(haplotype) && ends.first == ends.second && crosses(contig, locus)) whole[haplotype.first] |= haplotype.second;
+            if (!locus.causes.count(haplotype) && ends.first == ends.second && crosses(fragments_[ends.first], locus)) whole[haplotype.first] |= haplotype.second;
         }
         const bool haploid = haploid_components_.count(locus.component) > 0;
         for (const auto& [sample, haps] : whole) {
@@ -590,8 +717,8 @@ GfaMsReads::Lift GfaMsReads::lift_(const Anchor& anchor, const Sample& sample, u
     const uint32_t length = nodes_[segment].length;
 
     // ------------------------------------------ 1. Window Around the Anchor ------------------------------------------
-    const uint32_t lo = anchor.offset > sample.longest ? anchor.offset - sample.longest : 0;
-    const uint32_t hi = static_cast<uint32_t>(std::min<uint64_t>(length, static_cast<uint64_t>(anchor.offset) + sample.longest + 1));
+    const uint32_t lo = anchor.node_bp > sample.longest ? anchor.node_bp - sample.longest : 0;
+    const uint32_t hi = static_cast<uint32_t>(std::min<uint64_t>(length, static_cast<uint64_t>(anchor.node_bp) + sample.longest + 1));
     const uint32_t window_begin = node_reverse ? length - hi : lo;
     const uint32_t window_end = node_reverse ? length - lo : hi;
 
@@ -673,8 +800,8 @@ GfaMsReads::Lift GfaMsReads::lift_(const Anchor& anchor, const Sample& sample, u
 GfaMsReads::Walk GfaMsReads::walk_(const Locus& locus, size_t index, const Sample& sample, uint8_t hap) const {
     // ------------------------------------------ 1. Lift Both Anchors to Unitigs ------------------------------------------
     Walk walk;
-    if (!locus.left.open()) walk.left = lift_(locus.left, sample, hap);
-    if (!locus.right.open()) walk.right = lift_(locus.right, sample, hap);
+    if (!locus.reads_left.open()) walk.left = lift_(locus.reads_left, sample, hap);
+    if (!locus.reads_right.open()) walk.right = lift_(locus.reads_right, sample, hap);
     if (walk.left.unitigs.empty() || walk.right.unitigs.empty()) {
         walk.status = "unmapped";
         add_contig_reads_(locus, index, sample, hap, walk);
@@ -688,7 +815,7 @@ GfaMsReads::Walk GfaMsReads::walk_(const Locus& locus, size_t index, const Sampl
         reversed.push_back({unitig.vertex ^ 1u, static_cast<uint32_t>(length(unitig.vertex)) - unitig.head});
     }
     const int64_t slack = static_cast<int64_t>(options_.slack);
-    int64_t limit = locus.right.position - locus.left.position + slack;
+    int64_t limit = locus.reads_right.layout_bp - locus.reads_left.layout_bp + slack;
     std::unordered_map<uint32_t, int64_t> forward = reach_(sample.unitigs, walk.left.unitigs, limit);
 
     walk.shortest = INT64_MAX;
@@ -775,15 +902,15 @@ void GfaMsReads::add_contig_reads_(const Locus& locus, size_t index, const Sampl
 
     // ------------------------------------------ 2. Add Contigs Lying Between the Anchors ------------------------------------------
     const int64_t flank = static_cast<int64_t>(options_.flank);
-    const int64_t begin = locus.left.open() ? locus.begin - flank : locus.left.position;
-    const int64_t end = locus.right.open() ? locus.end + flank : locus.right.position;
+    const int64_t layout_begin = locus.reads_left.open() ? locus.layout_begin - flank : locus.reads_left.layout_bp;
+    const int64_t layout_end = locus.reads_right.open() ? locus.layout_end + flank : locus.reads_right.layout_bp;
     for (const Fragment& fragment : fragments_) {
         if (!fragment.eligible || fragment.hap != hap || fragment.component != locus.component || fragment.sample != samples_[index]) continue;
-        const int64_t from = std::max<int64_t>(0, begin - fragment.layout_start);
-        const int64_t to = std::min<int64_t>(static_cast<int64_t>(fragment.length), end - fragment.layout_start);
-        if (from >= to) continue;
-        const uint32_t part_begin = static_cast<uint32_t>(fragment.contig_bp(fragment.reverse ? to : from));
-        const uint32_t part_end = static_cast<uint32_t>(fragment.contig_bp(fragment.reverse ? from : to));
+        const int64_t from_path_bp = std::max<int64_t>(0, layout_begin - fragment.layout_start);
+        const int64_t to_path_bp = std::min<int64_t>(static_cast<int64_t>(fragment.length), layout_end - fragment.layout_start);
+        if (from_path_bp >= to_path_bp) continue;
+        const uint32_t part_begin = static_cast<uint32_t>(fragment.path_to_contig_bp(fragment.reverse ? to_path_bp : from_path_bp));
+        const uint32_t part_end = static_cast<uint32_t>(fragment.path_to_contig_bp(fragment.reverse ? from_path_bp : to_path_bp));
         const std::string& name = paths_[fragment.path_id].name;
         parts.try_emplace(name, ContigWindow{name, part_begin, part_end, fragment.reverse});  // an anchor cut takes precedence
     }
@@ -808,21 +935,29 @@ void GfaMsReads::add_contig_reads_(const Locus& locus, size_t index, const Sampl
 
 
 // ================================================= Output =================================================
+// A row per haplotype of each locus, from where it begins on the first contig to where it ends on the last; a low-confidence haplotype on one contig has a row per stretch
 void GfaMsReads::save_loci_() const {
     static const char* type_names[] = {"normal", "gap", "lowconf", "gap,lowconf"};  // by GAP | LOWCONF
+    const auto contig_point = [&](uint32_t contig, uint64_t path_bp) {  // "contig:bp+" in the contig bp reads.map counts
+        const Fragment& fragment = fragments_[contig];
+        return paths_[fragment.path_id].name + ':' + std::to_string(fragment.path_to_contig_bp(path_bp)) + (fragment.reverse ? '-' : '+');
+    };
     SAVE out(options_.prefix + ".msreads.loci.tsv");
     out.save("locus\tcomponent\tlayout_beg\tlayout_end\tleft_anchor\tright_anchor\tspan_bp\tcomplete\tsample\thap\ttype\tleft\tright\n");
     for (size_t i = 0; i < loci_.size(); ++i) {
         const Locus& locus = loci_[i];
-        const std::string span = locus.left.open() || locus.right.open() ? "." : std::to_string(locus.right.position - locus.left.position);
-        const std::string key = std::to_string(i + 1) + '\t' + std::to_string(locus.component) + '\t' + std::to_string(locus.begin) + '\t' +
-            std::to_string(locus.end) + '\t' + anchor_name_(locus.left) + '\t' + anchor_name_(locus.right) + '\t' + span + '\t' + join(locus.complete) + '\t';
+        const std::string span = locus.reads_left.open() || locus.reads_right.open() ? "." : std::to_string(locus.reads_right.layout_bp - locus.reads_left.layout_bp);
+        const std::string key = std::to_string(i + 1) + '\t' + std::to_string(locus.component) + '\t' + std::to_string(locus.layout_begin) + '\t' +
+            std::to_string(locus.layout_end) + '\t' + anchor_name_(locus.reads_left) + '\t' + anchor_name_(locus.reads_right) + '\t' + span + '\t' + join(locus.complete) + '\t';
         for (const auto& [haplotype, ends] : locus.contigs) {
             const auto cause = locus.causes.find(haplotype);
-            out.save(
-                key + haplotype.first + '\t' + std::to_string(haplotype.second) + '\t' + type_names[cause == locus.causes.end() ? 0 : cause->second] + '\t' +
-                contig_point_(ends.first, locus.begin) + '\t' + contig_point_(ends.second, locus.end) + '\n'
-            );
+            const std::string row = key + haplotype.first + '\t' + std::to_string(haplotype.second) + '\t' + type_names[cause == locus.causes.end() ? 0 : cause->second] + '\t';
+            const auto stretches = locus.stretch_path_bp.find(ends.first);
+            if (cause != locus.causes.end() && cause->second == LOWCONF && ends.first == ends.second && stretches != locus.stretch_path_bp.end()) {  // msfix replaces each stretch alone
+                for (const auto& [begin_path_bp, end_path_bp] : stretches->second) out.save(row + contig_point(ends.first, begin_path_bp) + '\t' + contig_point(ends.first, end_path_bp) + '\n');
+                continue;
+            }
+            out.save(row + contig_point(ends.first, locus_path_bp_(ends.first, locus, false)) + '\t' + contig_point(ends.second, locus_path_bp_(ends.second, locus, true)) + '\n');
         }
     }
 }
@@ -860,10 +995,15 @@ std::string GfaMsReads::anchor_name_(const Anchor& anchor) const {
     return nodes_[Vertex::get_segment_id(anchor.vertex)].name + (Vertex::get_is_reverse(anchor.vertex) ? '-' : '+');
 }
 
-// "contig:position" of a layout coordinate on a contig, with the contig strand along the layout.
-std::string GfaMsReads::contig_point_(uint32_t fragment, int64_t position) const {
-    const Fragment& contig = fragments_[fragment];
-    const int64_t length = static_cast<int64_t>(contig.length);
-    const int64_t offset = std::clamp<int64_t>(position - contig.layout_start, 0, length);
-    return paths_[contig.path_id].name + ':' + std::to_string(contig.contig_bp(offset)) + (contig.reverse ? '-' : '+');
+// Where a locus begins (or ends) on a contig, in path bp: next to the nearest anchor, past the other on an open side, or the contig end
+uint64_t GfaMsReads::locus_path_bp_(uint32_t contig, const Locus& locus, bool end) const {
+    const Fragment& fragment = fragments_[contig];
+    const Anchor& anchor = end ? locus.near_right : locus.near_left;
+    const Anchor& other = end ? locus.near_left : locus.near_right;
+    const uint32_t anchor_index = anchor.open() ? UINT32_MAX : fragment.index_of(anchor.vertex);
+    const uint32_t other_index = other.open() ? UINT32_MAX : fragment.index_of(other.vertex);
+    if (anchor_index != UINT32_MAX) return fragment.path_bp[end ? anchor_index : anchor_index + 1];  // before the right anchor, after the left one
+    if (!anchor.open() || other_index == UINT32_MAX) return end ? fragment.length : 0;
+    const uint64_t reach_bp = static_cast<uint64_t>(end ? locus.layout_end - other.layout_bp - 1 : other.layout_bp - locus.layout_begin);  // as many bp past the other anchor as the locus reaches
+    return end ? std::min(fragment.length, fragment.path_bp[other_index + 1] + reach_bp) : fragment.path_bp[other_index] - std::min(fragment.path_bp[other_index], reach_bp);
 }

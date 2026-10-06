@@ -166,17 +166,6 @@ CtgRepeatNormalizer::CtgRepeatNormalizer(
       bubble_options_(std::move(bubble_options))
 {}
 
-bool CtgRepeatNormalizer::is_component_path_(const std::string& name) {
-    constexpr std::string_view global_prefix = "component";
-    if (name.size() > global_prefix.size() && name.starts_with(global_prefix) &&
-        std::all_of(name.begin() + global_prefix.size(), name.end(), [](unsigned char c) { return std::isdigit(c); })) {
-        return true;
-    }
-
-    const size_t marker = name.rfind(".component");
-    return marker != std::string::npos && marker + 10 < name.size() &&
-        std::all_of(name.begin() + marker + 10, name.end(), [](unsigned char c) { return std::isdigit(c); });
-}
 
 uint32_t CtgRepeatNormalizer::path_vertex_(const PathSegment& segment) {
     return Vertex::make_vertex(static_cast<uint32_t>(segment.node_id), segment.is_reverse);
@@ -231,7 +220,7 @@ void CtgRepeatNormalizer::annotate_paths_() {
     uint64_t max_path_length = 0;
     for (size_t path_id = 0; path_id < graph_.paths_.size(); ++path_id) {
         const GfaPath& path = graph_.paths_[path_id];
-        if (is_component_path_(path.name) || path.segments.empty()) continue;
+        if (is_component_path(path.name) || path.segments.empty()) continue;
 
         uint64_t length = 0;
         for (const PathSegment& segment : path.segments) {
@@ -406,7 +395,7 @@ bool CtgRepeatNormalizer::build_candidate_(
             });
             if (duplicate) continue;
 
-            const bool real = !is_component_path_(path.name);
+            const bool real = !is_component_path(path.name);
             branch.slices.push_back({occurrence.path, occurrence.pos, end, reverse, real});
             if (!real) continue;
 

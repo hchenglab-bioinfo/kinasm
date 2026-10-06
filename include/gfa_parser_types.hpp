@@ -113,6 +113,15 @@ inline bool is_coassembly_sample(const std::string& sample) {
 inline bool is_coassembly_name(const std::string& name) { return is_coassembly_sample(name.substr(0, name.find('.'))); }  // a P line or SN
 inline bool is_coassembly_relay(const std::string& name) { return is_coassembly_name(name) && name.find('_') != std::string::npos; }  // coasm12.h1tg000001l_h2tg000003l
 
+// Backbone P lines: "component<N>" for the whole graph (global), "<sample>.component<N>" for one sample
+inline bool is_global_component_path(const std::string& name) {
+    return name.size() > 9 && name.starts_with("component") && std::all_of(name.begin() + 9, name.end(), [](unsigned char c) { return std::isdigit(c); });
+}
+inline bool is_component_path(const std::string& name) {
+    const size_t marker = name.rfind(".component");
+    return is_global_component_path(name) || (marker != std::string::npos && marker + 10 < name.size() && std::all_of(name.begin() + marker + 10, name.end(), [](unsigned char c) { return std::isdigit(c); }));
+}
+
 // alignment structure (A-line)
 struct GfaAlignment {
     uint64_t unitig_node_id{0};

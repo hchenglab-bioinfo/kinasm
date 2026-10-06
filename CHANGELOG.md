@@ -2,6 +2,20 @@
 
 Main work of this branch (v0.1.3 to v0.2): `collapse` gains CTG mode, which collapses the hap1/hap2 contigs of every sample into one graph. `msreads` then extracts the reads of the low-confidence and gap regions, the user co-assembles them, `msfix` brings the co-assemblies into the graph, and `gapfill` fills the contig gaps.
 
+## v0.2-r40 (2026-10-06)
+
+### Changed
+
+- `msreads` checks each contig in windows of 50 kb, one every 10 kb, and flags a window when weakly supported nodes cover 0.2 of it (`--win`, `--step`, `--frac`). Before, 100 kb, 20 kb and 0.5.
+- `out.msfix.tsv` gives the component of each low-confidence stretch and its `left` and `right` in the loci table, and also lists those next to a gap (status `gap`). Before, it gave only the `contig` and left those out.
+
+### Fixed
+
+- `msreads` placed region anchors and judged complete samples by shifted contig positions, so complete regions often got `--flank`-wide anchors. Anchors now come from the region's own contigs, and a sample is complete when each of its haplotypes walks both anchors on one contig.
+- `msfix` replaced a low-confidence haplotype across its whole region, trusted sequence included. It now replaces each low-confidence stretch on its own; the `msreads` loci table has a row for each.
+- `gapfill`, `msreads` and `msfix` could lay a contig the wrong way round when its few backbone nodes lay in an inversion. Such a contig now runs the way the other contigs there do.
+- `msfix` cut the contig stretches beside a region to its window by shifted contig positions. They are now placed where they branch off the backbone.
+
 ## v0.2-r39 (2026-10-03)
 
 ### Changed

@@ -4144,25 +4144,6 @@ void BubbleWriter::save_gfa(
 // ------------------------------------------------ Contig P-line genotype index ------------------------------------------------
 namespace {
 
-static bool is_component_path_name_(std::string_view name)
-{
-    constexpr std::string_view component = "component";
-    if (name.starts_with(component)) {
-        const size_t first = component.size();
-        if (first < name.size() && std::all_of(name.begin() + first, name.end(), [](unsigned char c) {
-                return std::isdigit(c);
-            })) return true;
-    }
-
-    const size_t marker = name.rfind(".component");
-    if (marker == std::string_view::npos) return false;
-    const size_t first = marker + component.size() + 1;
-    return first < name.size() &&
-        std::all_of(name.begin() + first, name.end(), [](unsigned char c) {
-            return std::isdigit(c);
-        });
-}
-
 // Match complete bubble alleles against real contig P-lines. Component paths
 // describe graph backbones and must not contribute sample genotypes.
 class ContigPathIndex {
@@ -4191,7 +4172,7 @@ public:
 
         for (const GfaPath& path : graph.getPaths()) {
             if (path.segments.empty() || path.segments.size() > UINT32_MAX ||
-                is_component_path_name_(path.name) || is_coassembly_name(path.name)) continue;  // co-assemblies are no samples
+                is_component_path(path.name) || is_coassembly_name(path.name)) continue;  // co-assemblies are no samples
 
             bool valid = true;
             for (const PathSegment& segment : path.segments) {

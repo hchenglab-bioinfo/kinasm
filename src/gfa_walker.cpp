@@ -18,29 +18,6 @@ static bool vertex_has_sample(const GfaGraph& graph, uint32_t vertex, uint32_t s
     return std::binary_search(samples.begin(), samples.end(), sample);
 }
 
-static bool is_component_path(std::string_view name) {
-    constexpr std::string_view component = "component";
-
-    if (name.starts_with(component)) {
-        const size_t first = component.size();
-        if (first < name.size() &&
-            std::all_of(name.begin() + first, name.end(), [](unsigned char c) {
-                return std::isdigit(c);
-            })) {
-            return true;
-        }
-    }
-
-    const size_t marker = name.rfind(".component");
-    if (marker == std::string_view::npos) return false;
-
-    const size_t first = marker + component.size() + 1;
-    return first < name.size() &&
-        std::all_of(name.begin() + first, name.end(), [](unsigned char c) {
-            return std::isdigit(c);
-        });
-}
-
 
 /* ================================================================================================================
  *                                      GREEDY BRANCH TRACKER START

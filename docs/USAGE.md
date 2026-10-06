@@ -107,7 +107,7 @@ For difficult repetitive graphs, `--repeat_mask MIN_LEN,MAX_PERIOD,MAX_MISMATCH`
 
 ## `msreads`: extract reads of low-confidence regions
 
-`msreads` uses the final CTG-mode graph to find gaps and low-confidence regions, and extracts the reads of every sample in each region from its unitigs, for local co-assembly. No low-confidence interval is kept where a gap lies, since the missing haplotype lowers the support of the others. A region where some sample has all its haplotypes (one on a haploid chromosome) crossing it whole needs no co-assembly: it is bounded by the nearest nodes shared by all haplotypes, the loci table lists such samples in `complete`, and no reads are taken. `-m` takes all maps written by `collapse`, including `out.reads.map`.
+`msreads` uses the final CTG-mode graph to find gaps and low-confidence regions, and extracts the reads of every sample in each region from its unitigs, for local co-assembly. No low-confidence interval is kept where a gap lies, since the missing haplotype lowers the support of the others. Each region is bounded by its anchors, the nearest nodes shared by all haplotypes around it on its contigs. A region where some sample has all its haplotypes (one on a haploid chromosome) walking through both anchors needs no co-assembly: the loci table lists such samples in `complete`, and no reads are taken. `-m` takes all maps written by `collapse`, including `out.reads.map`.
 
 ```bash
 liftasm msreads -t 16 -g out.iter3.collapse.gfa -i samples.ctg.tsv -m out.*.map
@@ -118,7 +118,7 @@ Outputs: `out.msreads.loci.tsv` (regions), `out.msreads.samples.tsv` (per sample
 | Option | What it controls |
 | --- | --- |
 | `--min_haps INT\|auto` `[auto]` | Low-confidence search: a node is weakly supported when fewer than this many haplotypes pass through it (auto: 2 for 3-4 haplotypes, 3 for more, no search for 1-2). |
-| `--win` `[100kb]`, `--step` `[20kb]`, `--frac` `[0.5]` | Low-confidence search: each contig is checked in windows of `--win` bp, one every `--step` bp; a window is low-confidence when weakly supported nodes make up at least `--frac` of it. |
+| `--win` `[50kb]`, `--step` `[10kb]`, `--frac` `[0.2]` | Low-confidence search: each contig is checked in windows of `--win` bp, one every `--step` bp; a window is low-confidence when weakly supported nodes make up at least `--frac` of it. |
 | `--min_contig INT` `[1Mb]` | Contigs shorter than this are left out; give `msfix` and `gapfill` the same value. |
 | `--flank INT` `[1Mb]` | A region that needs reads is widened on each side by this much sequence that all haplotypes share, so its co-assembly overlaps them. |
 | `--haploid_overlap FLOAT` `[0.5]` | Moves a chrX/chrY split over two haplotypes onto the longer one, renamed `<sample>.h<hap>mv<number>l` (`0` disables); give `msfix` the same value. |
@@ -126,7 +126,7 @@ Outputs: `out.msreads.loci.tsv` (regions), `out.msreads.samples.tsv` (per sample
 
 ## `msfix`: prepare msreads regions for gapfill
 
-`msfix` replaces the low-confidence stretches of each msreads region and brings the co-assemblies into the graph; `gapfill` then fills the gaps. Each co-assembled contig (`-a`) is aligned only to the backbone of its region's component within `--flank` of the region, and to the contig stretches the layout puts there, collapsed into the graph, and kept as a P line `coasm<locus>.h<hap>tg<number>l` (it need not span the region). Two co-assembled contigs that run on into each other, each more than `--ctg_side` past the other, also relay as one bridge `<first>_<second>`. A low-confidence stretch is replaced by a haplotype of a sample complete over the region (the `complete` column), or else by a co-assembled contig, that shares a node with its contig on each side of the stretch (on an open side of the region without one, it runs on to its own end and must reach as far as its contig): the one bringing in the least of the other haplotype of the sample, then the one most like the stretch; when both haplotypes of a sample are low-confidence, the second avoids the walk of the first.
+`msfix` replaces the low-confidence stretches of each msreads region and brings the co-assemblies into the graph; `gapfill` then fills the gaps. Each co-assembled contig (`-a`) is aligned only to the backbone of its region's component within `--flank` of the region, and to the contig stretches that branch off it there, collapsed into the graph, and kept as a P line `coasm<locus>.h<hap>tg<number>l` (it need not span the region). Two co-assembled contigs that run on into each other, each more than `--ctg_side` past the other, also relay as one bridge `<first>_<second>`. A low-confidence stretch is replaced by a haplotype of a sample complete over the region (the `complete` column), or else by a co-assembled contig, that shares a node with its contig on each side of the stretch (on an open side of the region without one, it runs on to its own end and must reach as far as its contig): the one bringing in the least of the other haplotype of the sample, then the one most like the stretch; when both haplotypes of a sample are low-confidence, the second avoids the walk of the first.
 
 ```bash
 liftasm msfix -t 16 -g out.iter3.collapse.gfa -l out.msreads.loci.tsv -a coasm.tsv

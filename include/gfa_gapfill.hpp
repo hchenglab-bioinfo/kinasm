@@ -4,6 +4,7 @@
 #include "gfa_bubble_types.hpp"
 #include "CommandOptions.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <map>
@@ -63,7 +64,6 @@ private:
     std::pair<uint32_t, uint32_t> phase_region_(uint32_t fragment, uint32_t pos, bool before) const;
     PhaseSupport phase_similarity_(uint32_t target, uint32_t target_pos, uint32_t bridge, uint32_t bridge_pos, bool before) const;
 
-    uint32_t find_position_(uint32_t fragment, uint32_t vertex) const;
 };
 /* =================================================================================================================
  *                                              GAP BOUNDARY END
@@ -121,13 +121,20 @@ protected:
         bool redundant{false};  // covered by a selected gap
         int32_t relocation{-1};  // relocation record id
         std::vector<uint32_t> vertices;  // oriented path nodes
-        std::vector<std::pair<uint32_t, uint32_t>> vertex_index;  // node -> path position
+        std::vector<std::pair<uint32_t, uint32_t>> vertex_index;  // oriented vertex -> its index on the path, sorted
         std::vector<uint32_t> bubble_positions;  // bubble node positions
         std::vector<uint64_t> path_bp;  // cumulative path bp
         std::vector<uint64_t> bubble_bp;  // cumulative bubble bp
 
-        // Position on the contig as reads.map counts it (before any trim) of the point layout_bp past the layout start
-        uint64_t contig_bp(uint64_t layout_bp) const { return trimmed_bp + (reverse ? length - layout_bp : layout_bp); }
+        // A path bp as the contig bp reads.map counts (before any trim), and back
+        uint64_t path_to_contig_bp(uint64_t bp) const { return trimmed_bp + (reverse ? length - bp : bp); }
+        uint64_t contig_to_path_bp(uint64_t bp) const { return reverse ? length - (bp - trimmed_bp) : bp - trimmed_bp; }
+
+        // The index of an oriented vertex on the path; UINT32_MAX when the path does not walk it
+        uint32_t index_of(uint32_t vertex) const {
+            const auto it = std::lower_bound(vertex_index.begin(), vertex_index.end(), std::make_pair(vertex, 0u));
+            return it != vertex_index.end() && it->first == vertex ? it->second : UINT32_MAX;
+        }
     };
 
     struct PathOverlap {

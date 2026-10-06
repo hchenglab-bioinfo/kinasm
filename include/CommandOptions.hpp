@@ -123,9 +123,9 @@ struct MsReadsOpts {
     // interval detection
     uint64_t min_contig = 1'000'000;  // ignore shorter contigs
     uint32_t min_haps = 0;  // a node is trusted when this many haplotypes pass through it; 0 = auto
-    uint64_t win = 100'000;  // window slid along each contig
-    uint64_t step = 20'000;  // distance between consecutive windows
-    double frac = 0.5;  // fraction of a window that untrusted nodes must cover to flag it
+    uint64_t win = 50'000;  // window slid along each contig
+    uint64_t step = 10'000;  // distance between consecutive windows
+    double frac = 0.2;  // fraction of a window that untrusted nodes must cover to flag it
     uint64_t flank = 1'000'000;  // trusted sequence kept on both sides of an interval
     uint32_t min_node = 100;  // shortest node that may anchor a locus
 
