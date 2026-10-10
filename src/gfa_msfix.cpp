@@ -187,7 +187,7 @@ void GfaMsFix::run(const std::string& command_line) {
     const size_t replaced = std::count_if(replacements.begin(), replacements.end(), [](const Replacement& r) { return r.status == "replaced"; });
     log_stream() << "msfix summary:\n";
     log_stream() << "  - Co-assembled contigs placed into the graph: " << placed_.size() << " of " << coassembled << '\n';
-    log_stream() << "  - Low-confidence stretches replaced: " << replaced << " of " << replacements.size() << ", see the report\n";
+    log_stream() << "  - Low-confidence stretches replaced: " << replaced << " of " << replacements.size() << " (details in " << options_.prefix << ".msfix.tsv)\n";
     log_stream() << "  - Outputs: " << options_.prefix << ".msfix.{gfa,noseq.gfa,tsv" << (coassembled ? ",collapse.map,paf,all.paf" : "") << "}\n\n";
 }
 
@@ -273,9 +273,9 @@ void GfaMsFix::load_loci_() {
         if (std::none_of(loci_.begin(), loci_.end(), [id = id](const Locus& locus) { return locus.id == id; })) warning_stream() << "  ! Locus " << id << " of " << options_.asm_file << " is not in the loci table\n";
     }
     // ------------------------------------------ 4. Report ------------------------------------------
-    log_stream() << "Loaded msreads loci:\n";
+    log_stream() << "Summarizing the loci ...\n";
     log_stream() << "  - Loci: " << loci_.size() << '\n';
-    log_stream() << "  - Co-assembled: " << assembled << " (" << contigs << " contigs)\n\n";
+    log_stream() << "  - Loci with a co-assembly: " << assembled << " (" << contigs << " contigs)\n\n";
 }
 
 // The contigs of the co-assembly of a locus: nodes coasm<locus>_<name>, P lines coasm<locus>.h<hap>tg<number>l
@@ -398,8 +398,8 @@ void GfaMsFix::place_coassemblies_() {
             }
         }
     }
-    log_stream() << "Relayed co-assembled contigs:\n";
-    log_stream() << "  - Relays: " << relays.size() << "\n\n";
+    log_stream() << "Joining overlapping co-assembled contigs ...\n";
+    log_stream() << "  - Joined contigs added: " << relays.size() << "\n\n";
     for (GfaPath& relay : relays) {
         path_of_[relay.name] = paths_.size();
         paths_.push_back(std::move(relay));
@@ -677,7 +677,7 @@ void GfaMsFix::remove_unused_(const std::vector<std::vector<uint32_t>>& vacated)
     rebuild_after_edits();
     log_stream() << "  - Nodes removed: " << removed << '\n';
     log_stream() << "  - Links removed: " << links << '\n';
-    log_stream() << "  - Sample backbone paths through them dropped: " << sample_backbones << "\n\n";
+    log_stream() << "  - Sample backbone paths dropped (they walked these nodes or links): " << sample_backbones << "\n\n";
     rebuild_component_paths();
 }
 

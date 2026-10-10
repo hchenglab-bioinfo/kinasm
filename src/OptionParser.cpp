@@ -38,7 +38,7 @@ static void validate_and_print(int argc, char** argv, AppConfig& cfg) {
     if (cfg.map.use_wfa) {
         ensure(cfg.global.kmerLen >= 1 && cfg.global.kmerLen <= 61, "k-mer length must be in [1,61] when using WFA");
     } else {
-        ensure(cfg.global.kmerLen > 0 && cfg.global.kmerLen <= 28, "k-mer length must be in [1,28] when using mm2");
+        ensure(cfg.global.kmerLen > 0 && cfg.global.kmerLen <= 28, "k-mer length must be in [1,28] when using minimap2");
     }
     ensure(cfg.global.minimizerW >= 1 && cfg.global.minimizerW < 256, "minimizer window must be in (0,256)");
     if (cfg.mode == ToolMode::collapse || cfg.mode == ToolMode::msfix || cfg.mode == ToolMode::gapfill || cfg.mode == ToolMode::deoverlap) {
@@ -313,7 +313,7 @@ static void validate_and_print(int argc, char** argv, AppConfig& cfg) {
             ensure(
                 std::any_of(cfg.msreads.map_files.begin(), cfg.msreads.map_files.end(), MsReadsOpts::is_reads_map) &&
                     !std::all_of(cfg.msreads.map_files.begin(), cfg.msreads.map_files.end(), MsReadsOpts::is_reads_map),
-                "-m/--map needs the collapse coordinate maps and <prefix>.reads.map"
+                "-m/--map needs the collapse coordinate maps and the <prefix>.<sample>.reads.map files"
             );
             ensure(
                 !cfg.msreads.prefix.empty(),
@@ -528,11 +528,11 @@ static void validate_and_print(int argc, char** argv, AppConfig& cfg) {
                     const auto& ez = cfg.ressit.enzymes[i];
                     ensure(
                         !ez.empty(),
-                        "empty enzyme spec found"
+                        "empty enzyme site found"
                     );
                     ensure(
                         (std::count(ez.begin(), ez.end(), '^') == 1),
-                        "enzyme spec must contain exactly one '^': " + ez
+                        "enzyme site must contain exactly one '^': " + ez
                     );
                 }
             }
@@ -935,11 +935,11 @@ static void validate_and_print(int argc, char** argv, AppConfig& cfg) {
                 const auto& ez = cfg.ressit.enzymes[i];
                 ensure(
                     !ez.empty(),
-                    "empty enzyme spec found"
+                    "empty enzyme site found"
                 );
                 ensure(
                     (std::count(ez.begin(), ez.end(), '^') == 1),
-                    "enzyme spec must contain exactly one '^': " + ez
+                    "enzyme site must contain exactly one '^': " + ez
                 );
             }
             break;
@@ -1046,8 +1046,9 @@ void help_collapse(char** argv, bool advanced) {
     hp.line("-p, --prefix", "STR", "output prefix [" + CollapseOpts().prefix + "]");
     hp.note(" * <prefix>.iterN.collapse.{gfa,noseq.gfa,map}");
     hp.note(" * CTG: also <prefix>.<sample>.collapse.{gfa,noseq.gfa,map}");
-    hp.note(" * CTG: <prefix>.reads.map links renamed contigs and unitigs of every sample to reads");
+    hp.note(" * CTG: <prefix>.<sample>.reads.map links the renamed contigs and unitigs of each sample to reads");
     hp.note(" * CTG: *.paf and *.all.paf hold the kept and all component alignments");
+    hp.line("--resume", "", "continue a stopped run from the step it stopped in");
 
     hp.blank();
 
@@ -1129,7 +1130,7 @@ void help_collapse(char** argv, bool advanced) {
         hp.line("--homo_extend", "INT", "extend paths by INT bp per round [" + format_size_arg_(BubbleOpts().homo_extend) + "]");
         hp.line("--homo_bits", "INT", "size of each path sketch in bits [" + std::to_string(BubbleOpts().homo_bits) + "]");
         hp.line("--homo_hashes", "INT", "hash functions per path sketch [" + std::to_string(BubbleOpts().homo_hashes) + "]");
-        hp.line("--ctg_anchor_cov", "FLOAT", "CTG: two contigs are homologous when their shared reads cover FLOAT of them [" + format_double_(CollapseOpts().ctg_anchor_coverage) + "]");
+        hp.line("--ctg_anchor_cov", "FLOAT", "CTG: two contigs are homologous when their shared reads cover FLOAT of either one [" + format_double_(CollapseOpts().ctg_anchor_coverage) + "]");
         hp.line("--ctg_short", "INT", "CTG: a contig shorter than INT bp merges with one partner at most; 0 disables [" + format_size_arg_(CollapseOpts().ctg_short_len) + "]");
         hp.line("--ctg_cov", "FLOAT", "CTG: merge two contig components when alignments span FLOAT of them [" + format_double_(CollapseOpts().ctg_min_coverage) + "]");
         hp.line("--ctg_end", "FLOAT", "CTG: end-to-end joins may overhang by at most FLOAT of the contig; 0 disables [" + format_double_(CollapseOpts().ctg_end_fraction) + "]");
@@ -1155,6 +1156,7 @@ AppConfig main_collapse(int argc, char** argv) {
     const struct option long_opts[] = {
         {"input",           required_argument, nullptr, 'i'},
         {"prefix",          required_argument, nullptr, 'p'},
+        {"resume",          no_argument,       nullptr, 1001},
 
         {"kmer",            required_argument, nullptr, 'k'},
         {"window",          required_argument, nullptr, 'w'},
@@ -1232,6 +1234,10 @@ AppConfig main_collapse(int argc, char** argv) {
             }
             case 'p': {
                 cfg.collapse.prefix = optarg;
+                break;
+            }
+            case 1001: {
+                cfg.collapse.resume = true;
                 break;
             }
             case 'k': {
@@ -1503,7 +1509,7 @@ void help_msreads(char** argv, bool advanced) {
     hp.section("Input/Output");
     hp.line("-g, --gfa", "FILE", "final graph from CTG-mode collapse");
     hp.line("-i, --input", "FILE", "collapse input table, to find the p_utg GFA of each sample");
-    hp.line("-m, --map", "FILE ...", "all .map files from collapse, including <prefix>.reads.map");
+    hp.line("-m, --map", "FILE ...", "all .map files from collapse, including the <prefix>.<sample>.reads.map files");
     hp.line("-p, --prefix", "STR", "output prefix [" + MsReadsOpts().prefix + "]");
     hp.note(" * <prefix>.msreads.loci.tsv: the regions found and their boundaries");
     hp.note(" * <prefix>.msreads.samples.tsv: where each sample and haplotype got the reads of each region");
@@ -1513,11 +1519,11 @@ void help_msreads(char** argv, bool advanced) {
     hp.blank();
 
     hp.section("Low-confidence search options");
-    hp.line("--min_haps", "INT|auto", "a node is weakly supported when fewer than INT haplotypes pass through it [auto]");
+    hp.line("--min_haps", "INT|auto", "a node has low support when fewer than INT haplotypes pass through it [auto]");
     hp.note(" * auto: 2 when the chromosome has 3-4 haplotypes, 3 when it has more; no search with 1-2");
     hp.line("--win", "INT", "each contig is checked in windows of INT bp [" + format_size_arg_(MsReadsOpts().win) + "]");
     hp.line("--step", "INT", "each window starts INT bp after the one before [" + format_size_arg_(MsReadsOpts().step) + "]");
-    hp.line("--frac", "FLOAT", "a window is low-confidence when weakly supported nodes make up at least FLOAT of it [" + format_double_(MsReadsOpts().frac) + "]");
+    hp.line("--frac", "FLOAT", "a window is low-confidence when low-support nodes make up at least FLOAT of it [" + format_double_(MsReadsOpts().frac) + "]");
 
     hp.blank();
 
@@ -2036,9 +2042,9 @@ void help_gapfill(char** argv, bool advanced) {
     hp.blank();
 
     hp.section("Misassembly options");
-    hp.line("--misasm_len", "INT", "check contig ends with at least INT bp of weak support [" + format_size_arg_(GapfillOpts().misasm_len) + "]");
+    hp.line("--misasm_len", "INT", "check contig ends with at least INT bp of low support [" + format_size_arg_(GapfillOpts().misasm_len) + "]");
     hp.line("--min_jaccard", "FLOAT", "move such an end to the one other component that covers FLOAT of it [" + format_double_(GapfillOpts().min_jaccard) + "]");
-    hp.line("--misasm_haps", "INT|auto", "a node has weak support when fewer than INT haplotypes pass it [auto]");
+    hp.line("--misasm_haps", "INT|auto", "a node has low support when fewer than INT haplotypes pass it [auto]");
     hp.note(" * auto: off for 1-2 haplotypes, 2 for 3-4, 3 for more");
     hp.line("--ctg_side", "INT", "the ends may also go to off-backbone contig stretches over INT bp; 0 disables [" + format_size_arg_(CollapseOpts().ctg_side_len) + "]");
 

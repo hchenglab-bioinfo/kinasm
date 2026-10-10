@@ -118,6 +118,16 @@ void run_collapse(int argc, char** argv, const std::string& command_line)
     };
 
     for (size_t iter = 0; iter < cfg.collapse.iterations; ++iter) {
+        const std::string iter_prefix = cfg.collapse.prefix + ".iter" + std::to_string(iter + 1);
+        const std::string iter_gfa = iter_prefix + ".collapse.gfa";
+        log_stream() << "Running collapse iteration " << (iter + 1) << "/" << cfg.collapse.iterations << " ...\n";
+        if (cfg.collapse.resume && GfaCtgCollapser::step_done(iter_prefix, cur_gfa_files.front())) {
+            log_stream() << "  - Reused from an earlier run (--resume): " << iter_gfa << "\n\n";
+            cur_gfa_files.assign(1, iter_gfa);
+            cur_gfa_names.assign(1, "");
+            continue;
+        }
+
         const int min_eq = iter_value(cfg.collapse.min_eqs, iter);
         const double min_jaccard = iter_value(cfg.collapse.min_jaccards, iter);
         const double min_match_ratio = iter_value(cfg.collapse.min_match_ratios, iter);
@@ -128,16 +138,11 @@ void run_collapse(int argc, char** argv, const std::string& command_line)
         const double diff_sim = iter_value(cfg.collapse.diff_sims, iter);
         const uint32_t diff_min_len = iter_value(cfg.collapse.diff_min_lens, iter);
 
-        log_stream() << "Collapse iteration " << (iter + 1) << "/" << cfg.collapse.iterations << " ...\n";
-        log_stream() << "  - min_eq       : " << format_size_arg_(min_eq) << "\n";
-        log_stream() << "  - min_jaccard  : " << format_double_(min_jaccard) << "\n";
-        log_stream() << "  - min_match    : " << format_double_(min_match_ratio) << "\n";
-        log_stream() << "  - min_ali_ratio: " << format_double_(min_ali_ratio) << "\n";
-        log_stream() << "  - same_sim     : " << format_double_(same_sim) << "\n";
-        log_stream() << "  - same_len     : " << format_size_arg_(same_min_len) << "\n";
-        log_stream() << "  - diff_src_len : " << format_size_arg_(diff_min_src) << "\n";
-        log_stream() << "  - diff_sim     : " << format_double_(diff_sim) << "\n";
-        log_stream() << "  - diff_len     : " << format_size_arg_(diff_min_len) << "\n\n";
+        log_stream() << "  - Alignment: --min_eq " << format_size_arg_(min_eq) << ", --min_jaccard " << format_double_(min_jaccard)
+                     << ", --min_match " << format_double_(min_match_ratio) << ", --min_ali_ratio " << format_double_(min_ali_ratio) << "\n";
+        log_stream() << "  - Homologous paths: --same_sim " << format_double_(same_sim) << ", --same_len " << format_size_arg_(same_min_len)
+                     << ", --diff_src_len " << format_size_arg_(diff_min_src) << ", --diff_sim " << format_double_(diff_sim)
+                     << ", --diff_len " << format_size_arg_(diff_min_len) << "\n\n";
 
         CollapseOpts round_options = collapse_options(
             cfg, min_jaccard, min_eq, min_match_ratio, min_ali_ratio
@@ -194,9 +199,8 @@ void run_collapse(int argc, char** argv, const std::string& command_line)
             G.disable_repeat_mask();
         }
 
-        const std::string iter_prefix = cfg.collapse.prefix + ".iter" + std::to_string(iter + 1);
-
-        G.collapse_homologous_seq(bubbles, homologous_paths, iter_prefix);
+        const std::string tmp_prefix = GfaCtgCollapser::start_step(iter_prefix);
+        G.collapse_homologous_seq(bubbles, homologous_paths, tmp_prefix);
         if (G.getNumPaths() > 0) G.rebuild_component_paths();
 
         if (ctg_mode && is_last_iter) {
@@ -205,14 +209,11 @@ void run_collapse(int argc, char** argv, const std::string& command_line)
             G.normalize_repeat_paths(cfg.collapse, std::move(repeat_bubble_options));
         }
 
-        const std::string iter_gfa = iter_prefix + ".collapse.gfa";
-        const std::string iter_noseq = iter_prefix + ".collapse.noseq.gfa";
-        const std::string iter_bubble_noseq = iter_prefix + ".bubbles.noseq.gfa";
-
         const bool write_paths = G.getNumPaths() > 0;
-        G.save_to_disk(iter_gfa, /*write_paths=*/write_paths, /*write_align=*/false, /*write_seq=*/true, command_line);
-        G.save_to_disk(iter_noseq, /*write_paths=*/write_paths, /*write_align=*/false, /*write_seq=*/false, command_line);
-        finder.save_bubble_as_gfa(iter_bubble_noseq, cfg.bubble.min_bubble_len, cfg.bubble.min_bubble_nodes, /*write_seq=*/false, command_line);
+        G.save_to_disk(tmp_prefix + ".collapse.gfa", /*write_paths=*/write_paths, /*write_align=*/false, /*write_seq=*/true, command_line);
+        G.save_to_disk(tmp_prefix + ".collapse.noseq.gfa", /*write_paths=*/write_paths, /*write_align=*/false, /*write_seq=*/false, command_line);
+        finder.save_bubble_as_gfa(tmp_prefix + ".bubbles.noseq.gfa", cfg.bubble.min_bubble_len, cfg.bubble.min_bubble_nodes, /*write_seq=*/false, command_line);
+        GfaCtgCollapser::finish_step(iter_prefix);
 
         cur_gfa_files.assign(1, iter_gfa);
 
@@ -310,7 +311,7 @@ void run_gapfill(int argc, char** argv, const std::string& command_line)
         for (const std::string& file : intermediate_gfas) {
             std::error_code error;
             std::filesystem::remove(file, error);
-            if (error) warning_stream() << "  ! Cannot remove intermediate GFA '" << file << "': " << error.message() << '\n';
+            if (error) warning_stream() << "  ! Cannot remove intermediate GFA " << file << ": " << error.message() << '\n';
         }
     };
 
@@ -327,11 +328,12 @@ void run_gapfill(int argc, char** argv, const std::string& command_line)
 
         if (misassemblies.empty()) {
             auto finder = find_gapfill_bubbles(preliminary);
-            preliminary.gapfill(finder->get_bubbles());
+            const size_t filled = preliminary.gapfill(finder->get_bubbles());
             const GfaGapfill::PrimaryPaths primary_paths = preliminary.save_samples(
                 cfg.gapfill.prefix, command_line
             );
             save_primary_outputs(preliminary, *finder, primary_paths);
+            preliminary.print_summary(filled);
             gapfill_complete = true;
         } else {
             const std::string ms_file = cfg.gapfill.prefix + ".gapfill.ms.gfa";
@@ -383,11 +385,12 @@ void run_gapfill(int argc, char** argv, const std::string& command_line)
         G.build_component_index(false);
         G.build_vertex_topological_index(false);
         auto finder = find_gapfill_bubbles(G);
-        G.gapfill(finder->get_bubbles());
+        const size_t filled = G.gapfill(finder->get_bubbles());
         const GfaGapfill::PrimaryPaths primary_paths = G.save_samples(
             cfg.gapfill.prefix, command_line
         );
         save_primary_outputs(G, *finder, primary_paths);
+        G.print_summary(filled);
     }
     cleanup_gapfill_intermediates();
 }
@@ -502,7 +505,6 @@ void run_deoverlap(int argc, char** argv, const std::string& command_line)
 
     G.set_opts(graph_alignment_options(cfg));
     G.load_from_GFA(cfg.collapse.gfaFiles, cfg.collapse.gfaNames);
-    G.print_graph_stats();
 
     G.deoverlap(cfg.collapse.prefix);
 

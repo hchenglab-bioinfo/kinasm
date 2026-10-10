@@ -85,7 +85,7 @@ liftasm collapse \
 
 This command first writes collapsed GFAs for each tissue, then writes the combined graph (`out.iter3.collapse.gfa` by default). CTG mode also saves raw and filtered component alignments, which is useful when checking how contigs were connected. To carry variants into the output, add the `vcf` header column and place each VCF on the same row as its sample; use `.` when a sample has no VCF.
 
-`out.reads.map` links the contig segments and unitigs of all samples to their reads, using the same names as the collapsed GFAs.
+`out.<sample>.reads.map` links the contig segments and unitigs of each sample to their reads, using the same names as the collapsed GFAs.
 
 ### Parameters users commonly change
 
@@ -102,12 +102,13 @@ This command first writes collapsed GFAs for each tissue, then writes the combin
 | `--ctg_min_len INT` `[2Mb]` | Minimum input contig length in CTG mode. | Lower when short contigs are important; `0` disables filtering. |
 | `--ctg_side INT` `[2Mb]` | Contig stretches longer than this that a component backbone misses (another haplotype that differs much) are aligned too. | Lower it to collapse shorter divergent stretches; `0` disables. |
 | `--anchor_only` | Align only shared-read anchors in CTG mode. | Use when full-contig alignment is unnecessary or too expensive. |
+| `--resume` | Continue a stopped run from the step it stopped in. | Rerun the same command with `--resume` added; finished steps are reused and the stopped one is redone. |
 
 For difficult repetitive graphs, `--repeat_mask MIN_LEN,MAX_PERIOD,MAX_MISMATCH` controls tandem-repeat detection. UTG mode masks repeat matches during alignment; CTG mode uses the final contig P-lines to normalize repeat-only bubbles. `--no_cx` disables complex-region filtering and can permit unreliable complex-graph merges.
 
 ## `msreads`: extract reads of low-confidence regions
 
-`msreads` uses the final CTG-mode graph to find gaps and low-confidence regions, and extracts the reads of every sample in each region from its unitigs, for local co-assembly. No low-confidence interval is kept where a gap lies, since the missing haplotype lowers the support of the others. Each region is bounded by its anchors, the nearest nodes shared by all haplotypes around it on its contigs. A region where some sample has all its haplotypes (one on a haploid chromosome) walking through both anchors needs no co-assembly: the loci table lists such samples in `complete`, and no reads are taken. `-m` takes all maps written by `collapse`, including `out.reads.map`.
+`msreads` uses the final CTG-mode graph to find gaps and low-confidence regions, and extracts the reads of every sample in each region from its unitigs, for local co-assembly. No low-confidence interval is kept where a gap lies, since the missing haplotype lowers the support of the others. Each region is bounded by its anchors, the nearest nodes shared by all haplotypes around it on its contigs. A region where some sample has all its haplotypes (one on a haploid chromosome) walking through both anchors needs no co-assembly: the loci table lists such samples in `complete`, and no reads are taken. `-m` takes all maps written by `collapse`, including the `out.<sample>.reads.map` files.
 
 ```bash
 liftasm msreads -t 16 -g out.iter3.collapse.gfa -i samples.ctg.tsv -m out.*.map
@@ -117,8 +118,8 @@ Outputs: `out.msreads.loci.tsv` (regions), `out.msreads.samples.tsv` (per sample
 
 | Option | What it controls |
 | --- | --- |
-| `--min_haps INT\|auto` `[auto]` | Low-confidence search: a node is weakly supported when fewer than this many haplotypes pass through it (auto: 2 for 3-4 haplotypes, 3 for more, no search for 1-2). |
-| `--win` `[50kb]`, `--step` `[10kb]`, `--frac` `[0.2]` | Low-confidence search: each contig is checked in windows of `--win` bp, one every `--step` bp; a window is low-confidence when weakly supported nodes make up at least `--frac` of it. |
+| `--min_haps INT\|auto` `[auto]` | Low-confidence search: a node has low support when fewer than this many haplotypes pass through it (auto: 2 for 3-4 haplotypes, 3 for more, no search for 1-2). |
+| `--win` `[50kb]`, `--step` `[10kb]`, `--frac` `[0.2]` | Low-confidence search: each contig is checked in windows of `--win` bp, one every `--step` bp; a window is low-confidence when low-support nodes make up at least `--frac` of it. |
 | `--min_contig INT` `[1Mb]` | Contigs shorter than this are left out; give `msfix` and `gapfill` the same value. |
 | `--flank INT` `[1Mb]` | A region that needs reads is widened on each side by this much sequence that all haplotypes share, so its co-assembly overlaps them. |
 | `--haploid_overlap FLOAT` `[0.5]` | Moves a chrX/chrY split over two haplotypes onto the longer one, renamed `<sample>.h<hap>mv<number>l` (`0` disables); give `msfix` the same value. |

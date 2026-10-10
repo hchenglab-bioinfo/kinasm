@@ -36,6 +36,11 @@ public:
 
     std::vector<std::string> build_ctg_graph(const CollapseOpts& options) const;
 
+    // A collapse step writes into <prefix>.tmp/ and moves its files out when it ends; --resume reuses the finished steps
+    static std::string start_step(const std::string& prefix);
+    static void finish_step(const std::string& prefix);
+    static bool step_done(const std::string& prefix, const std::string& previous_file);
+
     void rebuild_component_paths();
 
     // Normalize repeat-only bubbles from the final contig P-lines.
@@ -154,7 +159,7 @@ private:
         bool reverse{false};
     };
     void collect_read_placements_(const std::string& utg_file, const std::string& name_prefix, std::vector<ReadPlacement>& rows) const;
-    static void save_read_map_(std::vector<ReadPlacement>& rows, const std::string& file);
+    static void save_read_map_(std::vector<ReadPlacement> rows, const std::string& file);
     
     std::vector<Anchor> collect_unique_shared_anchors_() const;
     std::vector<AnchorBlock> build_anchor_blocks_(std::vector<Anchor> anchors) const;

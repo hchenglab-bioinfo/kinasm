@@ -145,7 +145,7 @@ private:
     // reads.map rows of one sample: contig -> (normalized read name, span on the contig); the read id is set
     // once the sample's unitig reads are loaded
     using ContigRows = std::unordered_map<std::string, std::vector<std::pair<std::string, Placement>>>;
-    std::vector<ContigRows> contig_rows_;  // sample -> its rows of <prefix>.reads.map
+    std::vector<ContigRows> contig_rows_;  // sample -> its rows of <prefix>.<sample>.reads.map
     coordmap::CoordMap maps_;  // the other -m files
 
     // ================================================= Loci =================================================

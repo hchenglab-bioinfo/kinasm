@@ -51,7 +51,7 @@ heart     heart.p_utg.gfa      heart.hap1.p_ctg.gfa         heart.hap2.p_ctg.gfa
 liftasm collapse -t 16 -i samples.ctg.tsv
 ```
 
-The merged graph is `out.iter3.collapse.gfa`, from the last of three rounds. The `out.*.map` files link it to the input contigs. `collapse` can need about 5 GB of memory per thread.
+The merged graph is `out.iter3.collapse.gfa`, from the last of three rounds. The `out.*.map` files link it to the input contigs, and `out.<sample>.reads.map` to the reads. `collapse` can need about 5 GB of memory per thread.
 
 ### 2. Find the regions to re-assemble
 

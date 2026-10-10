@@ -2,6 +2,16 @@
 
 Main work of this branch (v0.1.3 to v0.2): `collapse` gains CTG mode, which collapses the hap1/hap2 contigs of every sample into one graph. `msreads` then extracts the reads of the low-confidence and gap regions, the user co-assembles them, `msfix` brings the co-assemblies into the graph, and `gapfill` fills the contig gaps.
 
+## v0.2-r41 (2026-10-09)
+
+### Added
+
+- `collapse --resume` continues a stopped run from the step it stopped in. Each step (a sample, the sample merge, an iteration) writes its files in a `<prefix>.<step>.tmp/` folder and moves them out when it finishes.
+
+### Changed
+
+- `collapse` writes the read placements of each sample to `out.<sample>.reads.map`. Before, all samples went into one `out.reads.map`.
+
 ## v0.2-r40 (2026-10-06)
 
 ### Changed

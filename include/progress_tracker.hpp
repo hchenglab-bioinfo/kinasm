@@ -34,10 +34,10 @@ Usage:
    tracker.finish(); // print final processed count
 
    Example output:
-   [M::check_prog::8.0014*1.72]   # 1000 items
-   [M::check_prog::8.0014*1.72]   # 2000 items
+   [M::check_prog::8.0014*1.72]   # 1000 done
+   [M::check_prog::8.0014*1.72]   # 2000 done
    ...
-   [M::check_prog::8.0014*1.72]   # processed 5234 items (done)
+   [M::check_prog::8.0014*1.72]   # all 5234 done
 */
 
 class ProgressTracker {
@@ -98,7 +98,7 @@ public:
                 finished_printed_ = true;
             }
         } else {  // Mode::Step
-            log_stream() << "  # processed " << processed_ << " items (done)\n";
+            log_stream() << "  # all " << processed_ << " done\n";
             finished_printed_ = true;
         }
     }
@@ -133,7 +133,7 @@ private:
         } else {  // Mode::Step
             if (step_count_ == 0) return;
             if (processed_ >= next_count_ && !finished_printed_) {
-                log_stream() << "  # processed " << processed_ << " items\n";
+                log_stream() << "  # " << processed_ << " done\n";
                 next_count_ += step_count_;
             }
         }

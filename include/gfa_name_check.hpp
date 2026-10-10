@@ -45,7 +45,7 @@ public:
         const std::string& filename = ""
     ) {
         if (!seen_raw_segment_names_.insert(raw_name).second) {
-            std::string msg = "Duplicate raw segment name '" + raw_name + "'";
+            std::string msg = "Duplicate segment name '" + raw_name + "'";
             if (!filename.empty()) msg += " in file '" + filename + "'";
             error_stream() << msg << "\n";
             std::exit(1);
@@ -157,11 +157,11 @@ public:
             return;
         }
 
-        log_stream() << "Renaming segments ...\n";
-        print_one_log_("Fixed segment names: replaced invalid characters (':', ';', '-', '+') with '_'", stats_.invalid_reserved_total, stats_.invalid_reserved_examples);
-        print_one_log_("Fixed segment names: replaced trailing '+' or '-' with '_'", stats_.trailing_sign_total, stats_.trailing_sign_examples);
-        print_one_log_("Fixed segment names: renamed duplicates by adding numeric suffix", stats_.duplicate_total, stats_.duplicate_examples);
-        print_one_log_("Namespaced all segment names", stats_.namespace_total, stats_.namespace_examples);
+        log_stream() << "Renaming nodes ...\n";
+        print_one_log_("Changed ':', ';', '-' and '+' to '_' in node names", stats_.invalid_reserved_total, stats_.invalid_reserved_examples);
+        print_one_log_("Changed a trailing '+' or '-' to '_' in node names", stats_.trailing_sign_total, stats_.trailing_sign_examples);
+        print_one_log_("Added a number suffix to duplicate node names", stats_.duplicate_total, stats_.duplicate_examples);
+        print_one_log_("Added the sample name in front of node names", stats_.namespace_total, stats_.namespace_examples);
         std::cerr << std::endl;
     }
 
@@ -345,12 +345,12 @@ private:
     ) const {
         if (total == 0) return;
 
-        warning_stream() << "    ! " << title << ": " << total << "\n";
+        warning_stream() << "  ! " << title << ": " << total << "\n";
         for (const auto& kv : ex) {
-            warning_stream() << "      ! " << kv.first << " -> " << kv.second << "\n";
+            warning_stream() << "  !   " << kv.first << " -> " << kv.second << "\n";
         }
         if (total > ex.size()) {
-            warning_stream() << "      ! ... (" << (total - ex.size()) << " more)\n";
+            warning_stream() << "  !   ... (" << (total - ex.size()) << " more)\n";
         }
     }
 };

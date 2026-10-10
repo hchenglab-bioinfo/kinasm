@@ -68,7 +68,7 @@ static inline std::pair<uint32_t,uint32_t> w_overlap_pos_(uint32_t Lseg, uint32_
 
 // ------------------------------------------------ GFA deoverlapper ------------------------------------------------
 void GfaDeoverlapper::prune_overlaps_() {
-    log_stream() << "Detecting complementary edges with inconsistent overlap lengths ...\n";
+    log_stream() << "Checking that links between the same two nodes agree on overlap length ...\n";
 
     struct ComplementaryOverlapInfo {
         uint32_t forward_len{0};
@@ -137,7 +137,7 @@ void GfaDeoverlapper::prune_overlaps_() {
     {
         std::vector<std::pair<uint64_t, ComplementaryOverlapInfo> > mismatches(comp_overlap_map.begin(), comp_overlap_map.end());
         std::sort(mismatches.begin(), mismatches.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
-        warning_stream() << "  ! Total edges with unequal overlap: " << mismatches.size() << "\n\n";
+        log_stream() << "  - Node pairs whose links disagree on overlap length: " << mismatches.size() << " (shorter-overlap links removed)\n\n";
     }
 }
 
@@ -426,7 +426,7 @@ std::vector<GfaDeoverlapper::MmWfaHit> GfaDeoverlapper::align_short_mm2_(
 
     mm_set_opt(nullptr, &ipt, &opt);
     if (mm_set_opt("sr", &ipt, &opt) < 0) {
-        error_stream() << "Invalid mm2 preset: sr" << "\n";
+        error_stream() << "Invalid minimap2 preset: sr" << "\n";
         std::exit(1);
     }
 
@@ -520,7 +520,7 @@ std::vector<GfaDeoverlapper::MmWfaHit> GfaDeoverlapper::align_mm2_(
 
     mm_set_opt(nullptr, &ipt, &opt);
     if (mm_set_opt(params_.mm2_preset.c_str(), &ipt, &opt) < 0) {
-        error_stream() << "Invalid mm2 preset: " << params_.mm2_preset << "\n";
+        error_stream() << "Invalid minimap2 preset: " << params_.mm2_preset << "\n";
         std::exit(1);
     }
 
@@ -606,12 +606,12 @@ std::vector<GfaDeoverlapper::BubbleAlignment> GfaDeoverlapper::align_and_pack_(
     if (v_name == w_name) { return outs; }
 
     if (v_seq_slice.empty() || v_seq_slice == "*") {
-        error_stream() << "Empty/unknown sequence for " << v_name << "\n";
+        error_stream() << "Node " << v_name << " has no sequence\n";
         std::exit(1);
     }
 
     if (w_seq_slice.empty() || w_seq_slice == "*") {
-        error_stream() << "Empty/unknown sequence for " << w_name << "\n";
+        error_stream() << "Node " << w_name << " has no sequence\n";
         std::exit(1);
     }
 
@@ -713,7 +713,6 @@ std::vector<GfaDeoverlapper::BubbleAlignment> GfaDeoverlapper::align_and_pack_(
 
 
 void GfaDeoverlapper::initialize_cuts_() {
-    log_stream() << "Initializing cut points ...\n" << "\n";
 
     const uint32_t orig_seg_n = static_cast<uint32_t>(nodes_.size());
 
@@ -726,7 +725,7 @@ void GfaDeoverlapper::initialize_cuts_() {
 
 
 void GfaDeoverlapper::overlaps_align_() {
-    log_stream() << "Aligning edge overlaps ...\n";
+    log_stream() << "Aligning the overlaps of linked nodes ...\n";
 
     using namespace wfa;  // WFAlignerGapAffine
 
@@ -786,10 +785,10 @@ void GfaDeoverlapper::overlaps_align_() {
         std::string w_seq_slice = slice_seq_or_star_(nodes_, w_seg_id, wb, we, w_rev);
 
         if (v_seq_slice == "*" || w_seq_slice == "*" || v_seq_slice.empty() || w_seq_slice.empty()) {
-            warning_stream() << "  ! Overlap sequences unknown (\"*\"): "
-                        << v_name << "(" << vb << "-" << ve << (v_rev?":-":":+") << ") vs "
-                        << w_name << "(" << wb << "-" << we << (w_rev?":-":":+") << "), len=" << L
-                        << "\n";
+            warning_stream() << "  ! No sequence for the overlap of "
+                        << v_name << ":" << vb << "-" << ve << (v_rev?"-":"+") << " and "
+                        << w_name << ":" << wb << "-" << we << (w_rev?"-":"+") << " (" << L
+                        << " bp); not aligned\n";
             continue;
         }
 
@@ -819,7 +818,7 @@ void GfaDeoverlapper::overlaps_align_() {
 
     pool.stop();
 
-    log_stream() << "  - Total alignments produced: " << bubble_aligns_.size() << "\n" << "\n";
+    log_stream() << "  - Alignments: " << bubble_aligns_.size() << "\n" << "\n";
 }
 
 void GfaDeoverlapper::dedup_aligns_(size_t begin)
@@ -843,9 +842,9 @@ void GfaDeoverlapper::dedup_aligns_(size_t begin)
         kept.emplace_back(std::move(bubble_aligns_[i]));
     }
 
-    log_stream() << "Deduplicating alignments ..." << "\n";
-    log_stream() << "  - Number of alignments: " << n_aln << "\n";
-    log_stream() << "  - Deduplication start: " << begin << "\n";
+    log_stream() << "Removing duplicate alignments ..." << "\n";
+    log_stream() << "  - Alignments: " << n_aln << "\n";
+    log_stream() << "  - Link overlap alignments (not checked): " << begin << "\n";
 
     std::vector<CandidateBatch> batches;
     std::unordered_map<int32_t, size_t> batch_of;
@@ -948,13 +947,13 @@ void GfaDeoverlapper::dedup_aligns_(size_t begin)
 
     bubble_aligns_ = std::move(kept);
 
-    log_stream() << "  - Overlapping alignments removed: " << rejected_alignments << "\n";
-    log_stream() << "  - Candidates fully removed: " << rejected_batches << "\n";
-    log_stream() << "  - Number of alignments after deduplication: " << bubble_aligns_.size() << "\n\n";
+    log_stream() << "  - Alignments removed (overlap a kept one on both nodes): " << rejected_alignments << "\n";
+    log_stream() << "  - Bubbles, path sets or contigs left with no alignment: " << rejected_batches << "\n";
+    log_stream() << "  - Alignments kept: " << bubble_aligns_.size() << "\n\n";
 }
 
 std::vector<std::vector<size_t>> GfaDeoverlapper::build_align_groups_() const {
-    log_stream() << "Grouping alignments by segment overlaps ...\n";
+    log_stream() << "Grouping nodes joined by alignments ...\n";
 
     const uint32_t nseg = static_cast<uint32_t>(cuts_.size());
 
@@ -1009,7 +1008,7 @@ std::vector<std::vector<size_t>> GfaDeoverlapper::build_align_groups_() const {
         }
     }
 
-    log_stream() << "  - Total groups generated: " << groups.size() << "\n" << "\n";
+    log_stream() << "  - Groups of aligned nodes: " << groups.size() << "\n" << "\n";
 
     return groups;
 }
@@ -1108,12 +1107,12 @@ bool GfaDeoverlapper::add_cuts_from_one_alignment_(const BubbleAlignment& align)
                 break;
 
             default:
-                warning_stream() << "  ! Unknown CIGAR op: " << op.op << "\n";
+                warning_stream() << "  ! Unknown CIGAR operation: " << op.op << "\n";
                 break;
         }
 
         if (pos_a > len_a || pos_b > len_b) {
-            warning_stream() << "  ! CIGAR stepping overflow: pos_a=" << pos_a << " len_a=" << len_a << " pos_b=" << pos_b << " len_b=" << len_b << "\n";
+            warning_stream() << "  ! Alignment runs past a node end (at " << pos_a << " of " << len_a << " bp and " << pos_b << " of " << len_b << " bp); rest skipped\n";
             break;
         }
     }
@@ -1299,15 +1298,15 @@ uint64_t GfaDeoverlapper::propagate_cuts_run_(const std::vector<size_t>& group) 
                         break;
 
                     default:
-                        warning_stream() << "  ! Unknown CIGAR op: " << op.op << "\n";
+                        warning_stream() << "  ! Unknown CIGAR operation: " << op.op << "\n";
                         break;
                 }
 
                 if (pos_a > len_a || pos_b > len_b) {
                     warning_stream()
-                        << "  ! CIGAR stepping overflow: pos_a=" << pos_a
-                        << " len_a=" << len_a << " pos_b=" << pos_b
-                        << " len_b=" << len_b << "\n";
+                        << "  ! Alignment runs past a node end (at " << pos_a
+                        << " of " << len_a << " bp and " << pos_b
+                        << " of " << len_b << " bp); rest skipped\n";
                     break;
                 }
             }
@@ -1428,7 +1427,7 @@ std::pair<uint64_t, uint64_t> GfaDeoverlapper::build_propagate_prune_cuts_run_(c
 }
 
 void GfaDeoverlapper::build_propagate_prune_cuts_(const std::vector<std::vector<size_t>>& groups) {
-    log_stream() << "Building, propagating, and pruning cut points ...\n";
+    log_stream() << "Placing cut points where nodes are split so aligned sequence can be shared ...\n";
 
     if (bubble_aligns_.empty()) {
         for (uint32_t s = 0; s < cuts_.size(); ++s) {
@@ -1437,7 +1436,7 @@ void GfaDeoverlapper::build_propagate_prune_cuts_(const std::vector<std::vector<
             if (C.back() != nodes_[s].length) C.push_back(nodes_[s].length);
         }
 
-        log_stream() << "  - Cut point processing completed.\n\n";
+        log_stream() << "  - Cut point updates from alignments: 0\n\n";
         return;
     }
 
@@ -1470,8 +1469,8 @@ void GfaDeoverlapper::build_propagate_prune_cuts_(const std::vector<std::vector<
 
     normalize_all_cuts_();
 
-    log_stream() << "  - Alignments with cut changes: " << total_changed << "\n";
-    log_stream() << "  - Removed abnormal cut points: " << total_removed << "\n\n";
+    log_stream() << "  - Cut point updates from alignments: " << total_changed << "\n";
+    log_stream() << "  - Cut points dropped between many short intervals (--abnormal_cut): " << total_removed << "\n\n";
 }
 
 
@@ -1897,10 +1896,10 @@ void GfaDeoverlapper::record_rulemap(
         }
 
         if (leaf_end_idx <= leaf_beg_idx) {
-            warning_stream() << "Unexpected index detected!\n";
-            warning_stream() << "  - trunk_offset=" << trunk_beg_off << " - " << trunk_end_off << "\n";
-            warning_stream() << "  - leaf_idx=" << leaf_beg_idx << " - " << leaf_end_idx << "\n";
-            std::string log_tmp = "  - leaf_offsets=(";
+            warning_stream() << "  ! Cut points of two aligned nodes do not line up; one stretch is not merged\n";
+            warning_stream() << "  !   Offsets on the merged node: " << trunk_beg_off << " - " << trunk_end_off << "\n";
+            warning_stream() << "  !   Cut point indexes on the kept node: " << leaf_beg_idx << " - " << leaf_end_idx << "\n";
+            std::string log_tmp = "  !   Cut point offsets on the kept node: (";
             for (size_t i = 0; i < leaf_offsets.size(); i++) {
                 log_tmp += std::to_string(leaf_offsets[i]);
                 if (i + 1 < leaf_offsets.size()) log_tmp += ", ";
@@ -1951,7 +1950,7 @@ void GfaDeoverlapper::record_rulemap(
             const auto& exist_segs = it_rule->second;
 
             if (exist_segs.size() == 0 || leaf_segs.size() == 0) {
-                error_stream() << "Empty segs detected!\n";
+                error_stream() << "Empty merge between aligned nodes\n";
                 error_stream() << "  - Edge: " << v_name << "(" << v_seg_id << ",rev=" << v_is_rev << ") <-> " << w_name << "(" << w_seg_id << ",rev=" << w_is_rev << ")\n";
 
                 std::string log_tmp;
@@ -2323,15 +2322,15 @@ SegReplace::RuleMap GfaDeoverlapper::build_rulemap_run_(
                     break;
 
                 default:
-                    warning_stream() << "  - Unknown CIGAR op: " << op.op << "\n";
+                    warning_stream() << "  ! Unknown CIGAR operation: " << op.op << "\n";
                     break;
             }
 
             if (pos_a > len_a || pos_b > len_b) {
-                warning_stream() 
-                    << "  - CIGAR stepping overflow: pos_a=" << pos_a
-                    << " len_a=" << len_a << " pos_b=" << pos_b
-                    << " len_b=" << len_b << "\n";
+                warning_stream()
+                    << "  ! Alignment runs past a node end (at " << pos_a
+                    << " of " << len_a << " bp and " << pos_b
+                    << " of " << len_b << " bp); rest skipped\n";
                 break;
             }
         }
@@ -2342,11 +2341,11 @@ SegReplace::RuleMap GfaDeoverlapper::build_rulemap_run_(
 
 
 void GfaDeoverlapper::build_rulemap_(const std::vector<std::vector<size_t>>& groups) {
-    log_stream() << "Building replacement rules from alignments ...\n";
+    log_stream() << "Listing aligned intervals to merge ...\n";
 
     rulemap_.clear();
     if (bubble_aligns_.empty()) {
-        log_stream() << "  - Total rules generated: 0\n\n";
+        log_stream() << "  - Intervals to merge: 0\n\n";
         return;
     }
 
@@ -2371,23 +2370,23 @@ void GfaDeoverlapper::build_rulemap_(const std::vector<std::vector<size_t>>& gro
 
     normalize_all_cuts_();
 
-    log_stream() << "  - Total rules generated: " << rulemap_.size() << "\n\n";
+    log_stream() << "  - Intervals to merge: " << rulemap_.size() << "\n\n";
 }
 
 SegReplace::Expander GfaDeoverlapper::build_SegReplace_()
 {
-    log_stream() << "Building segment replacement rules ...\n";
+    log_stream() << "Passing merges on to further aligned sequences (--min_trans_len) ...\n";
 
     SegReplace::Expander ex(rulemap_, getAllSegmentNames(), params_.min_trans_len);
     ex.build_index();
 
     const size_t raw_rules = ex.index_view().size();
-    log_stream() << "  - Raw expanded rules: " << raw_rules << "\n";
+    log_stream() << "  - Merges after passing on: " << raw_rules << "\n";
 
     const size_t removed_nonmonotonic = ex.filter_nonmonotonic_index();
 
-    log_stream() << "  - Removed non-monotonic rules: " << removed_nonmonotonic << "\n";
-    log_stream() << "  - Final rules: " << ex.index_view().size() << "\n\n";
+    log_stream() << "  - Merges dropped (would reorder or flip sequence): " << removed_nonmonotonic << "\n";
+    log_stream() << "  - Merges kept: " << ex.index_view().size() << "\n\n";
 
     if (DEBUG_ENABLED) ex.print_index();
     if (DEBUG_ENABLED) rulemap_verify(nodes_, ex.index_view());
@@ -2437,7 +2436,7 @@ void GfaDeoverlapper::rewrite_paths_(const SegReplace::Expander& expander) {
                 for (SegReplace::Seg interval : expander.query(piece)) {
                     const uint32_t mapped = materialized_segment_(interval);
                     if (mapped == UINT32_MAX || mapped >= nodes_.size() || nodes_[mapped].deleted) {
-                        error_stream() << "Path replacement was not materialized for segment '" << nodes_[sid].name << "'\n";
+                        error_stream() << "Could not rewrite the paths through node " << nodes_[sid].name << "\n";
                         std::exit(1);
                     }
                     const bool reverse = SegReplace::Interval::is_reverse(interval);
@@ -2573,10 +2572,10 @@ bool GfaDeoverlapper::prefer_v_as_leaf_(uint32_t v_seg_id, uint32_t w_seg_id, bo
 
     // by name
     if (v_seg_id >= nodes_.size() || w_seg_id >= nodes_.size()) {
-        error_stream() << "Invalid segment IDs provided: " 
-                    << v_seg_id << ", " << w_seg_id 
-                    << ". Segment ID exceeds current node list size (" 
-                    << nodes_.size() << ").\n";
+        error_stream() << "Invalid node ids: "
+                    << v_seg_id << ", " << w_seg_id
+                    << " (the graph has "
+                    << nodes_.size() << " nodes)\n";
         std::exit(1);
     }
     const std::string& vn = nodes_[v_seg_id].name;
@@ -2731,7 +2730,7 @@ GfaDeoverlapExpandRewirer::GfaDeoverlapExpandRewirer(
 ) : graph_(graph), expander_(expander) {}
 
 void GfaDeoverlapExpandRewirer::run() {
-    log_stream() << "Expanding segments and rewiring edges ...\n";
+    log_stream() << "Splitting nodes at cut points and merging aligned intervals ...\n";
 
     seen_edges_.reserve(graph_.arcs_.size() * 2 + 1);
     seen_edges_.max_load_factor(0.7f);
@@ -2744,9 +2743,9 @@ void GfaDeoverlapExpandRewirer::run() {
     rewire_existing_edges_();
     replace_graph_edges_();
 
-    log_stream() << "  - Local replacement pieces reverted: " << reverted_piece_count_ << "\n";
-    log_stream() << "  - New nodes added: " << new_node_count_ << "\n";
-    log_stream() << "  - New edges added: " << new_edge_count_ << "\n" << "\n";
+    log_stream() << "  - Merges undone (would use the same sequence twice nearby): " << reverted_piece_count_ << "\n";
+    log_stream() << "  - Nodes added: " << new_node_count_ << "\n";
+    log_stream() << "  - Links added: " << new_edge_count_ << "\n" << "\n";
 }
 
 void GfaDeoverlapExpandRewirer::build_active_degree_() {
@@ -2925,7 +2924,7 @@ void GfaDeoverlapExpandRewirer::rewire_existing_edges_() {
         const std::string& w_name = graph_.nodes_[w_seg_id].name;
 
         if (arc.ov != arc.ow) {
-            error_stream() << "Overlap values are not equal for " << v_name << " and " << w_name << "\n";
+            error_stream() << "The link between " << v_name << " and " << w_name << " has a different overlap length on each node\n";
             std::exit(1);
         }
 
@@ -3193,7 +3192,7 @@ bool GfaDeoverlapExpandRewirer::mark_piece_original_(SegReplace::Seg piece) {
 
 std::vector<uint32_t> GfaDeoverlapExpandRewirer::materialize_chain_(const Chain_& chain) {
     if (chain.expansion.size() != chain.sample_ids.size() || chain.expansion.size() != chain.variant_tags.size()) {
-        error_stream() << "metadata size mismatch with node expansion\n";
+        error_stream() << "Sample and variant tags do not match the merged nodes\n";
         std::exit(1);
     }
 
@@ -3218,7 +3217,7 @@ uint32_t GfaDeoverlapExpandRewirer::materialize_segment_(
     const uint32_t original_sid = static_cast<uint32_t>(SegReplace::Interval::seg_id(s));
 
     if (original_sid >= graph_.nodes_.size()) {
-        error_stream() << "Invalid replacement segment id: " << original_sid << "\n";
+        error_stream() << "Invalid node id in a merge: " << original_sid << "\n";
         std::exit(1);
     }
 
@@ -3290,7 +3289,7 @@ void GfaDeoverlapper::expand_and_rewire_edges_(
 }
 
 void GfaDeoverlapper::remove_unused_nodes_() {
-    log_stream() << "Removing unused nodes ...\n";
+    log_stream() << "Removing nodes left without links ...\n";
 
     std::vector<bool> used(nodes_.size(), false);
 
@@ -3316,13 +3315,13 @@ void GfaDeoverlapper::remove_unused_nodes_() {
 
     rebuild_after_edits();
 
-    log_stream() << "  - Removed " << removed_num << " unused nodes.\n" << "\n";
+    log_stream() << "  - Nodes removed: " << removed_num << "\n" << "\n";
 }
 
 
 // Main process
 void GfaDeoverlapper::deoverlap(const std::string& prefix) {
-    log_stream() << "Normalizing overlapping GFA to non-overlapping GFA ...\n\n";
+    log_stream() << "Removing the overlaps between linked nodes ...\n\n";
     
     finalize_();
     prune_overlaps_();
@@ -3339,6 +3338,4 @@ void GfaDeoverlapper::deoverlap(const std::string& prefix) {
     ex.save_map(prefix + ".deoverlap.map");
     expand_and_rewire_edges_(ex);
     remove_unused_nodes_();
-
-    log_stream() << "Finished normalizing to non-overlapping GFA.\n" << "\n";
 }

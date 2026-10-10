@@ -42,8 +42,9 @@ static inline void write_one_map(std::ostream& out, const std::string& unitig, u
 static inline void gfa_to_map(std::vector<std::string> gfaFiles, std::ostream& out) {
     log_stream() << "Converting GFA alignments to map format ..." << "\n";
     for (const auto& gfaFile : gfaFiles) {
-        log_stream() << "  - " << gfaFile << "\n";
+        log_stream() << "  - Input GFA: " << gfaFile << "\n";
     }
+    std::cerr << '\n';
 
     GfaGraph g; g.load_from_GFA(gfaFiles);
     const auto& aligns = g.getAlignments();
@@ -140,9 +141,9 @@ static inline bool keep_paf_record(const paf::Record& r, bool primary_only, uint
 }
 
 static inline void paf_to_map(const std::vector<std::string>& pafFiles, std::ostream& out, bool primary_only, uint32_t min_ali_len, int min_mapq) {
-    log_stream() << "Converting PAF to map format ..." << "\n";
+    log_stream() << "Converting PAF alignments to map format ..." << "\n";
     for (const auto& pafFile : pafFiles) {
-        log_stream() << "  - " << pafFile << "\n";
+        log_stream() << "  - Input PAF: " << pafFile << "\n";
         paf::Reader rd(pafFile);
         paf::Record r;
         while (rd.next(r)) {
@@ -151,6 +152,7 @@ static inline void paf_to_map(const std::vector<std::string>& pafFiles, std::ost
             paf_emit_match_blocks(r, out);
         }
     }
+    std::cerr << '\n';
 }
 
 static inline void file_to_map_auto(const File2mapOpts& params) {

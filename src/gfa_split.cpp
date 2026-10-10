@@ -146,7 +146,7 @@ uint32_t GfaSplitter::split_by_components(
 ) {
     build_component_index(skip_comp);
 
-    log_stream() << "Splitting graph into components and writing to disk ...\n";
+    log_stream() << "Splitting the graph into one GFA per component ...\n";
 
     std::unordered_set<uint32_t> comps;
     comps.reserve(nodes_.size());

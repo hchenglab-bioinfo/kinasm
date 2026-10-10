@@ -62,6 +62,7 @@ struct CollapseOpts {
     std::vector<std::string> gfaFiles;
     std::vector<std::string> gfaNames;
     std::string prefix = "out";  // output file prefix
+    bool resume = false;  // reuse the steps a stopped run finished
 
     // De-overlap alignment and filtering
     std::string mm2_preset = "asm5";
@@ -117,7 +118,7 @@ struct MsReadsOpts {
     std::string gfa_file;  // final contig-mode collapse GFA
     std::string config_file;  // collapse input table; only the sample and utg columns are used
     CollapseConfig input;
-    std::vector<std::string> map_files;  // every .map written by collapse, including <prefix>.reads.map
+    std::vector<std::string> map_files;  // every .map written by collapse, including the <prefix>.<sample>.reads.map files
     std::string prefix = "out";
 
     // interval detection

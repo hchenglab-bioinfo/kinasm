@@ -14,15 +14,15 @@ Interval::u128 Interval::pack(
     uint64_t chrId, uint32_t beg, uint32_t end, bool strand
 ) {
     if (chrId >= (1ULL << 63)){
-        error_stream() << "chr id out of range (< 2^63 required)\n";
+        error_stream() << "Node id out of range (must be below 2^63)\n";
         std::exit(1);
     }
     if (beg > 0xFFFFFFFFu || end > 0xFFFFFFFFu) {
-        error_stream() << "pos out of range (<= 2^32-1 required)\n";
+        error_stream() << "Position out of range (must be at most 2^32-1)\n";
         std::exit(1);
     }
     if (beg >= end) {
-        error_stream() << "Invalid range: chrId=" << chrId << " beg=" << beg << " end=" << end << "\n";
+        error_stream() << "Invalid interval on node " << chrId << ": " << beg << "-" << end << "\n";
         std::exit(1);
     }
 

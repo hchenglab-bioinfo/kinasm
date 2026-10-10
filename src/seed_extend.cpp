@@ -421,9 +421,9 @@ std::vector<FragAlign> extend_chain_wfa(
 
             // Check coordinates
             if (t.r_beg > t.r_end || t.q_beg > t.q_end) {
-                error_stream() << "Invalid fragment coordinates for " << read_name << " and " << ref_name << ": "
-                    << "ref=[" << t.r_beg << ", " << t.r_end << ") "
-                    << "qry=[" << t.q_beg << ", " << t.q_end << ")\n";
+                error_stream() << "Invalid alignment gap for read " << read_name << " on " << ref_name << ": "
+                    << "reference [" << t.r_beg << ", " << t.r_end << "), "
+                    << "read [" << t.q_beg << ", " << t.q_end << ")\n";
                 exit(1);
             } else if (t.r_beg == t.r_end && t.q_end > t.q_beg) {  // Insertion
                 t.align_success = true;

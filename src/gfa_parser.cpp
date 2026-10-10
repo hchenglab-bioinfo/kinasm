@@ -176,7 +176,7 @@ void GfaGraph::load_from_GFA(
     const bool has_cross_input_duplicate = filenames.size() > 1 && input_segment_names_need_namespace_(filenames, duplicate_groups);
     const bool namespace_all = has_cross_input_duplicate;
     if (has_cross_input_duplicate) {
-        warning_stream() << "Duplicate segment names found across input " << (duplicate_groups.empty() ? "files" : "samples") << "; adding the sample name to every segment name\n\n";
+        warning_stream() << "  ! The same node names appear in several input " << (duplicate_groups.empty() ? "files" : "samples") << "; adding the sample name in front of every node name\n\n";
     }
 
     std::vector<gfa_name_check::FileRenamePlan> plans;
@@ -193,7 +193,7 @@ void GfaGraph::load_from_GFA(
         const uint32_t group = duplicate_groups.empty() ? file_id : duplicate_groups[file_id];
         const auto [group_it, prefix_inserted] = namespace_groups.emplace(namespace_name, group);
         if (namespace_all && !prefix_inserted && group_it->second != group) {
-            error_stream() << "Sample names produce the same namespace after normalization: '" << namespace_name << "'\n";
+            error_stream() << "Two sample names give the same node name prefix after replacing ':', ';', '-' and '+' with '_': '" << namespace_name << "'\n";
             std::exit(1);
         }
 
@@ -243,7 +243,7 @@ void GfaGraph::load_from_GFA(
         const uint32_t source_id = static_cast<uint32_t>(i);
         const std::string sample_name = sample_names.empty() ? gfa_sample_name_from_path_(filename) : sample_names[i];
 
-        log_stream() << "Loading genome graph from '" << filename << "' (SN Tag: " << (sample_name.empty() ? "N/A" : sample_name) << ") ...\n";
+        log_stream() << "Loading genome graph from " << filename << (sample_name.empty() ? std::string() : " (sample " + sample_name + ")") << " ...\n\n";
 
         GzChunkReader zr(filename);
         std::string line;
@@ -625,10 +625,10 @@ bool GfaGraph::parseLLine(std::stringstream& ss, const std::string& filename, ui
     auto w_it = name_to_id_map_.find(w_name);
     if (v_it == name_to_id_map_.end() || w_it == name_to_id_map_.end()) {
         const std::string& missing = v_it == name_to_id_map_.end() ? v_name : w_name;
-        error_stream() << "Invalid L-line: edge references an undefined segment\n";
+        error_stream() << "Invalid L line: link refers to a node without an S line\n";
         error_stream() << "  - File: " << filename << ":" << line_no << "\n";
-        error_stream() << "  - Edge: " << v_name << v_ori << " -> " << w_name << w_ori << "\n";
-        error_stream() << "  - Segment: " << missing << "\n";
+        error_stream() << "  - Link: " << v_name << v_ori << " -> " << w_name << w_ori << "\n";
+        error_stream() << "  - Node: " << missing << "\n";
         std::exit(1);
     }
 
@@ -758,10 +758,10 @@ bool GfaGraph::parsePLine(std::stringstream& ss, const std::string& filename, ui
         auto it = name_to_id_map_.find(seg_name);
         if (it == name_to_id_map_.end()) {
             // A path with a missing segment is invalid
-            error_stream() << "Invalid P-line: path references an undefined segment\n";
+            error_stream() << "Invalid P line: path refers to a node without an S line\n";
             error_stream() << "  - File: " << filename << ":" << line_no << "\n";
             error_stream() << "  - Path: " << pname << "\n";
-            error_stream() << "  - Segment: " << seg_name << "\n";
+            error_stream() << "  - Node: " << seg_name << "\n";
             std::exit(1);
         }
         p.segments.push_back({it->second, ori=='-'});
@@ -781,10 +781,10 @@ bool GfaGraph::parseALine(std::stringstream& ss, const std::string& filename, ui
 
     auto it = name_to_id_map_.find(unitig);
     if (it == name_to_id_map_.end()) {
-        error_stream() << "Invalid A-line: alignment references an undefined segment\n";
+        error_stream() << "Invalid A line: alignment refers to a node without an S line\n";
         error_stream() << "  - File: " << filename << ":" << line_no << "\n";
         error_stream() << "  - Read: " << rname << "\n";
-        error_stream() << "  - Segment: " << unitig << "\n";
+        error_stream() << "  - Node: " << unitig << "\n";
         std::exit(1);
     }
     GfaAlignment a;
@@ -823,7 +823,7 @@ void GfaGraph::fixNoSeg() {
         if (!n.deleted && n.length == 0) {
             n.deleted = true;
             found = true;
-            warning_stream() << "  ! Delete zero-length segment '" << n.name << "'\n";
+            warning_stream() << "  ! Removed node " << n.name << ": its length is 0 bp\n";
         }
     }
 
@@ -893,9 +893,9 @@ void GfaGraph::fixSemiArc() {
             if (needOv) a.ov = b.ow;
         } else {
             a.set_del(true);
-            warning_stream() << "  ! arc " << nodes_[NodeHandle::get_segment_id(a.get_source_vertex_id())].name
+            warning_stream() << "  ! Removed link " << nodes_[NodeHandle::get_segment_id(a.get_source_vertex_id())].name
                 << " -> " << nodes_[NodeHandle::get_segment_id(a.get_target_vertex_id())].name
-                << " removed (missing overlap)\n";
+                << ": its overlap length is missing\n";
         }
     }
 }
@@ -973,13 +973,13 @@ void GfaGraph::fixArcLen() {
         if (a.ow < 0) a.ow = 0;
 
         if (a.ov > static_cast<int32_t>(slen)) {
-            warning_stream() << "  ! ov longer than source segment '" << nodes_[sseg].name << "': " << a.ov << " > " << slen << ", clamp to " << slen << '\n';
+            warning_stream() << "  ! Link overlap longer than node " << nodes_[sseg].name << " (" << a.ov << " bp > " << slen << " bp); cut to " << slen << " bp\n";
             a.ov = static_cast<int32_t>(slen);
             a.ow = a.ov;
         }
 
         if (a.ow > static_cast<int32_t>(tlen)) {
-            warning_stream() << "  ! ow longer than target segment '" << nodes_[tseg].name << "': " << a.ow << " > " << tlen << ", clamp to " << tlen << '\n';
+            warning_stream() << "  ! Link overlap longer than node " << nodes_[tseg].name << " (" << a.ow << " bp > " << tlen << " bp); cut to " << tlen << " bp\n";
             a.ow = static_cast<int32_t>(tlen);
             a.ov = a.ow;
         }
@@ -1127,7 +1127,7 @@ std::vector<std::vector<uint32_t>> GfaGraph::open_walk(
 
 bool GfaGraph::build_component_index(bool skip_comp)
 {
-    log_stream() << "Building nodes connectivity index ...\n";
+    log_stream() << "Finding connected components ...\n";
 
     std::vector<uint32_t>().swap(segment_components_);  // clear and free memory
     std::vector<uint32_t>().swap(component_sizes_);
@@ -1183,7 +1183,7 @@ bool GfaGraph::build_component_index(bool skip_comp)
         if (cid != UINT32_MAX) ++component_sizes_[cid];
     }
 
-    log_stream() << "  - Nodes connectivity components indexed: " << ncomp << "\n" << "\n";
+    log_stream() << "  - Components: " << ncomp << "\n" << "\n";
 
     return true;
 }
@@ -1196,7 +1196,7 @@ uint32_t GfaGraph::vertex_component(Vertex v) const
 uint32_t GfaGraph::segment_component(uint32_t segment) const
 {
     if (segment_components_.empty()) {
-        warning_stream() << "  ! Connectivity index not built yet\n";
+        warning_stream() << "  ! Connected components not computed yet\n";
         return UINT32_MAX;
     }
     if (segment >= segment_components_.size()) return UINT32_MAX;
@@ -1217,7 +1217,7 @@ bool GfaGraph::nodes_connected(Vertex a, Vertex b) const
 
 bool GfaGraph::build_vertex_topological_index(bool skip_comp)
 {
-    log_stream() << "Building nodes topological index ...\n";
+    log_stream() << "Sorting nodes in graph order ...\n";
 
     const uint32_t nseg = static_cast<uint32_t>(getNumNodes());
     const uint32_t V = nseg * 2;
@@ -1362,8 +1362,7 @@ bool GfaGraph::build_vertex_topological_index(bool skip_comp)
         topo_index_[v].in_cycle = (comp_size[c] > 1) || self_loop[v];
     }
 
-    log_stream() << "  - SCCs: " << C << "\n";
-    log_stream() << "  - Node topological ranks indexed\n\n";
+    log_stream() << "  - Ordered node groups (both strands, a loop counted as one): " << C << "\n\n";
 
     if (DEBUG_ENABLED) {
         std::vector<uint32_t> vertices;
@@ -1402,7 +1401,7 @@ bool GfaGraph::build_vertex_topological_index(bool skip_comp)
 uint32_t GfaGraph::vertex_topo_rank(Vertex v) const
 {
     if (topo_index_.empty()) {
-        warning_stream() << "  ! Topological index not built yet\n";
+        warning_stream() << "  ! Graph order not computed yet\n";
         return UINT32_MAX;
     }
     const uint32_t vid = v.vertex_id();
@@ -1413,7 +1412,7 @@ uint32_t GfaGraph::vertex_topo_rank(Vertex v) const
  bool GfaGraph::vertex_in_cycle(Vertex v) const
 {
     if (topo_index_.empty()) {
-        warning_stream() << "  ! Topological index not built yet\n";
+        warning_stream() << "  ! Graph order not computed yet\n";
         return false;
     }
     const uint32_t vid = v.vertex_id();
@@ -1425,7 +1424,7 @@ const GfaTopoIndex& GfaGraph::vertex_topo_info(Vertex v) const
 {
     static const GfaTopoIndex empty;
     if (topo_index_.empty()) {
-        warning_stream() << "  ! Topological index not built yet\n";
+        warning_stream() << "  ! Graph order not computed yet\n";
         return empty;
     }
     const uint32_t vid = v.vertex_id();
@@ -1440,7 +1439,7 @@ void GfaGraph::detect_complex_regions(
     uint32_t min_branches,
     bool skip_comp
 ) {
-    log_stream() << "Detecting complex graph regions ...\n";
+    log_stream() << "Finding complex graph regions ...\n";
 
     if (nodes_.empty()) return;
 
@@ -1712,19 +1711,19 @@ void GfaGraph::detect_complex_regions(
     for (const GfaNode& n : nodes_) {
         if (!n.deleted && n.is_complex) {
             ++total;
-            log_stream() << "  - Complex node: " << n.name << " (length=" << n.length << ")\n";
+            log_stream() << "  - Complex node: " << n.name << " (" << n.length << " bp)\n";
         }
     }
 
-    log_stream() << "  - Self-loop nodes: " << cycle_nodes << "\n";
-    log_stream() << "  - Tangle blocks: " << tangle_blocks << "\n";
-    log_stream() << "  - Tangle nodes: " << tangle_nodes << "\n";
-    log_stream() << "  - Total complex nodes: " << total << "\n\n";
+    log_stream() << "  - Nodes linked to themselves: " << cycle_nodes << "\n";
+    log_stream() << "  - Tangled regions: " << tangle_blocks << "\n";
+    log_stream() << "  - Nodes in tangled regions: " << tangle_nodes << "\n";
+    log_stream() << "  - Complex nodes: " << total << "\n\n";
 }
 
 void GfaGraph::mark_segments_complex(const std::vector<uint32_t>& seg_ids)
 {
-    log_stream() << "Marking segments as complex ...\n";
+    log_stream() << "Marking nodes as complex ...\n";
 
     size_t marked = 0;
 
@@ -1737,7 +1736,7 @@ void GfaGraph::mark_segments_complex(const std::vector<uint32_t>& seg_ids)
         ++marked;
     }
 
-    log_stream() << "  - Segments marked as complex: " << marked << "\n\n";
+    log_stream() << "  - Nodes marked as complex: " << marked << "\n\n";
 
     return;
 }
@@ -2319,20 +2318,16 @@ std::vector<std::string> GfaGraph::getAllSegmentNames() const {
 
 // print summary statistics
 void GfaGraph::print_graph_stats() const {
-    const int label_width = 25, value_width = 12;
-    log_stream() << std::left << std::setw(label_width) << "GFA Graph stats:" << '\n';
-    log_stream() << "  - " << std::left << std::setw(label_width) << "Segments (S):" << std::right << std::setw(value_width) << getNumNodes() << '\n';
-    log_stream() << "  - " << std::left << std::setw(label_width) << "Links (unique):" << std::right << std::setw(value_width) << getNumUniqLinks() << '\n';
-    log_stream() << "  - " << std::left << std::setw(label_width) << "Directed arcs:" << std::right << std::setw(value_width) << arcs_.size() << '\n';
-    log_stream() << "  - " << std::left << std::setw(label_width) << "Max rank:" << std::right << std::setw(value_width) << getMaxRank() << '\n';
-    log_stream() << "  - " << std::left << std::setw(label_width) << "Paths (P):" << std::right << std::setw(value_width) << getNumPaths() << '\n';
-    log_stream() << "  - " << std::left << std::setw(label_width) << "Alignments (A):" << std::right << std::setw(value_width) << getNumAlignments() << '\n';
-    log_stream() << "  - " << std::left << std::setw(label_width) << "Total segment length:" << std::right << std::setw(value_width) << total_segment_length_ << '\n';
-    log_stream() << "  - " << std::left << std::setw(label_width) << "Average segment len:" << std::right << std::setw(value_width)
-                 << std::fixed << std::setprecision(3) << getAveSegmentsLength() << '\n';
-    log_stream() << "  - " << std::left << std::setw(label_width) << "Total degree:" << std::right << std::setw(value_width) << getTotalDeg() << '\n';
-    log_stream() << "  - " << std::left << std::setw(label_width) << "Max degree:" << std::right << std::setw(value_width) << getMaxDeg() << '\n';
-    log_stream() << "  - " << std::left << std::setw(label_width) << "Average degree:" << std::right << std::setw(value_width)
+    const int label_width = 27, value_width = 12;
+    log_stream() << "Summarizing the graph ...\n";
+    log_stream() << "  - " << std::left << std::setw(label_width) << "Nodes (S lines):" << std::right << std::setw(value_width) << getNumNodes() << '\n';
+    log_stream() << "  - " << std::left << std::setw(label_width) << "Links (L lines):" << std::right << std::setw(value_width) << getNumUniqLinks() << '\n';
+    log_stream() << "  - " << std::left << std::setw(label_width) << "Paths (P lines):" << std::right << std::setw(value_width) << getNumPaths() << '\n';
+    log_stream() << "  - " << std::left << std::setw(label_width) << "Read placements (A lines):" << std::right << std::setw(value_width) << getNumAlignments() << '\n';
+    log_stream() << "  - " << std::left << std::setw(label_width) << "Summed node length (bp):" << std::right << std::setw(value_width) << total_segment_length_ << '\n';
+    log_stream() << "  - " << std::left << std::setw(label_width) << "Mean node length (bp):" << std::right << std::setw(value_width) << static_cast<uint64_t>(getAveSegmentsLength() + 0.5) << '\n';
+    log_stream() << "  - " << std::left << std::setw(label_width) << "Most links on one node end:" << std::right << std::setw(value_width) << getMaxDeg() << '\n';
+    log_stream() << "  - " << std::left << std::setw(label_width) << "Mean links per node end:" << std::right << std::setw(value_width)
                  << std::fixed << std::setprecision(3) << getAveDeg() << '\n' << "\n";
 }
 

@@ -89,7 +89,7 @@ bool GfaBamLoader::loadFromBam(
     bool keep_unmapped,
     int io_threads
 ) {
-    log_stream() << "Loading BAM from '" << bam_path << "'\n";
+    log_stream() << "Loading read alignments from " << bam_path << " ...\n";
 
     htsFile* fp = sam_open(bam_path.c_str(), "r");
     if (!fp) { error_stream() << "cannot open '" << bam_path << "'\n"; return false; }
@@ -125,7 +125,7 @@ bool GfaBamLoader::loadFromBam(
     bam_hdr_destroy(hdr);
     sam_close(fp);
 
-    log_stream() << "BAM summary: total loaded: " << n_loaded << "; unmapped: " << n_unmapped << "; missing ref: " << n_skip_ref << "\n";
+    log_stream() << "  - Alignments loaded: " << n_loaded << " (skipped: " << n_unmapped << " unmapped, " << n_skip_ref << " on sequences not in the graph)\n\n";
 
     return true;
 }
@@ -140,7 +140,7 @@ bool GfaBamLoader::loadFromBam(
  * @return true if the save operation was successful, false otherwise.
  */
 bool GfaBamLoader::save2BED(const std::string out_put_file) {
-    log_stream() << "Wrote depth profile (bed format) to '" << out_put_file << "'\n";
+    log_stream() << "Writing read depth to " << out_put_file << " ...\n\n";
 
     SAVE saver(out_put_file, 10 * 1024 * 1024);   // 10 MB cache
 

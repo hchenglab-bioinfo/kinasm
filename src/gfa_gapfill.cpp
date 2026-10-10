@@ -174,7 +174,7 @@ void GfaGapfill::clear_state_() {
 }
 
 size_t GfaGapfill::gapfill(const std::vector<GfaBubble::Bubble>& bubbles) {
-    log_stream() << "Gap-filling sample contigs with source-aware graph walks ...\n\n";
+    log_stream() << "Filling the gaps between sample contigs ...\n\n";
     clear_state_();
     index_bubble_nodes_(bubbles);
     build_fragments_();
@@ -189,7 +189,6 @@ size_t GfaGapfill::gapfill(const std::vector<GfaBubble::Bubble>& bubbles) {
     mark_redundant_fragments_(selected);
 
     write_html_(candidates);
-    print_summary_(selected.size());
 
     return selected.size();
 }
@@ -203,7 +202,7 @@ std::vector<GfaGapfill::MisassemblyContig> GfaGapfill::prepare_misassemblies() {
         move_haploid_contigs_();
         clear_state_();
     }
-    log_stream() << "Detecting terminal misassemblies before gap filling ...\n\n";
+    log_stream() << "Finding misassemblies at contig ends before gap filling ...\n\n";
     build_fragments_();
     return GfaGapfillMisassembly(*this).run();
 }
@@ -224,7 +223,7 @@ void GfaGapfill::set_misassemblies(
 
 // ================================================= Contig preparation and graph layout =================================================
 void GfaGapfill::index_bubble_nodes_(const std::vector<GfaBubble::Bubble>& bubbles) {
-    log_stream() << "Indexing bubble nodes used as phase evidence ...\n";
+    log_stream() << "Finding the bubble nodes used for phasing (--phase_len) ...\n";
     bubble_nodes_.assign(getNumNodes(), 0);
 
     std::vector<uint8_t> boundary(getNumNodes(), 0);
@@ -276,13 +275,13 @@ void GfaGapfill::index_bubble_nodes_(const std::vector<GfaBubble::Bubble>& bubbl
         ++bubble_node_count;
         bubble_bp += nodes_[segment].length;
     }
-    log_stream() << "  - Bubbles indexed: " << bubbles.size() << '\n';
-    log_stream() << "  - Bubble-interior nodes: " << bubble_node_count << '\n';
-    log_stream() << "  - Bubble-interior length: " << bubble_bp << " bp\n\n";
+    log_stream() << "  - Bubbles checked: " << bubbles.size() << '\n';
+    log_stream() << "  - Bubble nodes used for phasing: " << bubble_node_count << '\n';
+    log_stream() << "  - Length of these nodes: " << bubble_bp << " bp\n\n";
 }
 
 void GfaGapfill::build_fragments_() {
-    log_stream() << "Indexing sample contig paths ...\n";
+    log_stream() << "Indexing sample contigs (P lines) ...\n";
     fragments_.reserve(paths_.size());
 
     // ------------------------------------------------ Index haplotype SN labels ------------------------------------------------
@@ -406,15 +405,15 @@ void GfaGapfill::build_fragments_() {
         for (const Fragment& fragment : fragments_) samples.insert(fragment.sample);
         for (const std::string& sample : full_phase_samples_) {
             if (!samples.count(sample)) {
-                warning_stream() << "  ! Unknown --full_phase sample: " << sample << '\n';
+                warning_stream() << "  ! --full_phase sample " << sample << " has no contigs in the graph\n";
             }
         }
     }
-    log_stream() << "  - Contig paths indexed: " << fragments_.size() << "\n\n";
+    log_stream() << "  - Contigs indexed: " << fragments_.size() << "\n\n";
 }
 
 void GfaGapfill::build_graph_order_() {
-    log_stream() << "Ordering sample contigs from shared graph nodes ...\n";
+    log_stream() << "Ordering sample contigs along each component ...\n";
 
     // ------------------------------------------------ Collect layout contigs ------------------------------------------------
     std::vector<LayoutContig> layout;
@@ -467,14 +466,14 @@ void GfaGapfill::build_graph_order_() {
             GfaGapfillDebugger::component(group.first.first, group.first.second, group.second);
         }
     }
-    log_stream() << "  - Contigs ordered from shared graph nodes: " << layout.size() << "\n\n";
+    log_stream() << "  - Contigs ordered: " << layout.size() << "\n\n";
 }
 
 // Moves each haploid chromosome (chrX/chrY of a male) that the assembler split over two haplotypes into the longer one, and removes the duplicates this leaves
 void GfaGapfill::move_haploid_contigs_() {
     if (params_.haploid_overlap <= 0.0) return;
-    log_stream() << "Moving haploid chromosomes split over two haplotypes onto one (overlap below " << static_cast<int>(params_.haploid_overlap * 100 + 0.5) << "% of the shorter"
-                 << (params_.haploid_dup > 0.0 ? "; duplicates at similarity >= " + format_decimal(params_.haploid_dup, 4) : "") << ") ...\n";
+    log_stream() << "Moving haploid chromosomes split over hap1 and hap2 onto one haplotype (--haploid_overlap " << format_decimal(params_.haploid_overlap, 2)
+                 << (params_.haploid_dup > 0.0 ? ", --haploid_dup " + format_decimal(params_.haploid_dup, 4) : "") << ") ...\n";
 
     // ------------------------------------------------ Contigs of each sample in each component ------------------------------------------------
     std::vector<std::pair<size_t, size_t>> groups;  // [first, last) of fragments_, which run by sample, component and layout start
@@ -553,8 +552,9 @@ void GfaGapfill::move_haploid_contigs_() {
         paths_ = std::move(remaining);
         for (Fragment& fragment : fragments_) fragment.path_id = new_id[fragment.path_id];
     }
-    log_stream() << "  - Haploid chromosomes moved: " << chromosomes << " in " << haploid_components_.size() << " components (" << moved << " contigs); duplicate copies removed: "
-                 << removed << ", trimmed: " << trimmed << "\n\n";
+    log_stream() << "  - Haploid chromosomes moved: " << chromosomes << " (" << moved << " contigs in " << haploid_components_.size() << " components)\n";
+    log_stream() << "  - Duplicate copies removed: " << removed << '\n';
+    log_stream() << "  - Duplicate copies trimmed: " << trimmed << "\n\n";
 }
 
 // Removes the shorter of two moved-haplotype contigs when it lies inside the longer one, or trims it where they overlap end to end
@@ -632,7 +632,7 @@ std::pair<size_t, size_t> GfaGapfill::remove_duplicate_copies_(size_t first, siz
 }
 
 void GfaGapfill::index_source_transitions_() {
-    log_stream() << "Indexing haplotype-supported graph transitions ...\n";
+    log_stream() << "Recording which haplotypes walk each link ...\n";
 
     // ------------------------------------------------ Collect oriented P-path transitions ------------------------------------------------
     uint64_t path_transitions = 0;
@@ -657,8 +657,8 @@ void GfaGapfill::index_source_transitions_() {
         sources.erase(std::unique(sources.begin(), sources.end()), sources.end());
     }
 
-    log_stream() << "  - P-path transitions: " << path_transitions << '\n';
-    log_stream() << "  - Oriented transitions indexed: " << source_transitions_.size() << "\n\n";
+    log_stream() << "  - Link steps walked by contigs: " << path_transitions << '\n';
+    log_stream() << "  - Different links walked (both strands counted): " << source_transitions_.size() << "\n\n";
 }
 
 // hifiasm contigs (tg), relocated misassemblies (ms), filled gaps (gf) and moved haploid contigs (mv) name the haplotype after the sample.
@@ -844,10 +844,10 @@ size_t GfaGapfill::place_contigs_on_backbones_(std::vector<LayoutContig>& contig
         contig.start = starts.empty() ? other_start[i] : layout_median(starts);
     }
 
-    log_stream() << "  - Backbone paths indexed: " << backbones.size() << '\n';
-    log_stream() << "  - Contigs placed on backbone: " << placed << '\n';
-    log_stream() << "  - Contigs turned round to the others: " << turned.size() << '\n';
-    log_stream() << "  - Contigs requiring graph fallback: " << contigs.size() - placed << '\n';
+    log_stream() << "  - Component backbones: " << backbones.size() << '\n';
+    log_stream() << "  - Contigs placed on a backbone: " << placed << '\n';
+    log_stream() << "  - Contigs reversed to run the same way as the others: " << turned.size() << '\n';
+    log_stream() << "  - Contigs without a backbone node, placed by other contigs: " << contigs.size() - placed << '\n';
     return placed;
 }
 
@@ -1129,7 +1129,7 @@ std::vector<GfaGapfill::Candidate> GfaGapfill::build_candidates_(
     for (auto& item : fragments_by_sample) sample_groups.push_back(std::move(item.second));
 
     // ------------------------------------------------ Search samples in parallel ------------------------------------------------
-    log_stream() << "Building gap-fill candidates by sample ...\n";
+    log_stream() << "Finding contigs that span each gap, sample by sample ...\n";
     ThreadPool pool(params_.threads);
     std::vector<std::future<CandidateBatch>> futures;
     futures.reserve(sample_groups.size());
@@ -1186,7 +1186,7 @@ std::vector<GfaGapfill::Candidate> GfaGapfill::build_candidates_(
         group_full_phase_candidates_(candidates, phase_edges);
     }
 
-    log_stream() << "  - Candidate connections: " << candidates.size() << "\n\n";
+    log_stream() << "  - Possible gap fills: " << candidates.size() << "\n\n";
     return candidates;
 }
 
@@ -1762,7 +1762,7 @@ std::vector<GfaGapfill::Candidate> GfaGapfill::select_and_walk_(
         selected_ids = select_candidates_(candidates);
         failed = resolve_fill_paths_(candidates, selected_ids);
         if (failed) {
-            log_stream() << "Retrying after " << failed << " graph walk failure(s) ...\n";
+            log_stream() << "Choosing the gap fills again without the " << failed << " that found no walk ...\n\n";
         }
     } while (failed);
 
@@ -1775,7 +1775,7 @@ std::vector<GfaGapfill::Candidate> GfaGapfill::select_and_walk_(
 std::vector<size_t> GfaGapfill::select_candidates_(
     std::vector<Candidate>& candidates
 ) {
-    log_stream() << "Selecting unambiguous gap-fill connections ...\n";
+    log_stream() << "Choosing the best fill for each gap ...\n";
 
     struct Unit {
         size_t first{SIZE_MAX};
@@ -2007,7 +2007,7 @@ std::vector<size_t> GfaGapfill::select_candidates_(
             current = candidates[id].right;
         }
     }
-    log_stream() << "  - Connections selected: " << selected.size() << "\n\n";
+    log_stream() << "  - Gap fills chosen: " << selected.size() << "\n\n";
     return selected;
 }
 
@@ -2047,7 +2047,7 @@ size_t GfaGapfill::resolve_fill_paths_(
     std::vector<Candidate>& candidates,
     std::vector<size_t>& selected
 ) const {
-    log_stream() << "Walking graph nodes between selected Boundary anchors ...\n";
+    log_stream() << "Finding the graph walk through each chosen gap ...\n";
 
     // ------------------------------------------------ Stable sample order ------------------------------------------------
     std::sort(selected.begin(), selected.end(), [&](size_t a_id, size_t b_id) {
@@ -2156,8 +2156,8 @@ size_t GfaGapfill::resolve_fill_paths_(
     }
 
     const size_t failed = selected.size() - resolved;
-    log_stream() << "  - Node walks resolved: " << resolved << '\n';
-    log_stream() << "  - Node walks rejected: " << failed << "\n\n";
+    log_stream() << "  - Walks found: " << resolved << '\n';
+    log_stream() << "  - Gap fills without a usable walk: " << failed << "\n\n";
     return failed;
 }
 
@@ -2361,7 +2361,7 @@ void GfaGapfill::mark_used_relocations_(const std::vector<Candidate>& selected) 
 
 // ================================================= Assign haplotypes =================================================
 void GfaGapfill::build_sample_chains_(const std::vector<Candidate>& selected) {
-    log_stream() << "Building gap-filled sample paths ...\n\n";
+    log_stream() << "Joining the contigs through the filled gaps ...\n\n";
 
     // ------------------------------------------------ Index selected connections ------------------------------------------------
     std::vector<int32_t> incoming(fragments_.size(), -1), outgoing(fragments_.size(), -1);
@@ -2524,8 +2524,8 @@ void GfaGapfill::mark_redundant_fragments_(const std::vector<Candidate>& selecte
             ++redundant;
             redundant_bp += fragment.length;
             log_stream() << "  - Covered contig: " << paths_[fragment.path_id].name
-                         << " by bridge " << paths_[fragments_[candidate.bridge].path_id].name
-                         << " (similarity=" << std::fixed << std::setprecision(4)
+                         << " (gap filled from " << paths_[fragments_[candidate.bridge].path_id].name
+                         << ", similarity " << std::fixed << std::setprecision(4)
                          << similarity << ")\n";
             break;
         }
@@ -2611,7 +2611,7 @@ double GfaGapfill::mm2_similarity_(
 
 // ================================================= Select the primary chains =================================================
 GfaGapfill::PrimarySelection GfaGapfill::select_primary_chains_() const {
-    log_stream() << "Selecting primary haplotypes by component ...\n";
+    log_stream() << "Choosing one sample per component for the primary haplotypes ...\n";
 
     // ------------------------------------------------ Group chains by component and sample ------------------------------------------------
     using HapChains = std::array<std::vector<const Chain*>, 2>;  // haplotype -> chains
@@ -2700,12 +2700,12 @@ GfaGapfill::PrimarySelection GfaGapfill::select_primary_chains_() const {
         }
         if (best == nullptr) continue;
         primary_components[component.first] = *best;
-        log_stream() << "  - Primary component " << component.first << ": " << best_sample
-                     << " (component_bp=" << component_bp
-                     << ", hap1_NG50=" << best_n50[0]
-                     << ", hap2_NG50=" << best_n50[1]
-                     << ", mean_NG50=" << (best_n50[0] + best_n50[1]) / 2
-                     << ", contigs=" << best_contigs << ")\n";
+        log_stream() << "  - Component " << component.first << ": " << best_sample
+                     << " (size " << format_decimal(component_bp / 1e6, 2) << " Mb"
+                     << ", " << best_contigs << " contigs"
+                     << ", NG50 hap1 " << format_decimal(best_n50[0] / 1e6, 2) << " Mb"
+                     << ", hap2 " << format_decimal(best_n50[1] / 1e6, 2) << " Mb"
+                     << ", mean " << format_decimal((best_n50[0] + best_n50[1]) / 2 / 1e6, 2) << " Mb)\n";
     }
     std::cerr << '\n';
 
@@ -2830,7 +2830,7 @@ GfaGapfill::ChainRefs GfaGapfill::unmatched_small_primary_chains_(
     }
 
     // ------------------------------------------------ Prepare mm2 options ------------------------------------------------
-    log_stream() << "Aligning small primary components to larger haplotypes ...\n";
+    log_stream() << "Aligning small primary components (--dedup_component) to the larger ones ...\n";
     mm_idxopt_t index_options;
     mm_mapopt_t default_map_options;
     mm_set_opt(nullptr, &index_options, &default_map_options);
@@ -2918,7 +2918,7 @@ GfaGapfill::ChainRefs GfaGapfill::unmatched_small_primary_chains_(
         }
         progress.finish();
         mm_idx_destroy(index);
-        log_stream() << "  - hap" << static_cast<uint32_t>(hap + 1) << ": checked=" << queries.size() << ", contained=" << queries.size() - low_quality[hap].size() << ", low_quality=" << low_quality[hap].size() << '\n';
+        log_stream() << "  - hap" << static_cast<uint32_t>(hap + 1) << ": " << queries.size() << " contigs checked, " << queries.size() - low_quality[hap].size() << " inside larger ones (dropped), " << low_quality[hap].size() << " kept as low-quality (lowQ)\n";
     }
     std::cerr << '\n';
     return low_quality;
@@ -2926,16 +2926,19 @@ GfaGapfill::ChainRefs GfaGapfill::unmatched_small_primary_chains_(
 
 
 // ================================================= Sequence, chain, and output helpers =================================================
-void GfaGapfill::print_summary_(size_t selected) const {
+// The run in numbers and its output files; printed after the last output is written
+void GfaGapfill::print_summary(size_t selected) const {
     size_t path_count = 0;
     for (const auto& item : sample_chains_) {
         path_count += item.second[0].size() + item.second[1].size();
     }
-    log_stream() << "Gap-fill summary:\n";
+    log_stream() << "gapfill summary:\n";
     log_stream() << "  - Samples: " << sample_chains_.size() << "\n";
-    log_stream() << "  - Contig paths: " << fragments_.size() << "\n";
-    log_stream() << "  - Node-walk gaps filled: " << selected << "\n";
-    log_stream() << "  - Sample paths written: " << path_count << "\n\n";
+    log_stream() << "  - Input contigs: " << fragments_.size() << "\n";
+    log_stream() << "  - Gaps filled: " << selected << "\n";
+    log_stream() << "  - Contigs after gap filling: " << path_count << "\n";
+    log_stream() << "  - Outputs: " << params_.prefix << ".<sample>.hap{1,2}.gapfill.*, " << params_.prefix << ".primary.hap{1,2}.gapfill.*, "
+                 << params_.prefix << ".primary.hap{1,2}.lowQ.gapfill.*, " << params_.prefix << ".gapfill.{tsv,relocations.tsv,html}\n\n";
 }
 
 // Select representative haplotypes, assemble sequence and write final GFA and reports.
@@ -2960,7 +2963,7 @@ GfaGapfill::PrimaryPaths GfaGapfill::save_samples(
         save_haplotype_(item.first, 1, hap1, prefix + "." + name + ".hap1", command_line);
         save_haplotype_(item.first, 2, hap2, prefix + "." + name + ".hap2", command_line);
     }
-    std::cerr << '\n';
+    log_stream() << "  - Samples written: " << sample_chains_.size() << "\n\n";
 
     const PrimarySelection primary = select_primary_chains_();
     log_stream() << "Writing primary haplotype graphs ...\n";
@@ -2971,6 +2974,7 @@ GfaGapfill::PrimaryPaths GfaGapfill::save_samples(
     log_stream() << "Writing low-quality primary graphs ...\n";
     save_haplotype_("primary.lowQ", 1, primary.low_quality[0], prefix + ".primary.hap1.lowQ", command_line, true, "lq");
     save_haplotype_("primary.lowQ", 2, primary.low_quality[1], prefix + ".primary.hap2.lowQ", command_line, true, "lq");
+    std::cerr << '\n';
 
     SAVE report(prefix + ".gapfill.tsv");
     report.save(
@@ -3004,7 +3008,6 @@ GfaGapfill::PrimaryPaths GfaGapfill::save_samples(
         line << std::fixed << std::setprecision(2) << record.probability << '\t' << (record.used_for_gap ? 1 : 0) << '\n';
         relocation_report.save(line.str());
     }
-    log_stream() << "  - Samples written: " << sample_chains_.size() << "\n\n";
     return primary_paths;
 }
 
@@ -3154,9 +3157,9 @@ void GfaGapfill::save_haplotype_(
             if (path_length == assembled_length) {
                 reference_paths->push_back({name, *assembled_vertices});
             } else {
-                warning_stream() << "  ! Primary path length does not match output contig: "
-                                 << name << " (path=" << path_length
-                                 << ", output=" << assembled_length << ")\n";
+                warning_stream() << "  ! Primary contig not used as reference: "
+                                 << name << " (node path " << path_length
+                                 << " bp, sequence " << assembled_length << " bp)\n";
             }
         }
 

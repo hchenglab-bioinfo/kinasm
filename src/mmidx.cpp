@@ -150,11 +150,11 @@ void MinimizerIndex::for_each_minimizer_(
 
 void MinimizerIndex::build_mm(bool expand_right) {
     if (names_.size() != seqs_.size()) {
-        error_stream() << "Size mismatch between names and seqs.\n";
+        error_stream() << "Numbers of sequence names and sequences differ.\n";
         std::exit(1);
     }
     if (expand_right && right_seqs_.size() != names_.size()) {
-        error_stream() << "Size mismatch among names, seqs, and right_seqs.\n";
+        error_stream() << "Numbers of sequence names and right extensions differ.\n";
         std::exit(1);
     }
 
@@ -163,7 +163,7 @@ void MinimizerIndex::build_mm(bool expand_right) {
         std::exit(1);
     }
     if (chainOpts_.k < 1 || chainOpts_.k > 64) {
-        error_stream() << "k must be in the range 1..64.\n";
+        error_stream() << "k-mer size must be in the range 1..64.\n";
         std::exit(1);
     }
 
@@ -1264,20 +1264,21 @@ void MinimizerIndex::print_index_stats() const {
     const int label_width = 25, value_width = 12;
 
     // Minimizer Index stats
-    log_stream() << std::left << std::setw(label_width) << "Minimizer Index stats:" << '\n';
+    log_stream() << std::left << std::setw(label_width) << "Summarizing the minimizer index ..." << '\n';
     log_stream() << "  - " << std::left << std::setw(label_width) << "k-mer size:" << std::right << std::setw(value_width) << chainOpts_.k << '\n';
     log_stream() << "  - " << std::left << std::setw(label_width) << "Window size:" << std::right << std::setw(value_width) << chainOpts_.w << '\n';
-    log_stream() << "  - " << std::left << std::setw(label_width) << "Sequences number:" << std::right << std::setw(value_width) << n_seqs << '\n';
+    log_stream() << "  - " << std::left << std::setw(label_width) << "Sequences:" << std::right << std::setw(value_width) << n_seqs << '\n';
     log_stream() << "  - " << std::left << std::setw(label_width) << "Distinct minimizers:" << std::right << std::setw(value_width) << distinct << '\n';
-    log_stream() << "  - " << std::left << std::setw(label_width) << "Singletons (%):" << std::right << std::setw(value_width) << std::fixed << std::setprecision(2) << pct_singleton << '\n';
-    log_stream() << "  - " << std::left << std::setw(label_width) << "Avg occurrences:" << std::right << std::setw(value_width) << std::fixed << std::setprecision(3) << avg_occ << '\n';
-    log_stream() << "  - " << std::left << std::setw(label_width) << "Avg spacing:" << std::right << std::setw(value_width) << avg_spacing << '\n';
-    log_stream() << "  - " << std::left << std::setw(label_width) << "Total length:" << std::right << std::setw(value_width) << total_len << '\n';
+    log_stream() << "  - " << std::left << std::setw(label_width) << "Minimizers seen once (%):" << std::right << std::setw(value_width) << std::fixed << std::setprecision(2) << pct_singleton << '\n';
+    log_stream() << "  - " << std::left << std::setw(label_width) << "Average occurrences:" << std::right << std::setw(value_width) << std::fixed << std::setprecision(3) << avg_occ << '\n';
+    log_stream() << "  - " << std::left << std::setw(label_width) << "Average spacing (bp):" << std::right << std::setw(value_width) << avg_spacing << '\n';
+    log_stream() << "  - " << std::left << std::setw(label_width) << "Sequence length (bp):" << std::right << std::setw(value_width) << total_len << '\n';
 
     if (chainOpts_.mid_occ_frac > 0.0f) {
-        log_stream() << "  - " << std::left << std::setw(label_width) << "Drop fraction:" << std::right << std::setw(value_width) << std::setprecision(4) << chainOpts_.mid_occ_frac << '\n';
-        log_stream() << "  - " << std::left << std::setw(label_width) << "Max occ threshold:" << std::right << std::setw(value_width) << chainOpts_.mid_occ << '\n';
+        log_stream() << "  - " << std::left << std::setw(label_width) << "Repeat fraction ignored:" << std::right << std::setw(value_width) << std::setprecision(4) << chainOpts_.mid_occ_frac << '\n';
+        log_stream() << "  - " << std::left << std::setw(label_width) << "Max occurrences used:" << std::right << std::setw(value_width) << chainOpts_.mid_occ << '\n';
     }
+    std::cerr << '\n';
 }
 
 

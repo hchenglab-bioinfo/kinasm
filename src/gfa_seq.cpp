@@ -160,7 +160,7 @@ void GfaSeq::extract_from_file(const std::string& path_file, std::vector<std::st
 
 void GfaSeq::save_to_file(const std::string& out_file, const std::vector<std::string>& paths, const std::vector<std::string>& seqs) {
     if (paths.size() != seqs.size()) {
-        error_stream() << "paths.size() != seqs.size() (" << paths.size() << " != " << seqs.size() << ")\n";
+        error_stream() << "Numbers of paths and sequences differ (" << paths.size() << " != " << seqs.size() << ")\n";
         std::exit(1);
     }
 

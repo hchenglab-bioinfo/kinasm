@@ -805,7 +805,7 @@ int MapqBooster::run(const std::string& in_path_, const std::string& out_path_) 
         if (params_.name_check) {
             if (has_last_name) {
                 if (qname_cmp(qn.c_str(), last_name.c_str()) < 0) {
-                    error_stream() << "Input is not read-name sorted (QNAME not non-decreasing). Offending order: prev='" + last_name + "', curr='" + qn + "'. Please sort by name first, e.g.: samtools sort -n ...\n";
+                    error_stream() << "Input is not sorted by read name (read " + qn + " comes after " + last_name + "). Please sort by name first, e.g.: samtools sort -n ...\n";
                     bam_destroy1(dup);
                     free_group(cur);
                     for (auto& g : batch) free_group(g);
@@ -844,7 +844,8 @@ int MapqBooster::run(const std::string& in_path_, const std::string& out_path_) 
     flush_batch();
     tracker.finish();
 
-    log_stream() << "  - processed=" << st.written << " changed=" << st.changed << "\n" << "\n";
+    log_stream() << "  - Alignments written: " << st.written << "\n";
+    log_stream() << "  - Alignments with a new MAPQ: " << st.changed << "\n\n";
 
     return 0;
 }

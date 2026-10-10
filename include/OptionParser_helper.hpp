@@ -121,7 +121,7 @@ static inline uint64_t parse_size_arg_u64_(const char* arg, int argc, char** arg
 static inline uint32_t parse_size_arg_u32_(const char* arg, int argc, char** argv, int& optind, const char* opt_name) {
     const uint64_t value = parse_size_arg_u64_(arg, argc, argv, optind, opt_name);
     if (value > std::numeric_limits<uint32_t>::max()) {
-        error_stream() << opt_name << " is too large for uint32_t: " << value << "\n";
+        error_stream() << opt_name << " is too large: " << value << " (max " << std::numeric_limits<uint32_t>::max() << ")\n";
         std::exit(1);
     }
     return static_cast<uint32_t>(value);
@@ -130,7 +130,7 @@ static inline uint32_t parse_size_arg_u32_(const char* arg, int argc, char** arg
 static inline uint16_t parse_size_arg_u16_(const char* arg, int argc, char** argv, int& optind, const char* opt_name) {
     const uint64_t value = parse_size_arg_u64_(arg, argc, argv, optind, opt_name);
     if (value > std::numeric_limits<uint16_t>::max()) {
-        error_stream() << opt_name << " is too large for uint16_t: " << value << "\n";
+        error_stream() << opt_name << " is too large: " << value << " (max " << std::numeric_limits<uint16_t>::max() << ")\n";
         std::exit(1);
     }
     return static_cast<uint16_t>(value);
@@ -147,7 +147,7 @@ static inline std::vector<uint32_t> parse_size_list_u32_(const std::string& s, c
 
         const uint64_t value = parse_size_arg_(tok.c_str(), opt_name);
         if (value > std::numeric_limits<uint32_t>::max()) {
-            error_stream() << opt_name << " is too large for uint32_t: " << value << "\n";
+            error_stream() << opt_name << " is too large: " << value << " (max " << std::numeric_limits<uint32_t>::max() << ")\n";
             std::exit(1);
         }
         out.push_back(static_cast<uint32_t>(value));

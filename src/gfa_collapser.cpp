@@ -252,7 +252,7 @@ void GfaCollapser::normalize_homopolymer_bubbles(
     const std::vector<GfaBubble::Bubble>& bubbles,
     uint32_t max_path_len
 ) {
-    log_stream() << "Normalizing homopolymer bubbles ...\n";
+    log_stream() << "Evening out tandem repeat lengths in bubbles (--repeat_norm_len) ...\n";
 
     struct Branch {
         uint32_t vertex{UINT32_MAX};
@@ -778,9 +778,9 @@ void GfaCollapser::normalize_homopolymer_bubbles(
         rebuild_after_edits();
     }
 
-    log_stream() << "  - Normalized bubbles: " << normalized_bubbles << "\n";
-    log_stream() << "  - Extended nodes: " << extended_nodes << "\n";
-    log_stream() << "  - Added bp: " << added_bp << "\n\n";
+    log_stream() << "  - Bubbles evened out: " << normalized_bubbles << "\n";
+    log_stream() << "  - Nodes extended: " << extended_nodes << "\n";
+    log_stream() << "  - Sequence added: " << added_bp << " bp\n\n";
 }
 
 
@@ -833,7 +833,7 @@ bool GfaCollapser::try_build_chain_(
 }
 
 void GfaCollapser::merge_linear_chains() {
-    log_stream() << "Merging linear chains (internal nodes: indeg=1, outdeg=1) ...\n";
+    log_stream() << "Merging unbranched chains of nodes ...\n";
 
     bool has_overlap = false;
     for (const auto& a : arcs_) {
@@ -845,7 +845,7 @@ void GfaCollapser::merge_linear_chains() {
     }
 
     if (has_overlap) {
-        warning_stream() << "  ! Overlap graph detected; skip linear-chain merge.\n";
+        warning_stream() << "  ! Links still have overlaps; nodes are not merged\n\n";
         return;
     }
 
@@ -1066,7 +1066,7 @@ void GfaCollapser::merge_linear_chains() {
     }
 
     rebuild_after_edits();
-    log_stream() << "  - Total merged nodes: " << nodes_merged_num << "\n" << "\n";
+    log_stream() << "  - Nodes merged: " << nodes_merged_num << "\n" << "\n";
 }
 
 
@@ -1992,7 +1992,7 @@ void GfaCollapser::reset_collapse_cuts_() {
 }
 
 SegReplace::Expander GfaCollapser::build_safe_expander_(size_t alignment_begin) {
-    log_stream() << "Removing bubbles and homologous paths that increase local graph complexity ...\n\n";
+    log_stream() << "Planning how aligned sequence is merged ...\n\n";
 
     size_t round = 0;
     while (true) {
@@ -2030,14 +2030,14 @@ void GfaCollapser::homologous_align_(
     const std::vector<GfaBubble::Bubble>& bubbles,
     const std::vector<GfaBubble::HomologousPath>& homologous_paths
 ) {
-    log_stream() << "Aligning bubbles and homologous paths ...\n";
+    log_stream() << "Aligning the paths of bubbles and homologous path sets ...\n";
 
     alignment_candidates_ = build_alignment_candidates_(bubbles, homologous_paths);
     const std::vector<AlignmentCandidate_>& candidates = alignment_candidates_;
     const std::vector<std::vector<size_t>> groups = group_alignment_candidates_(candidates);
 
-    log_stream() << "  - Alignment candidates: " << candidates.size() << "\n";
-    log_stream() << "  - Node conflict groups: " << groups.size() << "\n";
+    log_stream() << "  - Bubbles and homologous path sets to align: " << candidates.size() << "\n";
+    log_stream() << "  - Groups of these that share nodes: " << groups.size() << "\n";
 
     ThreadPool pool(alignment_options_.align.threads);
     ProgressTracker progress(candidates.size());
@@ -2060,7 +2060,7 @@ void GfaCollapser::homologous_align_(
     progress.finish();
     pool.stop();
 
-    log_stream() << "  - Total alignments produced: " << bubble_aligns_.size() << "\n\n";
+    log_stream() << "  - Alignments (including those of link overlaps): " << bubble_aligns_.size() << "\n\n";
 }
 
 void GfaCollapser::collapse_homologous_seq(
@@ -2068,7 +2068,7 @@ void GfaCollapser::collapse_homologous_seq(
     const std::vector<GfaBubble::HomologousPath>& homologous_paths, 
     const std::string& prefix
 ) {
-    log_stream() << "Transforming graph to de-overlap form and collapsing homologous sequences ...\n" << "\n";
+    log_stream() << "Collapsing bubbles, homologous paths and link overlaps ...\n" << "\n";
 
     bubble_aligns_.clear();
     cuts_.clear();
@@ -2090,8 +2090,6 @@ void GfaCollapser::collapse_homologous_seq(
     rewrite_paths_(ex);
     remove_unused_nodes_();
     merge_linear_chains();
-
-    log_stream() << "Finished transforming graph to de-overlap form and collapsing homologous sequences.\n" << "\n";
 }
 
 
@@ -2504,10 +2502,10 @@ size_t GfaPathCycleGuard::filter_(
     const std::vector<const GfaPath*>& paths,
     SegReplace::Expander& expander
 ) const {
-    log_stream() << "Checking paths for replacement cycles ...\n";
+    log_stream() << "Checking paths for loops caused by merges ...\n";
     if (paths.empty()) {
         log_stream() << "  - Paths checked: 0\n";
-        log_stream() << "  - Replacement rules reverted: 0\n\n";
+        log_stream() << "  - Merges undone: 0\n\n";
         return 0;
     }
 
@@ -2517,17 +2515,17 @@ size_t GfaPathCycleGuard::filter_(
         ++round;
         const auto bad = find_bad_rules_(paths, expander);
         if (bad.empty()) {
-            log_stream() << "  - Round " << round << " reverted rules: 0\n";
+            log_stream() << "  - Merges undone in round " << round << ": 0\n";
             break;
         }
 
         for (SegReplace::Seg rule : bad) expander.remove_from_index_by_key(rule);
         total_removed += bad.size();
-        log_stream() << "  - Round " << round << " reverted rules: " << bad.size() << "\n";
+        log_stream() << "  - Merges undone in round " << round << ": " << bad.size() << "\n";
     }
 
     log_stream() << "  - Paths checked: " << paths.size() << "\n";
-    log_stream() << "  - Replacement rules reverted: " << total_removed << "\n\n";
+    log_stream() << "  - Merges undone: " << total_removed << "\n\n";
     return total_removed;
 }
 

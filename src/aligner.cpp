@@ -53,7 +53,7 @@ void Alignmenter::align(
                 return a + ' ' + b;
             }
         );
-        log_stream() << "Aligning reads from: " << all << "\n";
+        log_stream() << "Aligning reads from " << all << " ...\n";
     }
 
     // Open output file and write header if needed

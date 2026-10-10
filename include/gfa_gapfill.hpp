@@ -87,6 +87,7 @@ public:
     std::vector<MisassemblyContig> prepare_misassemblies();
     void set_misassemblies(const std::vector<MisassemblyContig>& records, const std::unordered_set<std::string>& relocated);
     PrimaryPaths save_samples(const std::string& prefix, const std::string& command_line);
+    void print_summary(size_t selected) const;
 
 protected:
     friend class GfaGapfillBoundary;
@@ -322,7 +323,6 @@ protected:
     ChainRefs unmatched_small_primary_chains_(const std::map<uint32_t, ChainRefs>& components, const std::unordered_map<const Chain*, uint64_t>& chain_lengths) const;
 
     // ================================================= Sequence, chain, and output helpers =================================================
-    void print_summary_(size_t selected) const;
     void write_html_(const std::vector<Candidate>& candidates) const;
     void save_haplotype_(const std::string& label, uint8_t hap, const std::vector<const Chain*>& chains, const std::string& prefix, const std::string& command_line, bool primary = false, const char* primary_kind = "pr", std::vector<GfaBubble::ReferencePath>* reference_paths = nullptr);
     

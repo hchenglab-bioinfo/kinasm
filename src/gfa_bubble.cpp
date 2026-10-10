@@ -196,14 +196,14 @@ void GfaBubbleFinder::collect_strict_sources_tips_()
         sources_.emplace_back(Vertex(v));
     }
 
-    log_stream() << "  - strict sources: " << sources_.size() << ", tips: " << tips_.size() << "\n";
+    log_stream() << "  - Possible bubble starts: " << sources_.size() << " (dead ends: " << tips_.size() << ")\n";
 
     return;
 }
 
 void GfaBubbleFinder::find_bubbles()
 {
-    log_stream() << "Detecting bubbles (at most " << params_.max_paths << " paths each) ...\n";
+    log_stream() << "Finding bubbles (at most " << params_.max_paths << " paths each) ...\n";
     bubbles_.clear();
     bubble_branch_pairs_ = {};
 
@@ -212,7 +212,7 @@ void GfaBubbleFinder::find_bubbles()
         collect_strict_sources_tips_();
     }
     if (sources_.empty() || tips_.empty()) {
-        warning_stream() << "  ! No strict sources or tips found, skip bubble detection.\n";
+        warning_stream() << "  ! No possible bubble starts or no dead ends found; skipping bubble detection\n\n";
         return;
     }
 
@@ -267,7 +267,7 @@ void GfaBubbleFinder::find_bubbles()
 
     pool.stop();
 
-    log_stream() << "  - Total bubbles detected: " << bubbles_.size() << "\n" << "\n";
+    log_stream() << "  - Bubbles found: " << bubbles_.size() << "\n" << "\n";
 
     // Post-processing
     if (!params_.keep_nested) filter_nested_bubbles();
@@ -754,7 +754,7 @@ Bubble GfaBubbleFinder::detect_closed_bubble_from_source_(Vertex v, uint64_t bfs
 
 void GfaBubbleFinder::filter_nested_bubbles()
 {
-    log_stream() << "Filtering fully nested bubbles ...\n";
+    log_stream() << "Removing bubbles nested inside other bubbles ...\n";
     if (bubbles_.size() < 2) {
         bubble_branch_pairs_ = build_bubble_branch_pairs_();
         return;
@@ -831,8 +831,8 @@ void GfaBubbleFinder::filter_nested_bubbles()
 
     const size_t removed = bubbles_.size() - kept.size();
     bubbles_ = std::move(kept);
-    log_stream() << "  - Fully nested bubbles removed: " << removed << "\n";
-    log_stream() << "  - Bubbles retained: " << bubbles_.size() << "\n\n";
+    log_stream() << "  - Nested bubbles removed: " << removed << "\n";
+    log_stream() << "  - Bubbles kept: " << bubbles_.size() << "\n\n";
 
     bubble_branch_pairs_ = build_bubble_branch_pairs_();
 }
@@ -840,7 +840,7 @@ void GfaBubbleFinder::filter_nested_bubbles()
 
 GfaBubble::BubbleBranchPairs_ GfaBubbleFinder::build_bubble_branch_pairs_() const
 {
-    log_stream() << "Building bubble branch groups ...\n";
+    log_stream() << "Listing the nodes of each bubble ...\n";
 
     GfaBubble::BubbleBranchPairs_ used;
     used.seg_to_groups.reserve(bubbles_.size() * 8 + 16);
@@ -897,7 +897,7 @@ GfaBubble::BubbleBranchPairs_ GfaBubbleFinder::build_bubble_branch_pairs_() cons
         xs.erase(std::unique(xs.begin(), xs.end()), xs.end());
     }
 
-    log_stream() << "  - Built " << group_id << " bubble branch groups with " << total_nodes << " nodes\n\n";
+    log_stream() << "  - Bubbles listed: " << group_id << " (" << total_nodes << " nodes; a node shared by several bubbles counted for each)\n\n";
 
     return used;
 }
@@ -977,7 +977,7 @@ void GfaBubbleFinder::print_bubbles() const
 
 void GfaBubbleFinder::find_forks()
 {
-    log_stream() << "Detecting forks ...\n";
+    log_stream() << "Finding forks ...\n";
     forks_.clear();
 
     const uint32_t V = static_cast<uint32_t>(graph_.getNumNodes() * 2);
@@ -1015,7 +1015,7 @@ void GfaBubbleFinder::find_forks()
         ForkGroup g(v, std::move(children));
         forks_.push_back(std::move(g));
     }
-    log_stream() << "  - Total forks detected: " << forks_.size() << "\n" << "\n";
+    log_stream() << "  - Forks found: " << forks_.size() << "\n" << "\n";
 }
 
 void GfaBubbleFinder::print_forks() const
@@ -1038,7 +1038,7 @@ void GfaBubbleFinder::print_forks() const
 
 std::vector<Vertex> GfaBubbleFinder::collect_sources_for_homo_() const
 {
-    log_stream() << "Collecting sources for homologous path enumeration ...\n";
+    log_stream() << "Selecting start nodes for homologous paths ...\n";
 
     const uint32_t V = static_cast<uint32_t>(graph_.getNumNodes() * 2);
 
@@ -1063,7 +1063,7 @@ std::vector<Vertex> GfaBubbleFinder::collect_sources_for_homo_() const
         }
     }
 
-    log_stream() << "  - sources: " << sources.size() << "\n\n";
+    log_stream() << "  - Start nodes (both strands counted): " << sources.size() << "\n\n";
 
     return sources;
 }
@@ -1072,7 +1072,7 @@ std::vector<minimizerdna::Sketch> GfaBubbleFinder::build_source_mm_library_(
     const std::vector<Vertex>& sources
 ) const
 {
-    log_stream() << "Building minimizer library for source nodes ...\n";
+    log_stream() << "Computing minimizers of start nodes ...\n";
 
     const uint32_t V = static_cast<uint32_t>(graph_.getNumNodes() * 2);
     std::vector<minimizerdna::Sketch> node_sketches(V);
@@ -1128,8 +1128,8 @@ std::vector<minimizerdna::Sketch> GfaBubbleFinder::build_source_mm_library_(
 
     pool.stop();
 
-    log_stream() << "  - Source nodes: " << sources.size() << "\n";
-    log_stream() << "  - Total valid node sketches: " << valid << "\n\n";
+    log_stream() << "  - Start nodes: " << sources.size() << "\n";
+    log_stream() << "  - Start nodes with minimizers: " << valid << "\n\n";
 
     return node_sketches;
 }
@@ -1139,7 +1139,7 @@ std::vector<NodeGroupEntry> GfaBubbleFinder::cluster_sources_by_mm_(
     const std::vector<minimizerdna::Sketch>& node_sketches
 ) const
 {
-    log_stream() << "Clustering sources by minimizer index ...\n";
+    log_stream() << "Grouping similar start nodes ...\n";
 
     struct SourceRef {
         Vertex vtx{Vertex(UINT32_MAX)};
@@ -1184,7 +1184,7 @@ std::vector<NodeGroupEntry> GfaBubbleFinder::cluster_sources_by_mm_(
     std::vector<NodeGroupEntry> groups;
 
     if (n < 2) {
-        log_stream() << "  - Total source groups: 0\n\n";
+        log_stream() << "  - Groups of similar start nodes: 0\n\n";
         return groups;
     }
 
@@ -1362,7 +1362,7 @@ std::vector<NodeGroupEntry> GfaBubbleFinder::cluster_sources_by_mm_(
         }
     }
 
-    log_stream() << "  - Total source groups: " << groups.size() << "\n\n";
+    log_stream() << "  - Groups of similar start nodes: " << groups.size() << "\n\n";
 
     if (DEBUG_ENABLED) {
         for (const NodeGroupEntry& group : groups) {
@@ -1386,7 +1386,7 @@ std::vector<NodeGroupEntry> GfaBubbleFinder::dedup_adjacent_source_groups_(
     std::vector<NodeGroupEntry> groups
 ) const
 {
-    log_stream() << "Deduplicating adjacent source groups ...\n";
+    log_stream() << "Removing start node groups right next to another group ...\n";
 
     struct SourcePosition {
         uint32_t comp{UINT32_MAX};
@@ -1463,7 +1463,7 @@ std::vector<NodeGroupEntry> GfaBubbleFinder::dedup_adjacent_source_groups_(
         previous = &current;
     }
 
-    log_stream() << "  - Source groups after adjacent-topology deduplication: " << deduped.size() << " (removed " << groups.size() - deduped.size() << ")\n\n";
+    log_stream() << "  - Groups kept: " << deduped.size() << " (removed " << groups.size() - deduped.size() << ")\n\n";
 
     return deduped;
 }
@@ -1472,7 +1472,7 @@ std::vector<HomoTask_> GfaBubbleFinder::build_homo_tasks_(
     std::vector<NodeGroupEntry> groups
 ) const
 {
-    log_stream() << "Collecting homo tasks ...\n";
+    log_stream() << "Preparing homologous path searches ...\n";
 
     std::vector<HomoTask_> tasks;
     tasks.reserve(sources_.size() + groups.size());
@@ -1556,7 +1556,7 @@ std::vector<HomoTask_> GfaBubbleFinder::build_homo_tasks_(
         debug_stream() << "\n";
     }
 
-    log_stream() << "  - Tasks: " << tasks.size() << "\n\n";
+    log_stream() << "  - Searches: " << tasks.size() << " (one per branching node and per group of similar start nodes)\n\n";
     return tasks;
 }
 
@@ -1770,12 +1770,12 @@ void GfaBubbleFinder::filter_diff_source_context_()
     for (size_t i = 0; i < homologous_paths_.size(); ++i) {
         if (rejected[i]) {
             const HomologousPath& path = homologous_paths_[i];
-            warning_stream() << "  ! Possible misassembly or repetitive region " << ++removed << '\n';
+            warning_stream() << "  ! Possible misassembly or repeat (case " << ++removed << ")\n";
 
             for (size_t j = 0; j < path.sources.size(); ++j) {
                 std::ostringstream line;
                 line << std::fixed << std::setprecision(2)
-                     << "    ! path" << j << ": "
+                     << "  !   Path " << j + 1 << ": "
                      << graph_.getNodeName(path.sources[j].segment_id())
                      << (path.sources[j].is_reverse() ? '-' : '+')
                      << " -> "
@@ -1792,7 +1792,7 @@ void GfaBubbleFinder::filter_diff_source_context_()
     }
     homologous_paths_.resize(next);
 
-    log_stream() << "  - Internal different-source paths without collinear context removed: " << removed << '\n';
+    log_stream() << "  - Removed as possible misassembly or repeat (no matching homologous paths on both sides): " << removed << '\n';
 }
 
 void GfaBubbleFinder::find_homologous_paths()
@@ -1808,12 +1808,12 @@ void GfaBubbleFinder::find_homologous_paths()
 
     if (!has_sequence) {
         homologous_paths_.clear();
-        log_stream() << "Detecting homologous paths ...\n";
-        log_stream() << "  - Skipped: input graph has no segment sequences\n";
-        log_stream() << "  - Homologous paths before deduplication: 0\n";
-        log_stream() << "  - Homologous paths after deduplication: 0\n";
-        log_stream() << "  - Same source number: 0\n";
-        log_stream() << "  - Different source number: 0\n\n";
+        log_stream() << "Finding homologous paths ...\n";
+        log_stream() << "  - Skipped: the graph has no node sequences\n";
+        log_stream() << "  - Homologous paths before removing duplicates: 0\n";
+        log_stream() << "  - Homologous paths kept: 0\n";
+        log_stream() << "  - Kept paths from the same start node: 0\n";
+        log_stream() << "  - Kept paths from different start nodes: 0\n\n";
         return;
     }
 
@@ -1842,7 +1842,7 @@ void GfaBubbleFinder::find_homologous_paths()
     }
 
     // ------------------------------------------------ Detect homologous paths ------------------------------------------------
-    log_stream() << "Detecting homologous paths ...\n";
+    log_stream() << "Finding homologous paths ...\n";
 
     homologous_paths_.clear();
     homologous_paths_.reserve(tasks.size());
@@ -1909,10 +1909,10 @@ void GfaBubbleFinder::find_homologous_paths()
         }
     }
 
-    log_stream() << "  - Homologous paths before deduplication: " << before_dedup << "\n";
-    log_stream() << "  - Homologous paths after deduplication: " << homologous_paths_.size() << "\n";
-    log_stream() << "  - Same source number: " << same_source_num << "\n";
-    log_stream() << "  - Different source number: " << diff_source_num << "\n\n";
+    log_stream() << "  - Homologous paths before removing duplicates: " << before_dedup << "\n";
+    log_stream() << "  - Homologous paths kept: " << homologous_paths_.size() << "\n";
+    log_stream() << "  - Kept paths from the same start node: " << same_source_num << "\n";
+    log_stream() << "  - Kept paths from different start nodes: " << diff_source_num << "\n\n";
 
     label_path_clusters();
 }
@@ -3587,12 +3587,12 @@ void GfaBubbleFinder::label_path_clusters()
 {
     const size_t total = bubbles_.size() + homologous_paths_.size();
 
-    log_stream() << "Clustering bubble and homologous paths ...\n";
-    log_stream() << "  - Bubble path groups: " << bubbles_.size() << "\n";
-    log_stream() << "  - Homologous path groups: " << homologous_paths_.size() << "\n";
+    log_stream() << "Grouping similar paths into alleles ...\n";
+    log_stream() << "  - Bubbles: " << bubbles_.size() << "\n";
+    log_stream() << "  - Homologous paths: " << homologous_paths_.size() << "\n";
 
     if (total == 0) {
-        log_stream() << "Finished clustering bubble and homologous paths\n\n";
+        std::cerr << '\n';
         return;
     }
 
@@ -3667,7 +3667,7 @@ void GfaBubbleFinder::label_path_clusters()
     prog.finish();
     pool.stop();
 
-    log_stream() << "Finished clustering bubble and homologous paths\n\n";
+    std::cerr << '\n';
 }
 /* ================================================================================================================
  *                                         PATH CLUSTERING END
@@ -3837,7 +3837,7 @@ void BubbleWriter::save_gfa(
     bool write_seq,
     const std::string& command_line
 ) const {
-    log_stream() << "Writing bubble to " << output_file << " ...\n";
+    log_stream() << "Writing bubbles and homologous paths ...\n";
 
     const std::size_t nb = bubbles_.size();
     const std::size_t nh = homologous_paths_.size();
@@ -4138,7 +4138,7 @@ void BubbleWriter::save_gfa(
         }
     }
 
-    log_stream() << "  - Total records written: " << nb + nh << "\n\n";
+    log_stream() << "  - Bubbles and homologous paths: " << nb + nh << "\n\n";
 }
 
 // ------------------------------------------------ Contig P-line genotype index ------------------------------------------------
@@ -4514,23 +4514,21 @@ std::vector<MosaicSite> BubbleWriter::save_vcf(
 
     log_stream() << "Writing bubble VCF to " << output_prefix << ".bubbles.vcf ...\n";
     if (use_primary_paths) {
-        log_stream() << "  - Using " << primary_index->size() << " primary contig paths as reference\n";
+        log_stream() << "  - Primary contigs used as reference: " << primary_index->size() << "\n";
         if (primary_index->size() != reference_paths->size()) {
-            warning_stream() << "  ! Skipped " << reference_paths->size() - primary_index->size()
-                             << " invalid primary contig path(s)\n";
+            warning_stream() << "  ! Skipped " << reference_paths->size() - primary_index->size() << " invalid primary contig path(s)\n";
         }
     } else if (!use_liftover) {
-        log_stream() << "  - No PAF provided; using bubble positions from GFA\n";
+        log_stream() << "  - Bubble positions: taken from the graph (no PAF given)\n";
     }
     if (!use_primary_paths && !use_ref) {
-        log_stream() << "  - No reference provided; REF will not be extracted\n";
+        log_stream() << "  - REF alleles: not filled in (no reference given)\n";
     }
     if (!use_primary_paths && !use_liftover && use_ref) {
-        log_stream() << "  - No PAF provided; REF will not be extracted\n";
+        log_stream() << "  - REF alleles: not filled in (no PAF given)\n";
     }
     if (use_p_genotypes) {
-        log_stream() << "  - Using " << contig_paths.path_count() << " contig P-lines from "
-                     << contig_paths.sample_names().size() << " samples for genotypes\n";
+        log_stream() << "  - Contigs used for genotypes: " << contig_paths.path_count() << " (from " << contig_paths.sample_names().size() << " samples)\n";
     }
 
     std::unordered_map<std::string, std::vector<liftover::Pafinfo>> pafs;
@@ -4542,7 +4540,7 @@ std::vector<MosaicSite> BubbleWriter::save_vcf(
 
     liftover::SeqDB db;
     if (use_external_ref_sequence && !db.load(ref_file)) {
-        error_stream() << "Load ref failed: " << ref_file << "\n";
+        error_stream() << "Cannot load the reference sequence: " << ref_file << "\n";
         std::exit(1);
     }
 
@@ -5034,18 +5032,16 @@ std::vector<MosaicSite> BubbleWriter::save_vcf(
     }
 
     if (use_primary_paths && primary_unmatched > 0) {
-        warning_stream() << "  ! Skipped " << primary_unmatched
-                         << " bubble(s) without an exact primary-path allele\n";
+        log_stream() << "  - Bubbles skipped (no allele exactly on a primary contig): " << primary_unmatched << '\n';
     }
     if (use_primary_paths && primary_ambiguous > 0) {
-        warning_stream() << "  ! Skipped " << primary_ambiguous
-                         << " bubble(s) with multiple exact primary-path placements\n";
+        log_stream() << "  - Bubbles skipped (found at several places on the primary contigs): " << primary_ambiguous << '\n';
     }
     if (before_merge > vcf_records.size()) {
         log_stream() << "  - Duplicate VCF alleles merged: "
                      << before_merge - vcf_records.size() << "\n";
     }
-    log_stream() << "  - Total VCF records written: " << vcf_records.size() << "\n\n";
+    log_stream() << "  - VCF records written: " << vcf_records.size() << "\n\n";
     return mosaic_sites;
 }
 

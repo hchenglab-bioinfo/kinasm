@@ -107,7 +107,7 @@ static inline std::string remove_caret(std::string_view s, uint32_t& cut_offset)
     for (char c : s) {
         if (c == '^') {
             if (seen) {
-                error_stream() << "enzyme spec has multiple '^': " << std::string(s) << std::endl;
+                error_stream() << "Enzyme site has multiple '^': " << std::string(s) << std::endl;
                 std::exit(1);
             }
             seen = true;
@@ -118,7 +118,7 @@ static inline std::string remove_caret(std::string_view s, uint32_t& cut_offset)
     }
 
     if (!seen) {
-        error_stream() << "enzyme spec must contain '^': " << std::string(s) << std::endl;
+        error_stream() << "Enzyme site must contain '^': " << std::string(s) << std::endl;
         std::exit(1);
     }
     if (out.empty()) {
@@ -128,7 +128,7 @@ static inline std::string remove_caret(std::string_view s, uint32_t& cut_offset)
 
     for (char c : out) {
         if (iupac_mask(c) == 0) {
-            error_stream() << "invalid IUPAC base in enzyme spec: " << std::string(s) << std::endl;
+            error_stream() << "Invalid IUPAC base in enzyme site: " << std::string(s) << std::endl;
             std::exit(1);
         }
     }
@@ -204,7 +204,7 @@ public:
         kseq_t* ks = kseq_init(fp);
         if (!ks) {
             gzclose(fp);
-            error_stream() << "kseq_init failed" << std::endl;
+            error_stream() << "Cannot read sequences from " << path << std::endl;
             std::exit(1);
         }
 
@@ -266,10 +266,10 @@ void Index::build(const ResSitOpts& params)
 {
     clear();
 
-    log_stream() << "Building restriction site index from FASTA: " << params.genome_file << "\n";
+    log_stream() << "Finding restriction sites in " << params.genome_file << " ...\n";
 
     if (params.enzymes.empty()) {
-        error_stream() << "no enzyme specs provided" << std::endl;
+        error_stream() << "No enzyme site given (-e/--enzyme)" << std::endl;
         std::exit(1);
     }
 
@@ -326,11 +326,10 @@ void Index::build(const ResSitOpts& params)
         }
     }
 
-    log_stream() << "Restriction site index built\n";
     log_stream() << "  - Chromosomes: " << chrom_order_.size() << "\n";
     log_stream() << "  - Enzymes: " << enzymes_.size() << "\n";
     log_stream() << "  - Chromosomes with sites: " << chrom_with_sites << "\n";
-    log_stream() << "  - Unique cut positions: " << total_sites << "\n";
+    log_stream() << "  - Unique cut positions: " << total_sites << "\n\n";
 }
 
 size_t Index::n_chrom() const {

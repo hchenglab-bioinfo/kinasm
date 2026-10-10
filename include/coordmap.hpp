@@ -174,7 +174,7 @@ public:
         normalize_records(recs_);
         build_bin_index();
 
-        log_stream() << "  - Loaded records: " << num_records() << "\n" << "\n";
+        log_stream() << "  - Mapped interval pairs: " << num_records() << "\n" << "\n";
 
         return true;
     }
@@ -653,7 +653,7 @@ private:
         out = SidePlan{};
         trim_view(sv);
         if (sv.empty()) {
-            error_stream() << "Empty side at line " << line_no << std::endl;
+            error_stream() << "Empty column at line " << line_no << std::endl;
             std::exit(1);
         }
 
@@ -679,7 +679,7 @@ private:
         }
 
         if (parts.empty()) {
-            error_stream() << "Bad side at line " << line_no << std::endl;
+            error_stream() << "Bad column at line " << line_no << std::endl;
             std::exit(1);
         }
 
@@ -689,7 +689,7 @@ private:
 
         size_t first_colon = last.find(':');
         if (first_colon == std::string_view::npos) {
-            error_stream() << "Missing ':' in side at line " << line_no << std::endl;
+            error_stream() << "Missing ':' in column at line " << line_no << std::endl;
             std::exit(1);
         }
 
@@ -700,7 +700,7 @@ private:
             std::string_view sub = last.substr(last_colon + 1);
             uint32_t sb = 0, se = 0;
             if (!parse_numdash_num(sub, sb, se) || sb > se) {
-                error_stream() << "Bad slice at line " << line_no << std::endl;
+                error_stream() << "Bad range after the last ':' at line " << line_no << std::endl;
                 std::exit(1);
             }
             gslice = Slice{sb, se, true};
@@ -712,7 +712,7 @@ private:
             trim_view(p);
             size_t c = p.find(':');
             if (c == std::string_view::npos) {
-                error_stream() << "Bad piece (no ':') at line " << line_no << std::endl;
+                error_stream() << "Missing ':' between name and range at line " << line_no << std::endl;
                 std::exit(1);
             }
 

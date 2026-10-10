@@ -152,7 +152,7 @@ bool GfaDepth::count_from_kmer(
     const mmidx::MinimizerIndex& GIndex,
     const std::string& out_file
 ) {
-    log_stream() << "Computing node depth from k-mer index ..." << "\n";
+    log_stream() << "Computing node depth from read k-mers ..." << "\n";
 
     if (GIndex.size() == 0) {
         error_stream() << "k-mer index is empty. Please check the input GFA file for correctness.\n";
@@ -487,7 +487,7 @@ void GfaDepth::write_A_depth_bed_(
 
 bool GfaDepth::count_from_A(const std::string& out_file)
 {
-    log_stream() << "Computing node depth from GFA A-lines ..." << "\n";
+    log_stream() << "Computing node depth from GFA A-lines ..." << "\n\n";
 
     // Segment offsets
     std::vector<uint32_t> seg_offsets;

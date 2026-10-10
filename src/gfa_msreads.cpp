@@ -77,7 +77,7 @@ void GfaMsReads::run() {
     tables.unitigs.save("locus\tsample\thap\tunitig\tlength\n");
     tables.reads.save("locus\tsample\tread\tsource\n");
     if (needed.empty()) {
-        log_stream() << (loci_.empty() ? "No gap or low-confidence region found.\n\n" : "No locus needs a co-assembly.\n\n");
+        warning_stream() << (loci_.empty() ? "  ! No gaps or low-confidence regions found; no reads collected\n\n" : "  ! No locus needs a co-assembly; no reads collected\n\n");
         return;
     }
 
@@ -92,6 +92,7 @@ void GfaMsReads::run() {
 
     // ------------------------------------------ 5. Collect Reads, One Sample at a Time ------------------------------------------
     static const char* source_names[] = {"", "utg", "ctg", "utg,ctg"};
+    static const char* source_labels[] = {"", " (from unitigs)", " (from contigs)", " (from unitigs and contigs)"};
     size_t total_reads = 0;
     for (size_t index = 0; index < samples_.size(); ++index) {
         Sample sample;
@@ -127,7 +128,7 @@ void GfaMsReads::run() {
         }
         pool.stop();
 
-        log_stream() << "  - Reads collected: " << collected << (used ? std::string(" (from ") + source_names[used] + ')' : "") << "\n\n";
+        log_stream() << "  - Reads collected: " << collected << source_labels[used] << "\n\n";
         total_reads += collected;
     }
 
@@ -153,14 +154,14 @@ void GfaMsReads::find_loci_() {
     std::unordered_set<std::string> present;
     for (const Fragment& fragment : fragments_) present.insert(fragment.sample);
     for (const std::string& name : samples_) {
-        if (!present.count(name)) warning_stream() << "  ! Sample " << name << " has no contig path in the graph\n";
+        if (!present.count(name)) warning_stream() << "  ! Sample " << name << " has no contigs in the graph\n";
     }
 
     // ------------------------------------------ 2. Index Support ------------------------------------------
     index_support_();  // support_ and the shared nodes on the layout
 
     // ------------------------------------------ 3. Scan Layout for Gaps and Low-Confidence Windows ------------------------------------------
-    log_stream() << "Scanning contig layouts for gaps and low-confidence windows ...\n";
+    log_stream() << "Listing the gaps and low-confidence regions of each haplotype ...\n";
     const auto layout_end = [](const Fragment& fragment) { return fragment.layout_start + static_cast<int64_t>(fragment.length); };
     const Fragment* last[3] = {};  // contig of each haplotype reaching furthest along the layout
     size_t gaps = 0;
@@ -192,7 +193,7 @@ void GfaMsReads::find_loci_() {
         return locus.causes.begin()->second == LOWCONF && found != gap_spans.end() &&
                std::any_of(found->second.begin(), found->second.end(), [&](const auto& gap) { return gap.first <= locus.layout_end && locus.layout_begin <= gap.second; });
     });
-    log_stream() << "  - Low-confidence intervals away from gaps: " << loci_.size() - gaps << '\n';
+    log_stream() << "  - Low-confidence regions away from gaps: " << loci_.size() - gaps << '\n';
 
     // ------------------------------------------ 5. Merge Loci ------------------------------------------
     merge_loci_();
@@ -476,7 +477,7 @@ void GfaMsReads::merge_loci_() {
 
 // The reads anchors: --flank of shared bp past the nearest ones when no sample is complete, else those; crossing loci join
 void GfaMsReads::anchor_loci_() {
-    log_stream() << "Extending the anchors of the loci without a complete sample by --flank ...\n";
+    log_stream() << "Widening the loci without a complete sample by --flank on each side ...\n";
 
     // ------------------------------------------ 1. Walk Outward One Flank ------------------------------------------
     // --flank bp of shared nodes from the nearest anchor on, or as many as there are
@@ -519,7 +520,7 @@ void GfaMsReads::anchor_loci_() {
         else merged.push_back(std::move(locus));
     }
     loci_ = std::move(merged);
-    log_stream() << "  - Loci after joining crossing anchors: " << loci_.size() << "\n\n";
+    log_stream() << "  - Loci after joining those that now overlap: " << loci_.size() << "\n\n";
 }
 
 // The first and last contig of each haplotype across each locus, and the samples crossing it whole on one contig, both haplotypes (one on a haploid chromosome)
@@ -655,7 +656,7 @@ void GfaMsReads::load_reads_from_ctg_(const std::vector<std::string>& paths) {
             contig_rows_[found->second][find_path_name_(contig)].emplace_back(std::move(read), Placement{0, contig_begin, contig_end, reverse});
             ++rows;
         }
-        log_stream() << "  - " << path << ": " << rows << " records\n";
+        log_stream() << "  - " << path << ": " << rows << " read placements\n";
     }
     std::cerr << '\n';
 }
@@ -705,7 +706,7 @@ void GfaMsReads::load_reads_from_utg_(size_t index, Sample& sample) {
 
     log_stream() << "Collecting reads of sample " << samples_[index] << " (" << index + 1 << '/' << samples_.size() << ") ...\n";
     log_stream() << "  - Reads on unitigs: " << sample.read_names.size() << '\n';
-    log_stream() << "  - Reads on contigs: " << placements << " (" << sample.contig_reads.size() << " contigs)\n";
+    log_stream() << "  - Read placements on contigs: " << placements << " (" << sample.contig_reads.size() << " contigs)\n";
 }
 
 // anchor on collapsed graph -> anchor on haplotype ctg -> reads -> anchor on utg

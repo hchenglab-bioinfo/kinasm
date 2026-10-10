@@ -290,7 +290,7 @@ GfaGapfillMosaic::GfaGapfillMosaic(
 
 void GfaGapfillMosaic::save(const std::string& prefix, const std::string& command_line) const
 {
-    log_stream() << "Writing mosaic-focused graph to " << prefix << ".mosaic.gfa ...\n";
+    log_stream() << "Writing the graph around mosaic sites to " << prefix << ".mosaic.gfa ...\n";
 
     const PrimaryIndex index(graph_, bubbles_, primary_paths_);
     const auto& paths = index.paths();
@@ -469,7 +469,7 @@ void GfaGapfillMosaic::save(const std::string& prefix, const std::string& comman
         no_seq.save(line.str());
     }
 
-    log_stream() << "  - Mosaic blocks: " << block_count << "\n";
-    log_stream() << "  - Bubbles retained: " << retained_bubbles << "\n";
-    log_stream() << "  - Segments written: " << output.segments.size() << "\n\n";
+    log_stream() << "  - Regions around mosaic sites (--mosaic_flank): " << block_count << "\n";
+    log_stream() << "  - Bubbles kept in them: " << retained_bubbles << "\n";
+    log_stream() << "  - Nodes written: " << output.segments.size() << "\n\n";
 }

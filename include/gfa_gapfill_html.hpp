@@ -9,11 +9,11 @@ namespace gapfill_html {
 struct Contig {
     uint32_t id{0}, component{0};
     uint8_t hap{0};
-    uint64_t bp{0}, backbone_bp{0};
+    uint64_t bp{0}, backbone_bp{0}, trimmed_bp{0};  // trimmed_bp: cut off the contig start by the haploid duplicate removal
     int64_t start{0};
     bool reverse{false};
     std::string name, sample, first_vertex, last_vertex;
-    bool relay{false};  // two co-assembled contigs relayed: a bridge, not drawn
+    bool relay{false};  // two co-assembled contigs relayed: a bridge only, drawn dotted
 };
 
 struct Connection {
@@ -24,6 +24,7 @@ struct Connection {
     uint64_t phase_right_target_bp{0}, phase_right_bridge_bp{0};
     double phase_score{0.5};
     bool homolog_span{false};
+    int64_t gap_bp{0};  // gap between the two target contigs; negative when they overlap
     uint64_t left_cut_bp{0}, right_cut_bp{0}; // target contig cuts
     uint64_t bridge_left_bp{0}, bridge_right_bp{0};
 

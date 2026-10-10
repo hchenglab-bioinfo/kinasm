@@ -242,7 +242,7 @@ std::vector<std::string> liftover(const LiftoverOpts& opt)
     bed_reader(opt.bedFile, beds);
     paf_reader(opt.pafFile, opt.min_mapq, opt.min_ali_len, pafs, paf_ends, paf_idx_ends);
 
-    log_stream() << "Liftover BED intervals ..." << "\n";
+    log_stream() << "Lifting over BED intervals ..." << "\n";
 
     // Compile regex once (thread-safe for const usage)
     std::shared_ptr<const std::regex> rxp;
@@ -314,7 +314,7 @@ std::vector<std::string> liftover(const LiftoverOpts& opt)
 
     pool.stop();
 
-    log_stream() << "  - Generated " << blocks.size() << " liftover blocks" << "\n" << "\n";
+    log_stream() << "  - BED intervals: " << blocks.size() << "\n" << "\n";
 
     return blocks;
 }
@@ -874,7 +874,7 @@ bool SeqDB::load(const std::string& path) {
     kseq_t* ks = kseq_init(fp);
     if (!ks) {
         gzclose(fp);
-        error_stream() << "kseq_init failed" << std::endl;
+        error_stream() << "Cannot read sequences from " << path << std::endl;
         std::exit(1);
     }
 
@@ -910,12 +910,12 @@ void check(const coordmap::CoordMap& M, const LiftoverOpts& opt) {
 
     SeqDB db;
     if (!db.load(opt.referenceFile)) {
-        error_stream() << "Load ref failed: " + opt.referenceFile << std::endl;
+        error_stream() << "Cannot load reference: " + opt.referenceFile << std::endl;
         std::exit(1);
     }
 
     CheckStats st;
-    log_stream() << "Win=" << opt.check_win << " step=" << opt.check_step << "\n";
+    log_stream() << "Checking lifted sequences in " << opt.check_win << " bp windows every " << opt.check_step << " bp ...\n";
 
     for (const auto& ctg : db.names) {
         const std::string* src_seq = db.get(ctg);
@@ -942,7 +942,7 @@ void check(const coordmap::CoordMap& M, const LiftoverOpts& opt) {
                 if (!dst_seq || h.qend > src_seq->size() || h.end > dst_seq->size()) {
                     ++st.bounds_error;
                     if (st.examples < opt.max_examples) {
-                        warning_stream() << "  ! " << ctg << ":" << h.qbeg << "-" << h.qend
+                        warning_stream() << "  ! Lifted range outside the reference: " << ctg << ":" << h.qbeg << "-" << h.qend
                                          << " -> " << tname << ":" << h.beg << "-" << h.end
                                          << (h.rev ? " (-)\n" : " (+)\n");
                         ++st.examples;
@@ -952,10 +952,10 @@ void check(const coordmap::CoordMap& M, const LiftoverOpts& opt) {
                 if (!qlen || qlen != dlen) {
                     ++st.len_mismatch;
                     if (st.examples < opt.max_examples) {
-                        warning_stream() << "  ! " << ctg << ":" << h.qbeg << "-" << h.qend
+                        warning_stream() << "  ! Lifted range with a different length: " << ctg << ":" << h.qbeg << "-" << h.qend
                                          << " -> " << tname << ":" << h.beg << "-" << h.end
-                                         << " qlen=" << qlen << " dlen=" << dlen
-                                         << (h.rev ? " (-)\n" : " (+)\n");
+                                         << (h.rev ? " (-)" : " (+)")
+                                         << ", " << qlen << " bp vs " << dlen << " bp\n";
                         ++st.examples;
                     }
                     continue;
@@ -977,27 +977,25 @@ void check(const coordmap::CoordMap& M, const LiftoverOpts& opt) {
                 if (diffs && st.examples < opt.max_examples) {
                     const uint32_t ctx0 = (first > 10 ? first - 10 : 0);
                     const uint32_t ctx1 = std::min<uint32_t>(first + 10, qlen);
-                    warning_stream() << "  ! " << ctg << ":" << h.qbeg << "-" << h.qend
+                    warning_stream() << "  ! Lifted range with different bases: " << ctg << ":" << h.qbeg << "-" << h.qend
                                      << " -> " << tname << ":" << h.beg << "-" << h.end
                                      << (h.rev ? " (-)" : " (+)")
-                                     << " first=" << first << " diffs=" << diffs << "\n"
-                                     << "       SRC(" << ctx0 << "-" << ctx1 << "): " << src.substr(ctx0, ctx1 - ctx0) << "\n"
-                                     << "       DST(" << ctx0 << "-" << ctx1 << "): " << dst.substr(ctx0, ctx1 - ctx0) << "\n";
+                                     << ", " << diffs << " different bases, first at offset " << first << "\n"
+                                     << "       Source (" << ctx0 << "-" << ctx1 << "): " << src.substr(ctx0, ctx1 - ctx0) << "\n"
+                                     << "       Lifted (" << ctx0 << "-" << ctx1 << "): " << dst.substr(ctx0, ctx1 - ctx0) << "\n";
                     ++st.examples;
                 }
             }
         }
     }
 
-    log_stream()
-        << "  - windows=" << st.windows_total
-        << " hit=" << st.windows_hit
-        << " mapped=" << st.mapped_bases
-        << " equal=" << st.equal_bases
-        << " diff=" << st.diff_bases
-        << " len_mis=" << st.len_mismatch
-        << " bounds=" << st.bounds_error
-        << "\n";
+    log_stream() << "  - Windows checked: " << st.windows_total << "\n";
+    log_stream() << "  - Windows with a lifted range: " << st.windows_hit << "\n";
+    log_stream() << "  - Bases compared: " << st.mapped_bases << "\n";
+    log_stream() << "  - Identical bases: " << st.equal_bases << "\n";
+    log_stream() << "  - Different bases: " << st.diff_bases << "\n";
+    log_stream() << "  - Lifted ranges with a different length: " << st.len_mismatch << "\n";
+    log_stream() << "  - Lifted ranges outside the reference: " << st.bounds_error << "\n\n";
 
     return;
 }

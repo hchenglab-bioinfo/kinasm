@@ -36,7 +36,7 @@ public:
         bool is_rev
     ) const {
         if (!(beg < end)) {
-            error_stream() << "require beg < end, got [" << beg << "," << end << ")\n";
+            error_stream() << "Node piece start must be smaller than its end, got [" << beg << "," << end << ")\n";
             std::exit(1);
         }
 
@@ -62,7 +62,7 @@ public:
         uint64_t total_len = 0;
         for (const auto& p : pieces) total_len += p.len;
         if (end > total_len) {
-            error_stream() << "slice exceeds base length: " + base + " (length=" + std::to_string(total_len) + ")" + " slice=[" + std::to_string(beg) + "," + std::to_string(end) + ")";
+            error_stream() << "Node piece [" + std::to_string(beg) + "," + std::to_string(end) + ") goes past the end of " + base + " (" + std::to_string(total_len) + " bp)\n";
             std::exit(1);
         }
 
@@ -360,7 +360,7 @@ private:
         for (auto& tk : split_(base, delim)) {
             std::string r; uint64_t lo=0, hi=0; bool rev=false;
             if (!parse_token_dir_(tk, r, lo, hi, rev)) {
-                error_stream() << "invalid token: " + tk + " in composite name: " + base + "\n";
+                error_stream() << "Cannot read part " + tk + " of node name " + base + "\n";
                 std::exit(1);
             }
             out.push_back(Piece{std::move(r), lo, hi, rev, hi - lo});

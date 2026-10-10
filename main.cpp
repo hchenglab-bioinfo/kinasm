@@ -37,7 +37,7 @@ int main(int argc, char** argv) {
 
     const std::string command_line = program::cmdline(argc, argv);
     log_stream() << "Version: " << program::version << '\n';
-    log_stream() << "Data: " << getTime() << '\n';
+    log_stream() << "Date: " << getTime() << '\n';
     log_stream() << "Command: " << command_line << "\n\n";
 
     const double start_time = realtime();
