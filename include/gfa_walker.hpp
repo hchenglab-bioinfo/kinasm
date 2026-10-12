@@ -26,7 +26,7 @@ class GreedyBranchTracker {
 public:
     static constexpr uint64_t NO_BRANCH = UINT64_MAX;
 
-    explicit GreedyBranchTracker(uint32_t stall_limit);
+    explicit GreedyBranchTracker(uint32_t stall_rounds);
 
     bool disabled() const;
     bool has_branch(uint64_t branch) const;
@@ -38,9 +38,9 @@ public:
     void reset(uint64_t branch);
 
 private:
-    uint32_t stall_limit_{0};
+    uint32_t stall_rounds_{0};
     uint32_t last_stall_{0};
-    std::unordered_map<uint64_t, uint32_t> stall_rounds_;
+    std::unordered_map<uint64_t, uint32_t> stall_counts_;
     std::unordered_set<uint64_t> closed_branches_;
 };
 /* ================================================================================================================
@@ -125,7 +125,7 @@ public:
         bool skip_comp,
         bool& hit_limits,
         uint64_t max_states,
-        uint32_t stall_round_limit = 2,
+        uint32_t stall_rounds = 2,
         uint32_t required_sample = UINT32_MAX
     ) const;
 

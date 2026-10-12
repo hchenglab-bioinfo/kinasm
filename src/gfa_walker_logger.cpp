@@ -41,7 +41,7 @@ void GfaWalkerLogger::greedy_header(
     uint32_t max_depth,
     uint32_t max_paths,
     uint64_t max_states,
-    uint32_t stall_limit,
+    uint32_t stall_rounds,
     bool use_topo,
     uint32_t src_rank,
     uint32_t sink_rank,
@@ -56,7 +56,7 @@ void GfaWalkerLogger::greedy_header(
     debug_stream() << indent(1) << "max_depth : " << max_depth << "\n";
     debug_stream() << indent(1) << "max_paths : " << max_paths << "\n";
     debug_stream() << indent(1) << "max_states : " << max_states << "\n";
-    debug_stream() << indent(1) << "stall_lim : " << stall_limit << "\n";
+    debug_stream() << indent(1) << "stall_rounds : " << stall_rounds << "\n";
     debug_stream() << indent(1) << "region_sz : " << region_size << "\n";
 
     if (use_topo) {
@@ -68,7 +68,7 @@ void GfaWalkerLogger::greedy_round(
     uint32_t round,
     size_t path_count,
     size_t covered_count,
-    uint32_t stall_rounds,
+    uint32_t stall_count,
     uint64_t dfs_states
 ) const {
     if (!enabled_) return;
@@ -77,7 +77,7 @@ void GfaWalkerLogger::greedy_round(
     debug_stream() << indent(1) << "round " << round << "\n";
     debug_stream() << indent(2) << "path_count   : " << path_count << "\n";
     debug_stream() << indent(2) << "covered      : " << covered_count << "\n";
-    debug_stream() << indent(2) << "stall_rounds : " << stall_rounds << "\n";
+    debug_stream() << indent(2) << "stall_count  : " << stall_count << "\n";
     debug_stream() << indent(2) << "dfs_states   : " << dfs_states << "\n";
 }
 
@@ -148,7 +148,7 @@ void GfaWalkerLogger::greedy_discard(const std::vector<uint32_t>& p, const std::
 
     debug_stream() << indent(2) << "path discarded, " << reason << "\n";
     path(p, 3, "discarded path:");
-    debug_stream() << indent(2) << "stall_rounds -> " << next_stall << "\n";
+    debug_stream() << indent(2) << "stall_count -> " << next_stall << "\n";
 }
 
 void GfaWalkerLogger::greedy_summary(size_t path_count, size_t covered_count, uint64_t dfs_states, uint32_t rounds) const {

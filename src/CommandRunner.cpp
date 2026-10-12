@@ -39,14 +39,14 @@ using namespace wfa;
 namespace {
 
 // Complete options shared with the global thread setting.
-BubbleOpts bubble_options(const AppConfig& cfg)
+BubbleOpts build_bubble_options(const AppConfig& cfg)
 {
     BubbleOpts options = cfg.bubble;
     options.threads = static_cast<uint32_t>(cfg.global.threads);
     return options;
 }
 
-opt::AlignmentOptions alignment_options(const AppConfig& cfg)
+opt::AlignmentOptions build_read_alignment_options(const AppConfig& cfg)
 {
     opt::InitParams params;
     params.k = cfg.global.kmerLen;
@@ -58,7 +58,7 @@ opt::AlignmentOptions alignment_options(const AppConfig& cfg)
     return opt::init_opts(params);
 }
 
-opt::AlignmentOptions graph_alignment_options(const AppConfig& cfg)
+opt::AlignmentOptions build_graph_alignment_options(const AppConfig& cfg)
 {
     opt::AlignmentOptions options;
     options.chain = cfg.map.chainOpts;
@@ -70,20 +70,20 @@ opt::AlignmentOptions graph_alignment_options(const AppConfig& cfg)
 }
 
 // Select the values used by one collapse round.
-CollapseOpts collapse_options(
+CollapseOpts build_collapse_options(
     const AppConfig& cfg,
-    double min_jaccard,
+    double min_cov,
     int min_eq,
-    double min_match_ratio,
+    double min_match,
     double min_ali_ratio
 ) {
     CollapseOpts options = cfg.collapse;
     options.min_eq = min_eq;
-    options.min_match_ratio = min_match_ratio;
+    options.min_match = min_match;
     options.min_ali_ratio = min_ali_ratio;
-    options.min_jaccard = min_jaccard;
-    options.homologous_k = cfg.bubble.homo_k;
-    options.homologous_window = cfg.bubble.homo_w;
+    options.min_cov = min_cov;
+    options.homo_k = cfg.bubble.homo_k;
+    options.homo_w = cfg.bubble.homo_w;
     return options;
 }
 
@@ -95,17 +95,17 @@ void run_collapse(int argc, char** argv, const std::string& command_line)
     std::vector<std::string> cur_gfa_names;
 
     if (ctg_mode) {
-        CollapseOpts options = collapse_options(
+        CollapseOpts options = build_collapse_options(
             cfg,
-            cfg.collapse.min_jaccards.front(),
+            cfg.collapse.min_covs.front(),
             cfg.collapse.min_eqs.front(),
-            cfg.collapse.min_match_ratios.front(),
+            cfg.collapse.min_matches.front(),
             cfg.collapse.min_ali_ratios.front()
         );
         options.command_line = command_line;
         GfaCtgCollapser G(options);
         G.disable_repeat_mask();
-        G.set_opts(graph_alignment_options(cfg));
+        G.set_opts(build_graph_alignment_options(cfg));
         G.set_complex_marking(false);
         cur_gfa_files = G.build_ctg_graph(options);
     } else {
@@ -129,49 +129,49 @@ void run_collapse(int argc, char** argv, const std::string& command_line)
         }
 
         const int min_eq = iter_value(cfg.collapse.min_eqs, iter);
-        const double min_jaccard = iter_value(cfg.collapse.min_jaccards, iter);
-        const double min_match_ratio = iter_value(cfg.collapse.min_match_ratios, iter);
+        const double min_cov = iter_value(cfg.collapse.min_covs, iter);
+        const double min_match = iter_value(cfg.collapse.min_matches, iter);
         const double min_ali_ratio = iter_value(cfg.collapse.min_ali_ratios, iter);
         const double same_sim = iter_value(cfg.collapse.same_sims, iter);
-        const uint32_t same_min_len = iter_value(cfg.collapse.same_min_lens, iter);
-        const uint32_t diff_min_src = iter_value(cfg.collapse.diff_min_srcs, iter);
+        const uint32_t same_len = iter_value(cfg.collapse.same_lens, iter);
+        const uint32_t diff_src_len = iter_value(cfg.collapse.diff_src_lens, iter);
         const double diff_sim = iter_value(cfg.collapse.diff_sims, iter);
-        const uint32_t diff_min_len = iter_value(cfg.collapse.diff_min_lens, iter);
+        const uint32_t diff_len = iter_value(cfg.collapse.diff_lens, iter);
 
-        log_stream() << "  - Alignment: --min_eq " << format_size_arg_(min_eq) << ", --min_jaccard " << format_double_(min_jaccard)
-                     << ", --min_match " << format_double_(min_match_ratio) << ", --min_ali_ratio " << format_double_(min_ali_ratio) << "\n";
-        log_stream() << "  - Homologous paths: --same_sim " << format_double_(same_sim) << ", --same_len " << format_size_arg_(same_min_len)
-                     << ", --diff_src_len " << format_size_arg_(diff_min_src) << ", --diff_sim " << format_double_(diff_sim)
-                     << ", --diff_len " << format_size_arg_(diff_min_len) << "\n\n";
+        log_stream() << "  - Alignment: --min_eq " << format_size_arg_(min_eq) << ", --min_cov " << format_double_(min_cov)
+                     << ", --min_match " << format_double_(min_match) << ", --min_ali_ratio " << format_double_(min_ali_ratio) << "\n";
+        log_stream() << "  - Homologous paths: --same_sim " << format_double_(same_sim) << ", --same_len " << format_size_arg_(same_len)
+                     << ", --diff_src_len " << format_size_arg_(diff_src_len) << ", --diff_sim " << format_double_(diff_sim)
+                     << ", --diff_len " << format_size_arg_(diff_len) << "\n\n";
 
-        CollapseOpts round_options = collapse_options(
-            cfg, min_jaccard, min_eq, min_match_ratio, min_ali_ratio
+        CollapseOpts round_options = build_collapse_options(
+            cfg, min_cov, min_eq, min_match, min_ali_ratio
         );
         GfaCtgCollapser G(std::move(round_options));
         if (ctg_mode) G.disable_repeat_mask();
 
-        G.set_opts(graph_alignment_options(cfg));
+        G.set_opts(build_graph_alignment_options(cfg));
         G.set_complex_marking(!ctg_mode && cfg.bubble.check_complex);
         G.load_from_GFA(cur_gfa_files, cur_gfa_names);
         G.build_component_index();
         G.build_vertex_topological_index();
         if (!ctg_mode && iter == 0 && cfg.bubble.check_complex) {
             G.detect_complex_regions(
-                cfg.bubble.cx_branch_degree,
-                cfg.bubble.cx_hub_degree,
+                cfg.bubble.cx_branch_deg,
+                cfg.bubble.cx_hub_deg,
                 cfg.bubble.cx_min_nodes,
                 cfg.bubble.cx_min_branches,
                 /*skip_comp=*/false
             );
         }
 
-        BubbleOpts finder_params = bubble_options(cfg);
+        BubbleOpts finder_params = build_bubble_options(cfg);
         finder_params.keep_nested = true;
         finder_params.same_sim = same_sim;
-        finder_params.same_min_len = same_min_len;
-        finder_params.diff_min_src = diff_min_src;
+        finder_params.same_len = same_len;
+        finder_params.diff_src_len = diff_src_len;
         finder_params.diff_sim = diff_sim;
-        finder_params.diff_min_len = diff_min_len;
+        finder_params.diff_len = diff_len;
         GfaBubble::GfaBubbleFinder finder(G, std::move(finder_params));
 
         finder.find_bubbles();
@@ -204,9 +204,10 @@ void run_collapse(int argc, char** argv, const std::string& command_line)
         if (G.getNumPaths() > 0) G.rebuild_component_paths();
 
         if (ctg_mode && is_last_iter) {
-            BubbleOpts repeat_bubble_options = bubble_options(cfg);
+            BubbleOpts repeat_bubble_options = build_bubble_options(cfg);
             repeat_bubble_options.keep_nested = false;
             G.normalize_repeat_paths(cfg.collapse, std::move(repeat_bubble_options));
+            if (!cfg.collapse.keep_ends) G.trim_unshared_ends();
         }
 
         const bool write_paths = G.getNumPaths() > 0;
@@ -240,16 +241,16 @@ void run_msfix(int argc, char** argv, const std::string& command_line)
     MsFixOpts params = cfg.msfix;
 
     // One collapse round with the settings of the later collapse iterations
-    CollapseOpts collapse = collapse_options(
+    CollapseOpts collapse = build_collapse_options(
         cfg,
-        cfg.collapse.min_jaccards.back(),
+        cfg.collapse.min_covs.back(),
         cfg.collapse.min_eqs.back(),
-        cfg.collapse.min_match_ratios.back(),
+        cfg.collapse.min_matches.back(),
         cfg.collapse.min_ali_ratios.back()
     );
     GfaMsFix G(std::move(collapse), std::move(params));
     G.disable_repeat_mask();
-    G.set_opts(graph_alignment_options(cfg));
+    G.set_opts(build_graph_alignment_options(cfg));
     G.set_complex_marking(false);
     G.load_from_GFA({cfg.msfix.gfa_file});
     G.build_component_index(false);
@@ -261,17 +262,17 @@ void run_gapfill(int argc, char** argv, const std::string& command_line)
 {
     AppConfig cfg = main_gapfill(argc, argv);
     GapfillOpts params = cfg.gapfill;
-    params.alignment_options = graph_alignment_options(cfg);
+    params.alignment_options = build_graph_alignment_options(cfg);
     params.threads = static_cast<uint32_t>(cfg.global.threads);
     params.html_file = cfg.gapfill.prefix + ".gapfill.html";
 
     auto find_gapfill_bubbles = [&cfg](const GfaGraph& graph) {
-        BubbleOpts params = bubble_options(cfg);
+        BubbleOpts params = build_bubble_options(cfg);
         params.max_depth = cfg.gapfill.max_depth;
         params.max_paths = cfg.gapfill.max_paths;
         params.max_states = cfg.gapfill.max_states;
         params.path_sim = cfg.gapfill.path_sim;
-        params.stall_round_limit = cfg.gapfill.stall_round_limit;
+        params.stall_rounds = cfg.gapfill.stall_rounds;
         params.mosaic_freq = cfg.gapfill.mosaic_freq;
         params.keep_nested = true;
 
@@ -344,9 +345,9 @@ void run_gapfill(int argc, char** argv, const std::string& command_line)
     }
 
     if (!misassemblies.empty()) {
-        CollapseOpts collapse_params = collapse_options(
+        CollapseOpts collapse_params = build_collapse_options(
             cfg,
-            cfg.gapfill.min_jaccard,  // a contig end goes to the one other component that covers this much of it
+            cfg.gapfill.min_cov,  // a contig end goes to the one other component that covers this much of it
             cfg.collapse.min_eqs.front(),
             cfg.gapfill.min_match,
             cfg.gapfill.min_ali_ratio
@@ -354,7 +355,7 @@ void run_gapfill(int argc, char** argv, const std::string& command_line)
         collapse_params.min_mapq = cfg.gapfill.min_mapq;
         collapse_params.min_ali_len = 0;
         GfaCtgCollapser collapser(std::move(collapse_params));
-        collapser.set_opts(graph_alignment_options(cfg));
+        collapser.set_opts(build_graph_alignment_options(cfg));
         collapser.set_complex_marking(false);
         collapser.load_from_GFA({cfg.gapfill.prefix + ".gapfill.ms.gfa"});
         collapser.build_component_index(false);
@@ -405,7 +406,7 @@ void run_mapq_boost(int argc, char** argv, const std::string& command_line)
 {
     AppConfig cfg = main_mapq_boost(argc, argv);
     coordmap::CoordMap coormap_idx;
-    coormap_idx.load(cfg.homq.mapFiles);
+    coormap_idx.load(cfg.mapq_boost.mapFiles);
 
     // Restriction-site index (optional)
     rsite::Index rsite_idx;
@@ -414,11 +415,11 @@ void run_mapq_boost(int argc, char** argv, const std::string& command_line)
         rsite_idx.build(cfg.ressit);
     }
 
-    cfg.homq.threads = cfg.global.threads;
-    cfg.homq.io_threads = cfg.global.IOthreads;
-    mapqboost::MapqBooster booster(coormap_idx, rsite_idx, cfg.homq);
+    cfg.mapq_boost.threads = cfg.global.threads;
+    cfg.mapq_boost.io_threads = cfg.global.IOthreads;
+    mapqboost::MapqBooster booster(coormap_idx, rsite_idx, cfg.mapq_boost);
 
-    booster.run(cfg.homq.in_bam, cfg.homq.out_bam);
+    booster.run(cfg.mapq_boost.input_file, cfg.mapq_boost.output_file);
 }
 
 void run_liftover(int argc, char** argv, const std::string& command_line)
@@ -466,12 +467,12 @@ void run_bubble(int argc, char** argv, const std::string& command_line)
     G.build_vertex_topological_index();
     if (cfg.bubble.check_complex) {
         G.detect_complex_regions(
-            cfg.bubble.cx_branch_degree, cfg.bubble.cx_hub_degree,
+            cfg.bubble.cx_branch_deg, cfg.bubble.cx_hub_deg,
             cfg.bubble.cx_min_nodes, cfg.bubble.cx_min_branches, /*skip_comp=*/false
         );
     }
 
-    GfaBubble::GfaBubbleFinder finder(G, bubble_options(cfg));
+    GfaBubble::GfaBubbleFinder finder(G, build_bubble_options(cfg));
 
     finder.find_bubbles();
     finder.find_homologous_paths();
@@ -479,10 +480,10 @@ void run_bubble(int argc, char** argv, const std::string& command_line)
     if (DEBUG_ENABLED) finder.print_bubbles();
     if (DEBUG_ENABLED) finder.print_homologous_paths();
 
-    finder.save_bubble_as_gfa(cfg.bubble.out_prefix + ".bubbles.gfa", cfg.bubble.min_bubble_len, cfg.bubble.min_bubble_nodes, /*write_seq=*/true, command_line);
-    finder.save_bubble_as_gfa(cfg.bubble.out_prefix + ".bubbles.noseq.gfa", cfg.bubble.min_bubble_len, cfg.bubble.min_bubble_nodes, /*write_seq=*/false, command_line);
+    finder.save_bubble_as_gfa(cfg.bubble.prefix + ".bubbles.gfa", cfg.bubble.min_bubble_len, cfg.bubble.min_bubble_nodes, /*write_seq=*/true, command_line);
+    finder.save_bubble_as_gfa(cfg.bubble.prefix + ".bubbles.noseq.gfa", cfg.bubble.min_bubble_len, cfg.bubble.min_bubble_nodes, /*write_seq=*/false, command_line);
     if (cfg.bubble.write_vcf) {
-        finder.save_bubble_as_vcf(cfg.bubble.out_prefix, cfg.bubble.paf_file, cfg.bubble.ref_file, cfg.bubble.min_mapq, cfg.bubble.min_ali_len);
+        finder.save_bubble_as_vcf(cfg.bubble.prefix, cfg.bubble.paf_file, cfg.bubble.ref_file, cfg.bubble.min_mapq, cfg.bubble.min_ali_len);
     }
 }
 
@@ -490,7 +491,7 @@ void run_augment(int argc, char** argv, const std::string& command_line)
 {
     AppConfig cfg = main_augment(argc, argv);
     GfaAugmenter G(cfg.collapse);
-    G.set_opts(graph_alignment_options(cfg));
+    G.set_opts(build_graph_alignment_options(cfg));
     G.load_from_GFA({cfg.augment.gfa_file});
     G.augment(cfg.augment.vcf_file, cfg.augment.prefix);
     G.save_to_disk(cfg.augment.prefix + ".augment.gfa", /*write_paths=*/false, /*write_align=*/false, /*write_seq=*/true, command_line);
@@ -503,7 +504,7 @@ void run_deoverlap(int argc, char** argv, const std::string& command_line)
 
     GfaDeoverlapper G(cfg.collapse);
 
-    G.set_opts(graph_alignment_options(cfg));
+    G.set_opts(build_graph_alignment_options(cfg));
     G.load_from_GFA(cfg.collapse.gfaFiles, cfg.collapse.gfaNames);
 
     G.deoverlap(cfg.collapse.prefix);
@@ -523,7 +524,7 @@ void run_gfa2fa(int argc, char** argv, const std::string& command_line)
 void run_depth(int argc, char** argv, const std::string& command_line)
 {
     AppConfig cfg = main_depth(argc, argv);
-    opt::AlignmentOptions options = alignment_options(cfg);
+    opt::AlignmentOptions options = build_read_alignment_options(cfg);
 
     // Load graph
     DepthOpts params = cfg.depth;
@@ -548,7 +549,7 @@ void run_depth(int argc, char** argv, const std::string& command_line)
 void run_align(int argc, char** argv, const std::string& command_line)
 {
     AppConfig cfg = main_align(argc, argv);
-    opt::AlignmentOptions options = alignment_options(cfg);
+    opt::AlignmentOptions options = build_read_alignment_options(cfg);
 
     // Preset
     if      (cfg.map.preset == "ont")      opt::Preset::map_ont(options.chain, options.anchor, options.extend, options.align);

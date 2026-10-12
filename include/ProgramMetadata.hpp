@@ -7,13 +7,13 @@
 namespace program {
 
 inline constexpr const char* name        = "liftasm";
-inline constexpr const char* description = "Merge, de-overlap, and collapse hifiasm GFA assembly graphs.";
-inline constexpr const char* version     = "0.2-r41";
-inline constexpr const char* build_date  = "2026/10/09";
+inline constexpr const char* description = "Merge the hifiasm graphs of several samples of one individual and fill the gaps in their contigs.";
+inline constexpr const char* version     = "0.2-r42";
+inline constexpr const char* build_date  = "2026/10/12";
 inline constexpr const char* author      = "Zezhen Du";
 inline constexpr const char* email       = "dzz0539@gmail.com or zezhen.du@yale.edu";
 
-inline constexpr const char* version_note = "Adds source-aware node-level gap filling and optional full-phase haplotype exchange.";
+inline constexpr const char* version_note = "Adds CTG-mode collapse and the msreads -> msfix -> gapfill steps that fill contig gaps.";
 
 inline std::string cmdline(int argc, char** argv) {
     std::ostringstream oss;

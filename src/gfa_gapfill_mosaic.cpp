@@ -267,14 +267,6 @@ static std::string sample_names(const GfaGraph& graph, uint32_t sid)
     return out;
 }
 
-static std::string clean_command(std::string command)
-{
-    for (char& c : command) {
-        if (c == '\t' || c == '\n' || c == '\r') c = ' ';
-    }
-    return command;
-}
-
 } // namespace
 
 
@@ -428,11 +420,15 @@ void GfaGapfillMosaic::save(const std::string& prefix, const std::string& comman
 
     SAVE with_seq(prefix + ".mosaic.gfa");
     SAVE no_seq(prefix + ".mosaic.noseq.gfa");
-    std::string header = "H\tVN:Z:1.0\nH\tTS:Z:liftasm\n";
-    if (!command_line.empty()) header += "H\tCL:Z:" + clean_command(command_line) + '\n';
-    header += "H\tCO:Z:  BI:i   source bubble id\n";
-    header += "H\tCO:Z:  SR:Z   original bubble source node\n";
-    header += "H\tCO:Z:  SK:Z   original bubble sink node\n";
+    const std::string header = gfa_header(command_line, {
+        {"S", "LN:i", "node length (bp)"},
+        {"S", "SN:Z", "samples, or sample haplotypes, that carry the node"},
+        {"S", "CX:i", "1 for a node of a complex region, left unmerged"},
+        {"P", "BI:i", "bubble id"},
+        {"P", "PI:i", "allele path id within the bubble"},
+        {"P", "SR:Z", "bubble source node"},
+        {"P", "SK:Z", "bubble sink node"},
+    });
     with_seq.save(header);
     no_seq.save(header);
 

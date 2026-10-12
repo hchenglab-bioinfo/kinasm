@@ -26,7 +26,7 @@ public:
         uint32_t max_depth,
         uint32_t max_paths,
         uint64_t max_states,
-        uint32_t stall_limit,
+        uint32_t stall_rounds,
         bool use_topo,
         uint32_t src_rank,
         uint32_t sink_rank,
@@ -37,7 +37,7 @@ public:
         uint32_t round,
         size_t path_count,
         size_t covered_count,
-        uint32_t stall_rounds,
+        uint32_t stall_count,
         uint64_t dfs_states
     ) const;
 

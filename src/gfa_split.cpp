@@ -21,6 +21,7 @@ bool GfaSplitter::save_component_to_disk_(
     };
 
     SAVE saver(filename);
+    saver.save(graph_header_(""));
     std::ostringstream oss;
 
     bool wrote_node = false;
@@ -39,6 +40,7 @@ bool GfaSplitter::save_component_to_disk_(
 
         const std::string sn = sample_ids_to_csv_(n.sample_ids);
         if (!sn.empty()) oss << "\tSN:Z:" << sn;
+        if (n.is_complex) oss << "\tCX:i:1";
 
         oss << GfaAuxParser::write_aux_as_text(n.aux.aux_data);
         oss << '\n';
@@ -105,7 +107,10 @@ bool GfaSplitter::save_component_to_disk_(
                 oss << nodes_[s.node_id].name << (s.is_reverse ? '-' : '+');
             }
 
-            oss << "\t*\n";
+            oss << "\t*";
+            if (p.trimmed_bp) oss << "\tTB:i:" << p.trimmed_bp;
+            if (p.trimmed_end_bp) oss << "\tTE:i:" << p.trimmed_end_bp;
+            oss << '\n';
 
             saver.save(oss.str());
             oss.str("");

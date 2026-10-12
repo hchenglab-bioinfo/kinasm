@@ -22,15 +22,15 @@ static bool vertex_has_sample(const GfaGraph& graph, uint32_t vertex, uint32_t s
 /* ================================================================================================================
  *                                      GREEDY BRANCH TRACKER START
  * ================================================================================================================ */
-GreedyBranchTracker::GreedyBranchTracker(uint32_t stall_limit)
-    : stall_limit_(stall_limit)
+GreedyBranchTracker::GreedyBranchTracker(uint32_t stall_rounds)
+    : stall_rounds_(stall_rounds)
 {
-    stall_rounds_.reserve(64);
+    stall_counts_.reserve(64);
     closed_branches_.reserve(64);
 }
 
 bool GreedyBranchTracker::disabled() const {
-    return stall_limit_ == 0;
+    return stall_rounds_ == 0;
 }
 
 bool GreedyBranchTracker::has_branch(uint64_t branch) const {
@@ -61,11 +61,11 @@ uint32_t GreedyBranchTracker::stall(uint64_t branch) {
     if (disabled()) return last_stall_;
     if (!has_branch(branch)) return last_stall_;
 
-    uint32_t& count = stall_rounds_[branch];
+    uint32_t& count = stall_counts_[branch];
     ++count;
     last_stall_ = count;
 
-    if (count >= stall_limit_) {
+    if (count >= stall_rounds_) {
         closed_branches_.insert(branch);
     }
 
@@ -75,7 +75,7 @@ uint32_t GreedyBranchTracker::stall(uint64_t branch) {
 void GreedyBranchTracker::reset(uint64_t branch) {
     if (disabled()) return;
     if (!has_branch(branch)) return;
-    stall_rounds_[branch] = 0;
+    stall_counts_[branch] = 0;
     last_stall_ = 0;
 }
 /* ================================================================================================================
@@ -329,7 +329,7 @@ std::vector<std::vector<uint32_t>> GfaWalker::enumerate_paths_greedy_DFS(
     bool skip_comp,
     bool& hit_limits,
     uint64_t max_states,
-    uint32_t stall_round_limit,
+    uint32_t stall_rounds,
     uint32_t required_sample
 ) const {
     std::vector<std::vector<uint32_t>> out;
@@ -353,7 +353,7 @@ std::vector<std::vector<uint32_t>> GfaWalker::enumerate_paths_greedy_DFS(
         max_depth,
         max_paths,
         max_states,
-        stall_round_limit,
+        stall_rounds,
         ctx.use_topo_filter(),
         ctx.src_rank(),
         ctx.sink_rank(),
@@ -370,7 +370,7 @@ std::vector<std::vector<uint32_t>> GfaWalker::enumerate_paths_greedy_DFS(
     std::unordered_map<uint64_t, uint32_t> edge_try_count;
     edge_try_count.reserve(256);
 
-    GreedyBranchTracker branches(stall_round_limit);
+    GreedyBranchTracker branches(stall_rounds);
 
     uint64_t dfs_states = 0;
     uint32_t round_id = 0;

@@ -99,7 +99,7 @@ uint32_t vertex_of(const PathSegment& segment) {
 
 
 // ================================================= Layout =================================================
-// The contig layout as gapfill and msreads place it, haploid chromosomes moved onto one haplotype; it borrows the graph until release(), which keeps the move
+// The contig layout as gapfill and msreads lay it out, haploid chromosomes moved onto one haplotype; it borrows the graph until release(), which keeps the move
 class GfaMsFix::Layout : public GfaGapfill {
 public:
     Layout(GfaGraph&& graph, const MsFixOpts& options)
@@ -315,7 +315,7 @@ void GfaMsFix::place_coassemblies_() {
     build_component_index(false);  // the co-assembled nodes come last and unlinked: the components of the loci keep their ids
 
     // ------------------------------------------------ Windows Align ------------------------------------------------
-    // A co-assembly aligns to the backbone from anchor to anchor of its locus, where its reads came from, and --flank out;
+    // A co-assembly aligns to the backbone from anchor to anchor of its locus, where its reads came from, and --ali_flank out;
     // an open side, or an anchor off the backbone, keeps the locus end on the layout
     std::unordered_map<uint32_t, int64_t> anchor_layout_bp;  // anchor node -> bp of its backbone before it, INT64_MIN off the backbone
     for (const Locus& locus : loci_) {
@@ -339,8 +339,8 @@ void GfaMsFix::place_coassemblies_() {
         const int64_t left_layout_bp = backbone_layout_bp(locus.left_anchor), right_layout_bp = backbone_layout_bp(locus.right_anchor);
         const int64_t layout_begin = left_layout_bp == INT64_MIN ? locus.layout_begin : left_layout_bp;
         const int64_t layout_end = right_layout_bp == INT64_MIN ? locus.layout_end : right_layout_bp + static_cast<int64_t>(nodes_[Vertex::get_segment_id(locus.right_anchor)].length);
-        const int64_t flank = static_cast<int64_t>(options_.flank);
-        const std::pair<int64_t, int64_t> window{layout_begin - flank, std::max(layout_end, layout_begin + 1) + flank};  // layout bp may be negative
+        const int64_t ali_flank = static_cast<int64_t>(options_.ali_flank);
+        const std::pair<int64_t, int64_t> window{layout_begin - ali_flank, std::max(layout_end, layout_begin + 1) + ali_flank};  // layout bp may be negative
         for (const std::string& contig : locus.coassembled) {
             components.emplace(contig, locus.component);
             windows.emplace(contig, window);
@@ -389,7 +389,7 @@ void GfaMsFix::place_coassemblies_() {
                         head_bp += nodes_[first.segments[k].node_id].length;
                     }
                     for (auto it = second.rbegin(); it != second.rend() && !on_first(*it); ++it) tail_bp += nodes_[it->node_id].length;
-                    if (!apart || head_bp <= collapser_params_.ctg_side_len || tail_bp <= collapser_params_.ctg_side_len) continue;
+                    if (!apart || head_bp <= collapser_params_.ctg_side || tail_bp <= collapser_params_.ctg_side) continue;
                     GfaPath relay{first_name + '_' + second_name.substr(second_name.find('.') + 1), {first.segments.begin(), first.segments.begin() + join_index}, first.sample};
                     relay.segments.insert(relay.segments.end(), join, second.end());
                     relays.push_back(std::move(relay));

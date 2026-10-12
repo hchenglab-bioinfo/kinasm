@@ -27,8 +27,8 @@ public:
         : GfaAugmenter(params),
           collapser_params_(std::move(params)),
           mm_opt_{
-              /*k=*/collapser_params_.homologous_k,
-              /*w=*/collapser_params_.homologous_window,
+              /*k=*/collapser_params_.homo_k,
+              /*w=*/collapser_params_.homo_w,
               /*seek_reverse=*/false,
               /*seed=*/0x8a5cd789635d2dffULL
           }
@@ -79,7 +79,7 @@ public:
 protected:
 
     CollapseOpts collapser_params_;
-    const minimizerdna::Options mm_opt_;     // Used to calculate Jaccard similarity between two homologous paths
+    const minimizerdna::Options mm_opt_;     // minimizer settings for the containment of two homologous paths (--min_cov)
 
     static uint32_t aligned_length_(
         uint32_t beg_a, uint32_t end_a,

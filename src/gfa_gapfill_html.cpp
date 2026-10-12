@@ -307,7 +307,7 @@ function drawMini(){
 }
 
 // ------ Detail and table ------
-// A stretch of a contig in its own coordinates and strand, counting the start a haploid duplicate removal cut off
+// A stretch of a contig in its own coordinates and strand, counting the start cut off before (TB tag, haploid duplicate removal)
 function formatInterval(n,a,b){
   if(n.rv)[a,b]=[n.b-b,n.b-a];
   return formatCount(n.t+a)+'–'+formatCount(n.t+b)+(n.rv?' (−)':' (+)');

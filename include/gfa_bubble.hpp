@@ -108,7 +108,7 @@ private:
     const GfaPathWalker path_walker_;
     const uint32_t    DEPTH_MARGIN_ = 50;  // Margin added to BFS max sink depth to limit DFS path enumeration
 
-    // Used to calculate Jaccard similarity between two homologous paths
+    // minimizer settings for homologous-path containment and path clustering
     const minimizerdna::Options mm_opt_;
 
 private:
@@ -409,13 +409,13 @@ private:
  * ================================================================================================================ */
 class PathClusterer {
 public:
-    PathClusterer(const GfaGraph& graph, double min_similarity, uint32_t kmer, uint32_t window);
+    PathClusterer(const GfaGraph& graph, double path_sim, uint32_t kmer, uint32_t window);
 
     std::vector<uint32_t> cluster(const std::vector<std::vector<uint32_t>>& paths, Type type) const;
 
 private:
     const GfaGraph& graph_;
-    const double min_similarity_;
+    const double path_sim_;
     const uint32_t kmer_;
     const uint32_t window_;
 };

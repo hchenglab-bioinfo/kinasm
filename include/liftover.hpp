@@ -127,6 +127,6 @@ struct SeqDB {
     const std::string* get(std::string_view name) const;
 };
 
-void check(const coordmap::CoordMap& M, const LiftoverOpts& opt);
+void check_map(const coordmap::CoordMap& M, const LiftoverOpts& opt);
 
 } // namespace liftover

@@ -12,6 +12,7 @@
 #include <future>
 #include <iomanip>
 #include <map>
+#include <numeric>
 #include <sstream>
 #include <string_view>
 #include <tuple>
@@ -79,6 +80,18 @@ uint64_t interval_union_length(std::vector<std::pair<uint32_t, uint32_t>> interv
         }
     }
     return total + end - beg;
+}
+
+// The N50 of the lengths
+uint64_t compute_n50(std::vector<uint64_t> lengths) {
+    std::sort(lengths.begin(), lengths.end(), std::greater<uint64_t>());
+    const uint64_t half = (std::accumulate(lengths.begin(), lengths.end(), uint64_t{0}) + 1) / 2;
+    uint64_t accumulated = 0;
+    for (uint64_t length : lengths) {
+        accumulated += length;
+        if (accumulated >= half) return length;
+    }
+    return 0;
 }
 
 uint32_t component_root(std::vector<uint32_t>& groups, uint32_t id) {
@@ -253,7 +266,6 @@ void GfaCtgCollapser::load_haplotypes(
     const std::vector<std::string>& hap1_files,
     const std::vector<std::string>& hap2_files,
     const std::vector<std::string>& sample_names,
-    uint32_t min_contig_len,
     bool map_original_names
 ) {
     std::vector<std::string> files;
@@ -284,37 +296,9 @@ void GfaCtgCollapser::load_haplotypes(
     load_from_GFA(files, names, /*read_links=*/false, duplicate_groups);
     track_original_names_ = false;
     paths_.clear();
-    filter_short_contigs_(min_contig_len);
     index_origins_(samples);
     initialize_backbones_();
     CtgCollapseDebugger::inputs(hap1_files, hap2_files, samples);
-}
-
-void GfaCtgCollapser::filter_short_contigs_(uint32_t min_contig_len) {
-    if (min_contig_len == 0) return;
-
-    uint64_t removed_bp = 0;
-    uint64_t removed_contigs = 0;
-    for (uint32_t sid = 0; sid < nodes_.size(); ++sid) {
-        if (nodes_[sid].deleted || nodes_[sid].length >= min_contig_len) continue;
-        removed_bp += nodes_[sid].length;
-        ++removed_contigs;
-        delete_segment(sid);
-    }
-
-    const size_t old_alignments = alignments_.size();
-    alignments_.erase(
-        std::remove_if(alignments_.begin(), alignments_.end(), [this](const GfaAlignment& alignment) {
-            return alignment.unitig_node_id >= nodes_.size() || nodes_[alignment.unitig_node_id].deleted;
-        }),
-        alignments_.end()
-    );
-    total_alignments_ = alignments_.size();
-
-    log_stream() << "Leaving out contigs shorter than " << min_contig_len << " bp (--ctg_min_len) ...\n";
-    log_stream() << "  - Contigs left out: " << removed_contigs << "\n";
-    log_stream() << "  - Sequence left out: " << std::fixed << std::setprecision(2) << static_cast<double>(removed_bp) / 1'000'000.0 << " Mb\n";
-    log_stream() << "  - Read placements left out: " << (old_alignments - alignments_.size()) << "\n\n";
 }
 
 void GfaCtgCollapser::index_origins_(const std::vector<std::string>& sample_names) {
@@ -486,7 +470,7 @@ std::vector<GfaCtgCollapser::AnchorBlock> GfaCtgCollapser::build_anchor_blocks_(
 
 std::vector<GfaCtgCollapser::AnchorBlock> GfaCtgCollapser::select_nonconflicting_blocks_(
     std::vector<AnchorBlock> blocks,
-    uint32_t short_contig_len
+    uint32_t ctg_short
 ) const {
     log_stream() << "Keeping non-overlapping blocks between best-partner contigs (--ctg_short) ...\n";
 
@@ -556,8 +540,8 @@ std::vector<GfaCtgCollapser::AnchorBlock> GfaCtgCollapser::select_nonconflicting
     std::unordered_set<uint64_t> accepted_pairs;
     accepted_pairs.reserve(candidates.size() * 2 + 1);
     for (const PairCandidate& pair : candidates) {
-        const bool a_short = short_contig_len > 0 && nodes_[pair.a_sid].length <= short_contig_len;
-        const bool b_short = short_contig_len > 0 && nodes_[pair.b_sid].length <= short_contig_len;
+        const bool a_short = ctg_short > 0 && nodes_[pair.a_sid].length <= ctg_short;
+        const bool b_short = ctg_short > 0 && nodes_[pair.b_sid].length <= ctg_short;
         const auto a_it = short_partner.find(pair.a_sid);
         const auto b_it = short_partner.find(pair.b_sid);
         if ((a_short && a_it != short_partner.end() && a_it->second != pair.b_sid) || (b_short && b_it != short_partner.end() && b_it->second != pair.a_sid)) continue;
@@ -611,9 +595,9 @@ std::vector<GfaCtgCollapser::AnchorBlock> GfaCtgCollapser::select_nonconflicting
 
 std::vector<GfaCtgCollapser::AnchorBlock> GfaCtgCollapser::filter_spanning_blocks_(
     std::vector<AnchorBlock> blocks,
-    double min_coverage
+    double ctg_anchor_cov
 ) const {
-    if (blocks.empty() || min_coverage <= 0.0) return blocks;
+    if (blocks.empty() || ctg_anchor_cov <= 0.0) return blocks;
 
     struct Bounds {
         uint32_t a_beg{UINT32_MAX}, a_end{0};
@@ -636,7 +620,7 @@ std::vector<GfaCtgCollapser::AnchorBlock> GfaCtgCollapser::filter_spanning_block
         const Bounds& span = item.second;
         const double a_cov = nodes_[a_sid].length == 0 ? 0.0 : static_cast<double>(span.a_end - span.a_beg) / nodes_[a_sid].length;
         const double b_cov = nodes_[b_sid].length == 0 ? 0.0 : static_cast<double>(span.b_end - span.b_beg) / nodes_[b_sid].length;
-        if (std::max(a_cov, b_cov) >= min_coverage) {
+        if (std::max(a_cov, b_cov) >= ctg_anchor_cov) {
             supported.insert((uint64_t(a_sid) << 33) | (uint64_t(b_sid) << 1) | reverse);
         }
     }
@@ -653,56 +637,109 @@ std::vector<GfaCtgCollapser::AnchorBlock> GfaCtgCollapser::filter_spanning_block
     return blocks;
 }
 
-void GfaCtgCollapser::align_unanchored_contigs_(
+// Align what shared reads miss on the haplotype with the shorter contig N50 to the contigs of the other haplotype
+void GfaCtgCollapser::align_missed_stretches_(
     const std::vector<AnchorBlock>& blocks,
-    uint32_t short_contig_len,
+    uint32_t ctg_short,
     const std::string& prefix
 ) {
-    std::vector<uint8_t> anchored(nodes_.size(), 0);
+    // ------ What shared reads hold ------
+    std::map<std::tuple<uint32_t, uint32_t, bool>, AnchorBlock> spans;
     for (const AnchorBlock& block : blocks) {
-        anchored[block.a_sid] = 1;
-        anchored[block.b_sid] = 1;
+        AnchorBlock& span = spans.try_emplace({block.a_sid, block.b_sid, block.reverse}, block).first->second;
+        span.a_beg = std::min(span.a_beg, block.a_beg);
+        span.a_end = std::max(span.a_end, block.a_end);
+        span.b_beg = std::min(span.b_beg, block.b_beg);
+        span.b_end = std::max(span.b_end, block.b_end);
+    }
+    std::vector<std::vector<std::pair<uint32_t, uint32_t>>> held(nodes_.size());
+    std::vector<uint8_t> anchored(nodes_.size(), 0);
+    for (const auto& [key, span] : spans) {
+        held[span.a_sid].emplace_back(span.a_beg, span.a_end);
+        held[span.b_sid].emplace_back(span.b_beg, span.b_end);
+        anchored[span.a_sid] = anchored[span.b_sid] = 1;
+    }
+    for (const BubbleAlignment& alignment : bubble_aligns_) {
+        held[Vertex::get_segment_id(alignment.v_a)].emplace_back(alignment.beg_a, alignment.end_a);
+        held[Vertex::get_segment_id(alignment.v_b)].emplace_back(alignment.beg_b, alignment.end_b);
     }
 
-    std::vector<AlignedPath> contigs;
-    size_t hap1_count = 0;
-    for (uint8_t hap = 1; hap <= 2; ++hap) {
-        for (uint32_t sid = 0; sid < nodes_.size(); ++sid) {
-            if (nodes_[sid].deleted || anchored[sid] || sid >= origins_.size() || origins_[sid].hap != hap) continue;  // VCF ALT nodes come after the contigs
-            const std::string sequence = get_oriented_sequence(Vertex(Vertex::make_vertex(sid, false)));
-            if (sequence.empty() || sequence == "*") continue;
+    // ------ The contigs to align to, and what aligns to them ------
+    std::vector<uint32_t> contigs[2];
+    std::vector<uint64_t> lengths[2];
+    for (uint32_t sid = 0; sid < std::min(nodes_.size(), origins_.size()); ++sid) {
+        if (nodes_[sid].deleted || origins_[sid].hap == 0) continue;
+        contigs[origins_[sid].hap - 1].push_back(sid);
+        lengths[origins_[sid].hap - 1].push_back(nodes_[sid].length);
+    }
+    const uint32_t reference_hap = compute_n50(lengths[1]) > compute_n50(lengths[0]) ? 1 : 0;
 
-            AlignedPath contig;
-            contig.name = nodes_[sid].name;
-            contig.sequence = sequence;
-            contig.pieces.push_back({Vertex::make_vertex(sid, false), 0, nodes_[sid].length});
-            contig.sample = hap - 1;
-            contigs.push_back(std::move(contig));
-            if (hap == 1) ++hap1_count;
+    std::vector<AlignedPath> aligned_paths;
+    std::vector<std::vector<uint32_t>> aligned_ids(nodes_.size());
+    const auto add_aligned = [&](uint32_t sid, uint32_t beg, uint32_t end) {
+        AlignedPath aligned;
+        const bool whole = beg == 0 && end == nodes_[sid].length;
+        aligned.name = whole ? nodes_[sid].name : nodes_[sid].name + ':' + std::to_string(beg) + '-' + std::to_string(end);
+        aligned.sequence = slice_seq_or_star_(nodes_, sid, beg, end, false);
+        if (aligned.sequence.empty() || aligned.sequence == "*") return;
+        aligned.pieces.push_back({Vertex::make_vertex(sid, false), 0, end - beg, beg});
+        aligned.id = static_cast<uint32_t>(aligned_paths.size());
+        aligned.sample = origins_[sid].hap - 1;
+        if (anchored[sid]) aligned.owner = aligned.id;
+        aligned_ids[sid].push_back(aligned.id);
+        aligned_paths.push_back(std::move(aligned));
+    };
+    for (uint32_t sid : contigs[reference_hap]) add_aligned(sid, 0, nodes_[sid].length);
+    const size_t reference_count = aligned_paths.size();
+    size_t stretches = 0;
+    for (uint32_t sid : contigs[1 - reference_hap]) {
+        if (!anchored[sid]) {
+            add_aligned(sid, 0, nodes_[sid].length);
+            continue;
+        }
+        std::vector<std::pair<uint32_t, uint32_t>>& intervals = held[sid];
+        std::sort(intervals.begin(), intervals.end());
+        intervals.emplace_back(nodes_[sid].length, nodes_[sid].length);
+        uint32_t from = 0;
+        for (const auto& [beg, end] : intervals) {
+            if (collapser_params_.ctg_side > 0 && beg > from + collapser_params_.ctg_side) {
+                add_aligned(sid, from, beg);
+                ++stretches;
+            }
+            from = std::max(from, end);
         }
     }
-    if (hap1_count == 0 || hap1_count == contigs.size()) return;
-    for (uint32_t i = 0; i < contigs.size(); ++i) contigs[i].id = i;
+    if (reference_count == aligned_paths.size()) return;
 
-    log_stream() << "Aligning contigs with no shared-read partner ...\n";
-    log_stream() << "  - Contigs on hap1: " << hap1_count << "\n";
-    log_stream() << "  - Contigs on hap2: " << contigs.size() - hap1_count << "\n\n";
+    const std::string haps[2] = {"hap1", "hap2"};
+    log_stream() << "Aligning what shared reads miss on " << haps[1 - reference_hap] << " to " << haps[reference_hap] << " ...\n";
+    log_stream() << "  - Contigs with no shared-read partner: " << aligned_paths.size() - reference_count - stretches << "\n";
+    log_stream() << "  - Stretches shared reads miss (--ctg_side): " << stretches << "\n";
+    log_stream() << "  - Contigs of " << haps[reference_hap] << " to align to: " << reference_count << "\n\n";
     std::vector<BubbleAlignment> alignments = align_queries_(
-        contigs, {"hap1", "hap2"}, prefix, short_contig_len
+        aligned_paths, {haps[0], haps[1]}, prefix, ctg_short, nullptr, ContigTarget::away_from, reference_hap
     );
-    if (alignments.empty() || collapser_params_.ctg_min_coverage <= 0.0) return;
+    if (alignments.empty()) return;
 
+    // ------ The pairs whose alignments span --ctg_cov of either path ------
+    const auto aligned_at = [&](uint32_t vertex, uint32_t pos) {
+        const std::vector<uint32_t>& ids = aligned_ids[Vertex::get_segment_id(vertex)];
+        return *std::find_if(ids.begin(), ids.end(), [&](uint32_t id) {
+            return pos < aligned_paths[id].pieces.front().node_beg + aligned_paths[id].sequence.size();
+        });
+    };
     struct Bounds {
         uint32_t a_beg{UINT32_MAX}, a_end{0};
         uint32_t b_beg{UINT32_MAX}, b_end{0};
     };
     using Key = std::tuple<uint32_t, uint32_t, bool>;
+    const auto key_of = [&](const BubbleAlignment& alignment) {
+        const bool reverse = Vertex::get_is_reverse(alignment.v_a) != Vertex::get_is_reverse(alignment.v_b);
+        return Key{aligned_at(alignment.v_a, alignment.beg_a), aligned_at(alignment.v_b, alignment.beg_b), reverse};
+    };
     std::map<Key, Bounds> bounds;
     for (const BubbleAlignment& alignment : alignments) {
-        const uint32_t a_sid = Vertex::get_segment_id(alignment.v_a);
-        const uint32_t b_sid = Vertex::get_segment_id(alignment.v_b);
-        const bool reverse = Vertex::get_is_reverse(alignment.v_a) != Vertex::get_is_reverse(alignment.v_b);
-        Bounds& span = bounds[{a_sid, b_sid, reverse}];
+        Bounds& span = bounds[key_of(alignment)];
         span.a_beg = std::min(span.a_beg, alignment.beg_a);
         span.a_end = std::max(span.a_end, alignment.end_a);
         span.b_beg = std::min(span.b_beg, alignment.beg_b);
@@ -710,13 +747,11 @@ void GfaCtgCollapser::align_unanchored_contigs_(
     }
 
     alignments.erase(std::remove_if(alignments.begin(), alignments.end(), [&](const BubbleAlignment& alignment) {
-        const uint32_t a_sid = Vertex::get_segment_id(alignment.v_a);
-        const uint32_t b_sid = Vertex::get_segment_id(alignment.v_b);
-        const bool reverse = Vertex::get_is_reverse(alignment.v_a) != Vertex::get_is_reverse(alignment.v_b);
-        const Bounds& span = bounds.at({a_sid, b_sid, reverse});
-        const double a_cov = nodes_[a_sid].length == 0 ? 0.0 : static_cast<double>(span.a_end - span.a_beg) / nodes_[a_sid].length;
-        const double b_cov = nodes_[b_sid].length == 0 ? 0.0 : static_cast<double>(span.b_end - span.b_beg) / nodes_[b_sid].length;
-        return std::max(a_cov, b_cov) < collapser_params_.ctg_min_coverage;
+        const Key key = key_of(alignment);
+        const Bounds& span = bounds.at(key);
+        const double a_cov = static_cast<double>(span.a_end - span.a_beg) / aligned_paths[std::get<0>(key)].sequence.size();
+        const double b_cov = static_cast<double>(span.b_end - span.b_beg) / aligned_paths[std::get<1>(key)].sequence.size();
+        return std::max(a_cov, b_cov) < collapser_params_.ctg_cov;
     }), alignments.end());
 
     bubble_aligns_.insert(
@@ -725,7 +760,7 @@ void GfaCtgCollapser::align_unanchored_contigs_(
         std::make_move_iterator(alignments.end())
     );
 
-    log_stream() << "Keeping alignments that span enough of a contig (--ctg_cov) ...\n";
+    log_stream() << "Keeping alignments that span enough of a contig or stretch (--ctg_cov) ...\n";
     log_stream() << "  - Alignments kept: " << alignments.size() << "\n\n";
     return;
 }
@@ -978,6 +1013,46 @@ void GfaCtgCollapser::rebuild_component_paths() {
     log_stream() << "  - Backbone paths across samples: " << global_count << "\n\n";
 }
 
+// Trim the ends of contigs under --ctg_min_len that no other contig walks; the bp cut go to the P line (TB, TE tags)
+void GfaCtgCollapser::trim_unshared_ends() {
+    if (collapser_params_.ctg_min_len == 0) return;
+
+    std::vector<uint32_t> walks(nodes_.size(), 0);
+    for (const GfaPath& path : paths_) {
+        if (is_component_path(path.name)) continue;
+        for (const PathSegment& segment : path.segments) ++walks[segment.node_id];
+    }
+    const auto own = [&](const PathSegment& segment) { return walks[segment.node_id] == 1; };
+    size_t trimmed = 0;
+    uint64_t removed_bp = 0;
+    for (GfaPath& path : paths_) {
+        if (is_component_path(path.name)) continue;
+        uint64_t length = 0;
+        for (const PathSegment& segment : path.segments) length += nodes_[segment.node_id].length;
+        const size_t head = std::find_if_not(path.segments.begin(), path.segments.end(), own) - path.segments.begin();
+        const size_t tail = std::find_if_not(path.segments.rbegin(), path.segments.rend(), own) - path.segments.rbegin();
+        if (length >= collapser_params_.ctg_min_len || head == path.segments.size() || head + tail == 0) continue;
+        for (size_t i = 0; i < head; ++i) path.trimmed_bp += nodes_[path.segments[i].node_id].length;
+        for (size_t i = path.segments.size() - tail; i < path.segments.size(); ++i) path.trimmed_end_bp += nodes_[path.segments[i].node_id].length;
+        for (size_t i = 0; i < path.segments.size(); ++i) {
+            if (i >= head && i + tail < path.segments.size()) continue;
+            removed_bp += nodes_[path.segments[i].node_id].length;
+            delete_segment(static_cast<uint32_t>(path.segments[i].node_id));
+        }
+        path.segments.erase(path.segments.end() - tail, path.segments.end());
+        path.segments.erase(path.segments.begin(), path.segments.begin() + head);
+        ++trimmed;
+    }
+    rebuild_after_edits();
+    for (GfaPath& path : paths_) std::erase_if(path.segments, [&](const PathSegment& segment) { return nodes_[segment.node_id].deleted; });
+    std::erase_if(paths_, [](const GfaPath& path) { return path.segments.empty(); });
+
+    log_stream() << "Trimming the ends of contigs under " << collapser_params_.ctg_min_len << " bp that no other contig walks (--keep_ends skips this) ...\n";
+    log_stream() << "  - Contigs trimmed: " << trimmed << "\n";
+    log_stream() << "  - Sequence removed: " << std::fixed << std::setprecision(2) << static_cast<double>(removed_bp) / 1'000'000.0 << " Mb\n\n";
+    rebuild_component_paths();
+}
+
 void GfaCtgCollapser::rebuild_backbone_paths_(const SegReplace::Expander& expander) {
     paths_.clear();
     paths_.reserve(backbones_.size() * 2);
@@ -1151,14 +1226,14 @@ std::vector<GfaCtgCollapser::AlignedPath> GfaCtgCollapser::build_aligned_paths_(
     }
 
     // ------------------------------------------------ Side stretches ------------------------------------------------
-    // A contig run off every backbone longer than ctg_side_len (another haplotype), longest first: with windows it is laid
+    // A contig run off every backbone longer than ctg_side (another haplotype), longest first: with windows it is laid
     // where it branches off and cut to them; else it joins the backbone it branches off, or the backbone of its component
     std::unordered_map<uint32_t, uint32_t> backbone_of;  // component -> its whole backbone
     for (uint32_t i = 0; i < result.size(); ++i) {
         for (const PathPiece& piece : result[i].pieces) holder[Vertex::get_segment_id(piece.vertex)] = i;
         if (!windows && result[i].target != UINT32_MAX && (!query_targets || !query_targets->contains(result[i].name))) backbone_of.emplace(result[i].target, i);
     }
-    // on_run(first, last, from, to) on each run of segments in [begin, end) no backbone holds, longer than ctg_side_len; offset: bp before begin
+    // on_run(first, last, from, to) on each run of segments in [begin, end) no backbone holds, longer than ctg_side; offset: bp before begin
     const auto for_each_run = [&](const GfaPath& path, size_t begin, size_t end, uint64_t offset, const auto& on_run) {
         for (size_t i = begin; i < end;) {
             if (holder[path.segments[i].node_id] != UINT32_MAX) {
@@ -1168,13 +1243,13 @@ std::vector<GfaCtgCollapser::AlignedPath> GfaCtgCollapser::build_aligned_paths_(
             const size_t first = i;
             const uint64_t from = offset;
             while (i < end && holder[path.segments[i].node_id] == UINT32_MAX) offset += nodes_[path.segments[i++].node_id].length;
-            if (offset - from > collapser_params_.ctg_side_len) on_run(first, i, from, offset);
+            if (offset - from > collapser_params_.ctg_side) on_run(first, i, from, offset);
         }
     };
     struct Run { const GfaPath* path; size_t first, last; uint64_t from, to; };
     std::vector<Run> runs;
     for (const GfaPath& path : paths_) {
-        if (collapser_params_.ctg_side_len == 0 || is_component_path(path.name) || is_coassembly_name(path.name)) continue;  // co-assemblies only bridge
+        if (collapser_params_.ctg_side == 0 || is_component_path(path.name) || is_coassembly_name(path.name)) continue;  // co-assemblies only bridge
         for_each_run(path, 0, path.segments.size(), 0, [&](size_t first, size_t last, uint64_t from, uint64_t to) { runs.push_back({&path, first, last, from, to}); });
     }
     std::stable_sort(runs.begin(), runs.end(), [](const Run& a, const Run& b) { return a.to - a.from > b.to - b.from; });
@@ -1251,7 +1326,7 @@ std::vector<GfaCtgCollapser::BubbleAlignment> GfaCtgCollapser::split_path_alignm
         uint32_t pos = 0;
         for (auto it = query.pieces.rbegin(); it != query.pieces.rend(); ++it) {
             const uint32_t len = it->end - it->beg;
-            query_pieces.push_back({it->vertex ^ 1u, pos, pos + len});
+            query_pieces.push_back({it->vertex ^ 1u, pos, pos + len, nodes_[Vertex::get_segment_id(it->vertex)].length - it->node_beg - len});
             pos += len;
         }
     }
@@ -1274,8 +1349,8 @@ std::vector<GfaCtgCollapser::BubbleAlignment> GfaCtgCollapser::split_path_alignm
         }
         const PathPiece& a = ref.pieces[start_ri];
         const PathPiece& b = query_pieces[start_qi];
-        uint32_t a0 = start_rp - a.beg, a1 = rp - a.beg;
-        uint32_t b0 = start_qp - b.beg, b1 = qp - b.beg;
+        uint32_t a0 = start_rp - a.beg + a.node_beg, a1 = rp - a.beg + a.node_beg;
+        uint32_t b0 = start_qp - b.beg + b.node_beg, b1 = qp - b.beg + b.node_beg;
         const uint32_t a_sid = Vertex::get_segment_id(a.vertex);
         const uint32_t b_sid = Vertex::get_segment_id(b.vertex);
         if (a0 >= a1 || b0 >= b1 || a_sid == b_sid) { piece_ops.clear(); return; }
@@ -1327,8 +1402,8 @@ std::vector<GfaCtgCollapser::BubbleAlignment> GfaCtgCollapser::split_path_alignm
 void GfaCtgCollapser::merge_haplotypes(
     const std::vector<std::string>& vcf_files,
     const std::string& prefix,
-    double min_anchor_coverage,
-    uint32_t short_contig_len,
+    double ctg_anchor_cov,
+    uint32_t ctg_short,
     bool anchor_only
 ) {
     log_stream() << "Collapsing hap1 and hap2 contigs with shared reads ...\n\n";
@@ -1348,11 +1423,11 @@ void GfaCtgCollapser::merge_haplotypes(
     initialize_cuts_();
     std::vector<Anchor> anchors = collect_unique_shared_anchors_();
     std::vector<AnchorBlock> blocks = build_anchor_blocks_(std::move(anchors));
-    blocks = select_nonconflicting_blocks_(std::move(blocks), short_contig_len);
-    blocks = filter_spanning_blocks_(std::move(blocks), min_anchor_coverage);
+    blocks = select_nonconflicting_blocks_(std::move(blocks), ctg_short);
+    blocks = filter_spanning_blocks_(std::move(blocks), ctg_anchor_cov);
     const std::vector<AnchorBlock> regions = build_alignment_regions_(blocks, anchor_only);
     align_regions_(regions);
-    align_unanchored_contigs_(blocks, short_contig_len, prefix);
+    align_missed_stretches_(blocks, ctg_short, prefix);
     if (!alt_nodes_.empty()) inject_variant_alignments_();
 
     const auto groups = build_align_groups_();
@@ -1509,10 +1584,7 @@ std::vector<std::string> GfaCtgCollapser::build_ctg_graph(const CollapseOpts& op
 
         const std::string tmp_prefix = start_step(sample_prefix);
         GfaCtgCollapser sample(*this);
-        sample.load_haplotypes(
-            {hap1_files[i]}, {hap2_files[i]}, {unique_name}, options.ctg_min_len,
-            !sample_vcf.empty()
-        );
+        sample.load_haplotypes({hap1_files[i]}, {hap2_files[i]}, {unique_name}, !sample_vcf.empty());
         sample.namespace_segment_names_(unique_name + ".");  // <sample>.<name>: no two samples share a segment name
 
         // Read placements use the final segment names so they chain with <sample>.collapse.map.
@@ -1521,9 +1593,10 @@ std::vector<std::string> GfaCtgCollapser::build_ctg_graph(const CollapseOpts& op
         save_read_map_(std::move(read_placements), tmp_prefix + ".reads.map");
 
         sample.merge_haplotypes(
-            sample_vcf, tmp_prefix, options.ctg_anchor_coverage,
-            options.ctg_short_len, options.ctg_anchor_only
+            sample_vcf, tmp_prefix, options.ctg_anchor_cov,
+            options.ctg_short, options.anchor_only
         );
+        if (hap1_files.size() == 1) sample.drop_unmerged_contigs_();
         sample.save_to_disk(tmp_prefix + ".collapse.gfa", true, false, true, options.command_line);
         sample.save_to_disk(tmp_prefix + ".collapse.noseq.gfa", true, false, false, options.command_line);
         finish_step(sample_prefix);
@@ -1540,23 +1613,22 @@ std::vector<std::string> GfaCtgCollapser::build_ctg_graph(const CollapseOpts& op
         GfaCtgCollapser combined(*this);
         combined.merge_samples_(
             outputs, output_names, start_step(merged_prefix),
-            options.ctg_short_len, options.command_line
+            options.ctg_short, options.command_line
         );
         finish_step(merged_prefix);
     }
     return {merged_prefix + ".collapse.gfa"};
 }
 
-// The hits of each query on each reference strand: a short path keeps its best hit covering min_jaccard of it, the
-// others are trimmed off each other and kept colinear
+// The colinear hits of each query on each reference strand; a pair with a short path needs min_cov of it covered
 std::vector<GfaCtgCollapser::PathPair> GfaCtgCollapser::build_path_pairs_(
     std::vector<std::vector<PathHit>> hits,
     const std::vector<AlignedPath>& aligned_paths,
-    uint32_t short_contig_len
+    uint32_t ctg_short
 ) const {
-    // A short contig joins one pair only; a side stretch is a part of its component, not a short one
+    // A side stretch or an anchored contig is part of a component, not a short contig
     const auto is_short = [&](uint32_t id) {
-        return short_contig_len > 0 && aligned_paths[id].owner == UINT32_MAX && aligned_paths[id].sequence.size() <= short_contig_len;
+        return ctg_short > 0 && aligned_paths[id].owner == UINT32_MAX && aligned_paths[id].sequence.size() <= ctg_short;
     };
 
     std::vector<PathPair> pairs;
@@ -1571,24 +1643,6 @@ std::vector<GfaCtgCollapser::PathPair> GfaCtgCollapser::build_path_pairs_(
             std::vector<PathHit>& candidates = item.second;
             const uint32_t rid = item.first.first;
             const uint64_t ref_len = aligned_paths[rid].sequence.size();
-            const bool short_query = is_short(qid), short_reference = is_short(rid);
-
-            if (short_query || short_reference) {
-                std::vector<PathHit> eligible;
-                eligible.reserve(candidates.size());
-                for (PathHit& candidate : candidates) {
-                    const uint64_t aligned_len = std::min(
-                        candidate.ref_end - candidate.ref_beg,
-                        candidate.query_end - candidate.query_beg
-                    );
-                    if (short_query && static_cast<double>(aligned_len) / query_len < collapser_params_.min_jaccard) continue;
-                    if (short_reference && static_cast<double>(aligned_len) / ref_len < collapser_params_.min_jaccard) continue;
-                    eligible.push_back(std::move(candidate));
-                }
-                candidates = std::move(eligible);
-                if (candidates.empty()) continue;
-            }
-
             std::vector<std::pair<uint32_t, uint32_t>> query_intervals, ref_intervals;
             query_intervals.reserve(candidates.size());
             ref_intervals.reserve(candidates.size());
@@ -1601,34 +1655,35 @@ std::vector<GfaCtgCollapser::PathPair> GfaCtgCollapser::build_path_pairs_(
                 interval_union_length(std::move(ref_intervals))
             );
 
-            std::sort(candidates.begin(), candidates.end(), [short_query, short_reference](const PathHit& a, const PathHit& b) {
+            std::sort(candidates.begin(), candidates.end(), [](const PathHit& a, const PathHit& b) {
                 const uint32_t a_len = std::min(a.ref_end - a.ref_beg, a.query_end - a.query_beg);
                 const uint32_t b_len = std::min(b.ref_end - b.ref_beg, b.query_end - b.query_beg);
-                if (short_query || short_reference) {
-                    const uint64_t lhs = static_cast<uint64_t>(a.matches) * b.block_len;
-                    const uint64_t rhs = static_cast<uint64_t>(b.matches) * a.block_len;
-                    if (lhs != rhs) return lhs > rhs;
-                }
                 if (a_len != b_len) return a_len > b_len;
                 if (a.matches != b.matches) return a.matches > b.matches;
                 if (a.mapq != b.mapq) return a.mapq > b.mapq;
                 return std::tie(a.ref_beg, a.query_beg) < std::tie(b.ref_beg, b.query_beg);
             });
 
+            const bool short_query = is_short(qid), short_reference = is_short(rid);
             PathPair pair;
             pair.qid = qid;
             pair.rid = rid;
             pair.short_component = short_query || short_reference;
+            std::vector<std::pair<uint32_t, uint32_t>> chain_query, chain_ref;
             for (PathHit& candidate : candidates) {
-                bool accepted = true;
+                bool accepted = true, colinear = true;
                 for (const PathHit& selected : pair.hits) {
+                    if ((candidate.ref_beg < selected.ref_beg) != (candidate.query_beg < selected.query_beg)) {
+                        colinear = false;
+                        break;
+                    }
                     const bool query_overlap = intervals_overlap_(
                         candidate.query_beg, candidate.query_end, selected.query_beg, selected.query_end
                     );
                     const bool ref_overlap = intervals_overlap_(
                         candidate.ref_beg, candidate.ref_end, selected.ref_beg, selected.ref_end
                     );
-                    if (query_overlap || ref_overlap) {
+                    if (accepted && (query_overlap || ref_overlap)) {
                         MmWfaHit hit{
                             candidate.ref_beg, candidate.ref_end,
                             candidate.query_beg, candidate.query_end,
@@ -1637,11 +1692,13 @@ std::vector<GfaCtgCollapser::PathPair> GfaCtgCollapser::build_path_pairs_(
                         const MmWfaHit occupied{
                             selected.ref_beg, selected.ref_end,
                             selected.query_beg, selected.query_end,
-                            selected.mapq, selected.cigar
+                            selected.mapq, {}
                         };
                         if (!trim_small_overlap_(hit, occupied)) {
+                            colinear = query_overlap && ref_overlap;
                             accepted = false;
-                            break;
+                            if (!colinear) break;
+                            continue;
                         }
                         candidate.ref_beg = hit.r_beg;
                         candidate.ref_end = hit.r_end;
@@ -1663,11 +1720,10 @@ std::vector<GfaCtgCollapser::PathPair> GfaCtgCollapser::build_path_pairs_(
                             candidate.raw_query_end = candidate.query_end;
                         }
                     }
-                    if ((candidate.ref_beg < selected.ref_beg) != (candidate.query_beg < selected.query_beg)) {
-                        accepted = false;
-                        break;
-                    }
                 }
+                if (!colinear) continue;
+                chain_query.emplace_back(candidate.query_beg, candidate.query_end);
+                chain_ref.emplace_back(candidate.ref_beg, candidate.ref_end);
                 if (!accepted || !CIGAR::has_match(candidate.ops)) continue;
                 pair.query_beg = std::min(pair.query_beg, candidate.query_beg);
                 pair.query_end = std::max(pair.query_end, candidate.query_end);
@@ -1678,22 +1734,39 @@ std::vector<GfaCtgCollapser::PathPair> GfaCtgCollapser::build_path_pairs_(
                 pair.matches += candidate.matches;
                 pair.block_len += candidate.block_len;
                 pair.hits.push_back(std::move(candidate));
-                if (short_query || short_reference) break;
             }
-            pair.span = support_span;
-            if (!pair.hits.empty()) pairs.push_back(std::move(pair));
+            if (pair.hits.empty()) continue;
+
+            const bool both_short = short_query && short_reference;
+            const PathHit& best = pair.hits.front();
+            const uint64_t covered = both_short
+                ? std::min(interval_union_length(std::move(chain_query)), interval_union_length(std::move(chain_ref)))
+                : std::min(best.ref_end - best.ref_beg, best.query_end - best.query_beg);
+            const uint64_t shorter = std::min<uint64_t>(query_len, ref_len);
+            const uint64_t short_len = both_short ? shorter : short_query ? query_len : ref_len;
+            if (pair.short_component && covered < collapser_params_.min_cov * short_len) continue;
+            const double ctg_end = collapser_params_.ctg_end;
+            const uint64_t query_tolerance = std::max<uint64_t>(10'000, query_len * ctg_end);
+            const uint64_t ref_tolerance = std::max<uint64_t>(10'000, ref_len * ctg_end);
+            const bool end_join = ctg_end > 0.0 && (
+                (pair.query_beg <= query_tolerance && ref_len - pair.ref_end <= ref_tolerance) ||
+                (query_len - pair.query_end <= query_tolerance && pair.ref_beg <= ref_tolerance)
+            );
+            pair.span = pair.short_component ? covered : support_span;
+            pair.strong = pair.short_component || pair.span >= collapser_params_.ctg_cov * shorter || end_join;
+            pairs.push_back(std::move(pair));
         }
     }
     return pairs;
 }
 
-// Placement: a contig goes to the target its longest hits cover min_jaccard of: one strand per reference, no base twice
+// Placement: a contig goes to the target its longest hits cover min_cov of: one strand per reference, no base twice
 std::vector<std::vector<GfaCtgCollapser::PathHit>> GfaCtgCollapser::select_placement_hits_(
     std::vector<std::vector<PathHit>> hits,
     const std::vector<AlignedPath>& aligned_paths
 ) const {
     std::vector<PathPair> pairs = build_path_pairs_(std::move(hits), aligned_paths, 0);
-    std::sort(pairs.begin(), pairs.end(), [](const PathPair& a, const PathPair& b) {  // none is strong or short
+    std::sort(pairs.begin(), pairs.end(), [](const PathPair& a, const PathPair& b) {
         if (a.span != b.span) return a.span > b.span;
         if (a.matches != b.matches) return a.matches > b.matches;
         return std::tie(a.qid, a.rid) < std::tie(b.qid, b.rid);
@@ -1717,11 +1790,11 @@ std::vector<std::vector<GfaCtgCollapser::PathHit>> GfaCtgCollapser::select_place
     std::vector<std::vector<PathHit>> selected(aligned_paths.size());
     for (uint32_t qid = 0; qid < aligned_paths.size(); ++qid) {
         const std::vector<const PathHit*>* chosen = nullptr;
-        size_t covering = 0;  // targets whose hits kept cover min_jaccard of the query
+        size_t covering = 0;  // targets whose hits kept cover min_cov of the query
         for (const auto& [target, hits] : kept[qid]) {
             uint64_t covered = 0;
             for (const PathHit* hit : hits) covered += hit->raw_query_end - hit->raw_query_beg;
-            if (static_cast<double>(covered) / aligned_paths[qid].sequence.size() < collapser_params_.min_jaccard) continue;
+            if (static_cast<double>(covered) / aligned_paths[qid].sequence.size() < collapser_params_.min_cov) continue;
             chosen = &hits;
             ++covering;
         }
@@ -1739,27 +1812,12 @@ std::vector<std::vector<GfaCtgCollapser::PathHit>> GfaCtgCollapser::select_place
 std::vector<std::vector<GfaCtgCollapser::PathHit>> GfaCtgCollapser::select_sample_hits_(
     std::vector<std::vector<PathHit>> hits,
     const std::vector<AlignedPath>& aligned_paths,
-    uint32_t short_contig_len
+    uint32_t ctg_short
 ) const {
     const auto is_short = [&](uint32_t id) {  // as in build_path_pairs_
-        return short_contig_len > 0 && aligned_paths[id].owner == UINT32_MAX && aligned_paths[id].sequence.size() <= short_contig_len;
+        return ctg_short > 0 && aligned_paths[id].owner == UINT32_MAX && aligned_paths[id].sequence.size() <= ctg_short;
     };
-    std::vector<PathPair> pairs = build_path_pairs_(std::move(hits), aligned_paths, short_contig_len);
-    // A pair is strong when its hits cover ctg_min_coverage of the shorter path, or join an end of each
-    for (PathPair& pair : pairs) {
-        const uint32_t query_len = static_cast<uint32_t>(aligned_paths[pair.qid].sequence.size());
-        const uint64_t ref_len = aligned_paths[pair.rid].sequence.size();
-        const uint64_t shorter = std::min<uint64_t>(query_len, ref_len);
-        const double end_fraction = collapser_params_.ctg_end_fraction;
-        const uint64_t query_tolerance = end_fraction > 0.0 ? std::max<uint64_t>(10'000, query_len * end_fraction) : 0;
-        const uint64_t ref_tolerance = end_fraction > 0.0 ? std::max<uint64_t>(10'000, ref_len * end_fraction) : 0;
-        const bool opposite_ends = end_fraction > 0.0 && (
-            (pair.query_beg <= query_tolerance && ref_len - pair.ref_end <= ref_tolerance) ||
-            (query_len - pair.query_end <= query_tolerance && pair.ref_beg <= ref_tolerance)
-        );
-        const double coverage = shorter > 0 ? static_cast<double>(pair.span) / shorter : 0.0;
-        pair.strong = pair.short_component || coverage >= collapser_params_.ctg_min_coverage || opposite_ends;
-    }
+    std::vector<PathPair> pairs = build_path_pairs_(std::move(hits), aligned_paths, ctg_short);
     std::sort(pairs.begin(), pairs.end(), [](const PathPair& a, const PathPair& b) {
         if (a.strong != b.strong) return a.strong > b.strong;
         if (a.short_component != b.short_component) return a.short_component < b.short_component;
@@ -1787,6 +1845,11 @@ std::vector<std::vector<GfaCtgCollapser::PathHit>> GfaCtgCollapser::select_sampl
         }
     }
 
+    const auto bound_path = [&](const PathPair& pair) {
+        const bool short_query = is_short(pair.qid), short_reference = is_short(pair.rid);
+        if (short_query != short_reference) return short_query ? pair.qid : pair.rid;
+        return aligned_paths[pair.qid].sequence.size() <= aligned_paths[pair.rid].sequence.size() ? pair.qid : pair.rid;
+    };
     struct RootScore {
         uint64_t span{0};
         uint64_t matches{0};
@@ -1794,20 +1857,12 @@ std::vector<std::vector<GfaCtgCollapser::PathHit>> GfaCtgCollapser::select_sampl
     };
     std::vector<std::unordered_map<uint32_t, RootScore>> short_scores(aligned_paths.size());
     for (const PathPair& pair : pairs) {
-        if (!pair.strong || !pair.short_component) continue;
-        const bool short_query = is_short(pair.qid), short_reference = is_short(pair.rid);
-        if (short_query) {
-            RootScore& score = short_scores[pair.qid][component_root(component_groups, owner_of(pair.rid))];
-            score.span += pair.span;
-            score.matches += pair.matches;
-            score.partner_len = std::max<uint64_t>(score.partner_len, aligned_paths[owner_of(pair.rid)].sequence.size());
-        }
-        if (short_reference) {
-            RootScore& score = short_scores[pair.rid][component_root(component_groups, owner_of(pair.qid))];
-            score.span += pair.span;
-            score.matches += pair.matches;
-            score.partner_len = std::max<uint64_t>(score.partner_len, aligned_paths[owner_of(pair.qid)].sequence.size());
-        }
+        if (!pair.short_component) continue;
+        const uint32_t bound = bound_path(pair), partner = owner_of(bound == pair.qid ? pair.rid : pair.qid);
+        RootScore& score = short_scores[bound][component_root(component_groups, partner)];
+        score.span += pair.span;
+        score.matches += pair.matches;
+        score.partner_len = std::max<uint64_t>(score.partner_len, aligned_paths[partner].sequence.size());
     }
 
     std::vector<uint32_t> short_group(aligned_paths.size(), UINT32_MAX);
@@ -1836,17 +1891,17 @@ std::vector<std::vector<GfaCtgCollapser::PathHit>> GfaCtgCollapser::select_sampl
     }
 
     for (const PathPair& pair : pairs) {
-        if (!pair.strong || !pair.short_component) continue;
-        const bool short_query = short_group[pair.qid] != UINT32_MAX;
-        const bool short_reference = short_group[pair.rid] != UINT32_MAX;
-        if (short_query && component_root(component_groups, short_group[pair.qid]) != component_root(component_groups, owner_of(pair.rid))) continue;
-        if (short_reference && component_root(component_groups, short_group[pair.rid]) != component_root(component_groups, owner_of(pair.qid))) continue;
+        if (!pair.short_component) continue;
+        const uint32_t bound = bound_path(pair), partner = owner_of(bound == pair.qid ? pair.rid : pair.qid);
+        if (component_root(component_groups, short_group[bound]) != component_root(component_groups, partner)) continue;
         merge_component_groups(component_groups, owner_of(pair.qid), owner_of(pair.rid));
     }
 
-    std::vector<uint32_t> group_sizes(aligned_paths.size(), 0);
+    std::vector<uint32_t> group_sizes(aligned_paths.size(), 0), long_sizes(aligned_paths.size(), 0);
     for (uint32_t component = 0; component < aligned_paths.size(); ++component) {
-        ++group_sizes[component_root(component_groups, component)];
+        const uint32_t root = component_root(component_groups, component);
+        ++group_sizes[root];
+        long_sizes[root] += !is_short(component);
     }
     std::vector<std::vector<uint32_t>> orphan_targets(aligned_paths.size());
     for (const PathPair& pair : pairs) {
@@ -1855,10 +1910,11 @@ std::vector<std::vector<GfaCtgCollapser::PathHit>> GfaCtgCollapser::select_sampl
     }
     for (uint32_t component = 0; component < aligned_paths.size(); ++component) {
         const uint32_t root = component_root(component_groups, component);
-        if (aligned_paths[component].owner != UINT32_MAX || group_sizes[root] != 1 || orphan_targets[component].empty()) continue;
+        if (aligned_paths[component].owner != UINT32_MAX || orphan_targets[component].empty()) continue;
+        if (group_sizes[root] != 1 && (is_short(component) || long_sizes[root] != 1)) continue;
 
         uint32_t target_root = UINT32_MAX;
-        bool ambiguous = false;
+        bool ambiguous = false, long_target = false;
         for (uint32_t target : orphan_targets[component]) {
             const uint32_t candidate_root = component_root(component_groups, target);
             if (candidate_root == root) continue;
@@ -1867,11 +1923,13 @@ std::vector<std::vector<GfaCtgCollapser::PathHit>> GfaCtgCollapser::select_sampl
                 ambiguous = true;
                 break;
             }
+            long_target |= !is_short(target);
         }
-        if (!ambiguous && target_root != UINT32_MAX) {
+        if (!ambiguous && target_root != UINT32_MAX && (group_sizes[root] == 1 || long_target)) {
             merge_component_groups(component_groups, target_root, component);
             group_sizes[target_root] += group_sizes[root];
-            group_sizes[root] = 0;
+            long_sizes[target_root] += long_sizes[root];
+            group_sizes[root] = long_sizes[root] = 0;
         }
     }
 
@@ -1905,9 +1963,11 @@ std::vector<std::vector<GfaCtgCollapser::PathHit>> GfaCtgCollapser::select_sampl
     return selected;
 }
 
-uint32_t GfaCtgCollapser::best_reference_sample_(
+// The sample with the longest component N50, or the one given; its N50 goes to reference_n50
+uint32_t GfaCtgCollapser::select_reference_sample_(
     const std::vector<AlignedPath>& aligned_paths,
-    uint64_t& reference_n50
+    uint64_t& reference_n50,
+    uint32_t reference_sample
 ) {
     uint32_t sample_count = 0;
     for (const AlignedPath& aligned : aligned_paths) {
@@ -1917,7 +1977,7 @@ uint32_t GfaCtgCollapser::best_reference_sample_(
     std::vector<std::vector<uint64_t>> lengths(sample_count);
     std::vector<uint64_t> totals(sample_count, 0);
     for (const AlignedPath& aligned : aligned_paths) {
-        if (aligned.owner != UINT32_MAX) continue;  // side stretches are no components
+        if (aligned.owner != UINT32_MAX && aligned.owner != aligned.id) continue;  // side stretches are no components
         const uint64_t length = aligned.sequence.size();
         lengths[aligned.sample].push_back(length);
         totals[aligned.sample] += length;
@@ -1926,18 +1986,11 @@ uint32_t GfaCtgCollapser::best_reference_sample_(
     uint32_t best_sample = 0;
     uint64_t best_n50 = 0;
     for (uint32_t sample = 0; sample < sample_count; ++sample) {
-        std::sort(lengths[sample].begin(), lengths[sample].end(), std::greater<uint64_t>());
-        const uint64_t half = (totals[sample] + 1) / 2;
-        uint64_t accumulated = 0;
-        uint64_t n50 = 0;
-        for (uint64_t length : lengths[sample]) {
-            accumulated += length;
-            if (accumulated >= half) {
-                n50 = length;
-                break;
-            }
-        }
-        if (n50 > best_n50 || (n50 == best_n50 && totals[sample] > totals[best_sample])) {
+        const uint64_t n50 = compute_n50(std::move(lengths[sample]));
+        const bool best = reference_sample != UINT32_MAX
+            ? sample == reference_sample
+            : n50 > best_n50 || (n50 == best_n50 && totals[sample] > totals[best_sample]);
+        if (best) {
             best_sample = sample;
             best_n50 = n50;
         }
@@ -1946,13 +1999,15 @@ uint32_t GfaCtgCollapser::best_reference_sample_(
     return best_sample;
 }
 
+// Align the queries onto the references and keep the hits that join components (sample mode) or place contigs
 std::vector<GfaCtgCollapser::BubbleAlignment> GfaCtgCollapser::align_queries_(
     const std::vector<AlignedPath>& aligned_paths,
     const std::vector<std::string>& sample_names,
     const std::string& prefix,
-    uint32_t short_contig_len,
+    uint32_t ctg_short,
     const std::unordered_map<std::string, uint32_t>* query_targets,
-    ContigTarget direction
+    ContigTarget direction,
+    uint32_t reference_sample
 ) {
     if (aligned_paths.empty()) return {};
 
@@ -1975,18 +2030,116 @@ std::vector<GfaCtgCollapser::BubbleAlignment> GfaCtgCollapser::align_queries_(
 
     SAVE paf(prefix + ".paf");
     SAVE paf_all(prefix + ".all.paf");
-    std::vector<BubbleAlignment> alignments;
-
-    std::vector<std::vector<PathHit>> all_hits(aligned_paths.size());
-    uint64_t component_hits = 0;
-    log_stream() << (query_targets ? "Aligning contigs to component backbones ...\n" : "Aligning to the reference with the longest components ...\n");
-
-    struct MapResult {
-        std::vector<PathHit> hits;
+    const auto save_hit = [&](SAVE& out, uint32_t qid, const PathHit& hit) {
+        const AlignedPath& query = aligned_paths[qid];
+        const AlignedPath& ref = aligned_paths[hit.rid];
+        std::ostringstream line;
+        line << query.name << '\t' << query.sequence.size() << '\t'
+             << hit.raw_query_beg << '\t' << hit.raw_query_end << '\t'
+             << (hit.reverse ? '-' : '+') << '\t' << ref.name << '\t' << ref.sequence.size() << '\t'
+             << hit.ref_beg << '\t' << hit.ref_end << '\t' << hit.matches << '\t' << hit.block_len << '\t'
+             << static_cast<unsigned>(hit.mapq) << "\ttp:A:P\tcg:Z:" << hit.cigar << '\n';
+        out.save(line.str());
     };
 
+    // The hits of each query on the references that pass mapq, match ratio, exact-match and length filters, by query id
+    const auto map_queries = [&](const std::vector<const AlignedPath*>& references, std::vector<const AlignedPath*> queries) {
+        std::vector<std::vector<PathHit>> hits(aligned_paths.size());
+        std::stable_sort(queries.begin(), queries.end(), [](const AlignedPath* a, const AlignedPath* b) {
+            return a->sequence.size() > b->sequence.size();
+        });
+        std::vector<const char*> ref_sequences, ref_names;
+        ref_sequences.reserve(references.size());
+        ref_names.reserve(references.size());
+        for (const AlignedPath* ref : references) {
+            ref_sequences.push_back(ref->sequence.c_str());
+            ref_names.push_back(ref->name.c_str());
+        }
+        const int hpc = (index_options.flag & MM_I_HPC) ? 1 : 0;
+        mm_idx_t* index = mm_idx_str(
+            index_options.w, index_options.k, hpc, index_options.bucket_bits,
+            static_cast<int>(references.size()), ref_sequences.data(), ref_names.data()
+        );
+        if (!index) {
+            error_stream() << "Failed to build the minimap2 index of the component backbones\n";
+            std::exit(1);
+        }
+        mm_mapopt_t round_options = map_options;
+        mm_mapopt_update(&round_options, index);
+
+        ThreadPool pool(alignment_options_.align.threads);
+        ProgressTracker progress(queries.size());
+        pool.parallel_for(queries.size(), [&](size_t query_id) {
+            const AlignedPath* query = queries[query_id];
+            std::vector<PathHit>& result = hits[query->id];
+            mm_mapopt_t query_options = round_options;
+            mm_tbuf_t* buffer = mm_tbuf_init();
+            int count = 0;
+            mm_reg1_t* regs = mm_map(
+                index, static_cast<int>(query->sequence.size()), query->sequence.c_str(),
+                &count, buffer, &query_options, query->name.c_str()
+            );
+            result.reserve(count);
+            for (int i = 0; i < count; ++i) {
+                const mm_reg1_t& hit = regs[i];
+                if (!hit.p || hit.rid < 0 || static_cast<size_t>(hit.rid) >= references.size()) continue;
+                if (hit.mapq < params_.min_mapq || hit.parent != hit.id) continue;  // filter based on mapping quality
+                const mm_extra_t* extra = static_cast<const mm_extra_t*>(hit.p);
+                if (!extra || extra->n_cigar == 0) continue;
+
+                PathHit candidate;
+                candidate.rid = static_cast<uint32_t>(hit.rid);
+                candidate.ref_beg = static_cast<uint32_t>(hit.rs);
+                candidate.ref_end = static_cast<uint32_t>(hit.re);
+                candidate.raw_query_beg = static_cast<uint32_t>(hit.qs);
+                candidate.raw_query_end = static_cast<uint32_t>(hit.qe);
+                candidate.reverse = hit.rev;
+                candidate.query_beg = hit.rev ? static_cast<uint32_t>(query->sequence.size() - hit.qe) : candidate.raw_query_beg;
+                candidate.query_end = hit.rev ? static_cast<uint32_t>(query->sequence.size() - hit.qs) : candidate.raw_query_end;
+                candidate.matches = static_cast<uint32_t>(hit.mlen);
+                candidate.block_len = static_cast<uint32_t>(hit.blen);
+                candidate.mapq = hit.mapq;
+                candidate.cigar = CIGAR::to_string(extra->cigar, extra->n_cigar);
+                candidate.ops = CIGAR::parse(candidate.cigar);
+                if (candidate.ops.empty() || CIGAR::match_ratio(candidate.cigar) < params_.min_match) continue;  // filter based on match ratio
+                if (!CIGAR::mask_short_matches(candidate.ops, static_cast<uint32_t>(params_.min_eq))) continue;
+
+                const AlignedPath& ref = *references[candidate.rid];
+                if (query_targets && query->target != UINT32_MAX && (ref.target == query->target) != (direction == ContigTarget::into)) continue;
+                const uint32_t span = std::max(
+                    candidate.ref_end - candidate.ref_beg,
+                    candidate.query_end - candidate.query_beg
+                );
+                const uint32_t aligned_len = aligned_length_(
+                    candidate.ref_beg, candidate.ref_end,
+                    candidate.query_beg, candidate.query_end
+                );
+                if (!keep_homologous_alignment_(
+                    aligned_len, ref.sequence.size(), query->sequence.size()
+                )) continue;
+                const uint64_t shorter = std::min(ref.sequence.size(), query->sequence.size());
+                if (shorter > 0 && static_cast<double>(span) / shorter < params_.min_ali_ratio) continue;  // filter based on alignment ratio
+                candidate.rid = ref.id;
+                result.push_back(std::move(candidate));
+            }
+            if (regs) {
+                for (int i = 0; i < count; ++i) std::free(regs[i].p);
+                std::free(regs);
+            }
+            mm_tbuf_destroy(buffer);
+            progress.hit();
+        });
+        pool.stop();
+        mm_idx_destroy(index);
+        progress.finish();
+        return hits;
+    };
+
+    // ------ References and queries ------
+    log_stream() << (query_targets ? "Aligning contigs to component backbones ...\n" : "Aligning to the reference with the longest components ...\n");
     std::vector<const AlignedPath*> references;
     std::vector<const AlignedPath*> queries;
+    uint32_t max_sample = 0;
     if (query_targets) {
         for (const AlignedPath& aligned : aligned_paths) {
             if (query_targets->contains(aligned.name)) queries.push_back(&aligned);
@@ -1995,13 +2148,12 @@ std::vector<GfaCtgCollapser::BubbleAlignment> GfaCtgCollapser::align_queries_(
         log_stream() << "  - Backbones and off-backbone stretches: " << references.size() << '\n';
         log_stream() << "  - Contigs to place: " << queries.size() << '\n';
     } else {
-        uint32_t max_sample = 0;
         for (const AlignedPath& aligned : aligned_paths) max_sample = std::max(max_sample, aligned.sample);
         std::vector<std::vector<const AlignedPath*>> samples(max_sample + 1);
         for (const AlignedPath& aligned : aligned_paths) samples[aligned.sample].push_back(&aligned);
 
         uint64_t reference_n50 = 0;
-        const uint32_t reference_sample = best_reference_sample_(aligned_paths, reference_n50);
+        reference_sample = select_reference_sample_(aligned_paths, reference_n50, reference_sample);
         references = samples[reference_sample];
         queries.reserve(aligned_paths.size() - references.size());
         for (uint32_t sample = 0; sample <= max_sample; ++sample) {
@@ -2020,119 +2172,69 @@ std::vector<GfaCtgCollapser::BubbleAlignment> GfaCtgCollapser::align_queries_(
         return {};
     }
 
-    std::vector<const char*> ref_sequences, ref_names;
-    ref_sequences.reserve(references.size());
-    ref_names.reserve(references.size());
-    for (const AlignedPath* ref : references) {
-        ref_sequences.push_back(ref->sequence.c_str());
-        ref_names.push_back(ref->name.c_str());
+    // ------ The queries onto the references ------
+    std::vector<std::vector<PathHit>> hits = map_queries(references, queries);
+    for (uint32_t qid = 0; qid < hits.size(); ++qid) {
+        for (const PathHit& hit : hits[qid]) save_hit(paf_all, qid, hit);
     }
-    const int hpc = (index_options.flag & MM_I_HPC) ? 1 : 0;
-    mm_idx_t* index = mm_idx_str(
-        index_options.w, index_options.k, hpc, index_options.bucket_bits,
-        static_cast<int>(references.size()), ref_sequences.data(), ref_names.data()
-    );
-    if (!index) {
-        error_stream() << "Failed to build the minimap2 index of the component backbones\n";
-        std::exit(1);
-    }
-    mm_mapopt_t round_options = map_options;
-    mm_mapopt_update(&round_options, index);
-
-    ThreadPool pool(alignment_options_.align.threads);
-    ProgressTracker progress(queries.size());
-    std::vector<MapResult> results(queries.size());
-    pool.parallel_for(queries.size(), [this, index, round_options, &references, &queries, query_targets, direction, &progress, &results](size_t query_id) {
-        const AlignedPath* query = queries[query_id];
-        MapResult& result = results[query_id];
-        mm_mapopt_t query_options = round_options;
-        mm_tbuf_t* buffer = mm_tbuf_init();
-        int count = 0;
-        mm_reg1_t* regs = mm_map(
-            index, static_cast<int>(query->sequence.size()), query->sequence.c_str(),
-            &count, buffer, &query_options, query->name.c_str()
-        );
-        result.hits.reserve(count);
-        for (int i = 0; i < count; ++i) {
-            const mm_reg1_t& hit = regs[i];
-            if (!hit.p || hit.rid < 0 || static_cast<size_t>(hit.rid) >= references.size()) continue;
-            if (hit.mapq < params_.min_mapq || hit.parent != hit.id) continue;  // filter based on mapping quality
-            const mm_extra_t* extra = static_cast<const mm_extra_t*>(hit.p);
-            if (!extra || extra->n_cigar == 0) continue;
-
-            PathHit candidate;
-            candidate.rid = static_cast<uint32_t>(hit.rid);
-            candidate.ref_beg = static_cast<uint32_t>(hit.rs);
-            candidate.ref_end = static_cast<uint32_t>(hit.re);
-            candidate.raw_query_beg = static_cast<uint32_t>(hit.qs);
-            candidate.raw_query_end = static_cast<uint32_t>(hit.qe);
-            candidate.reverse = hit.rev;
-            candidate.query_beg = hit.rev ? static_cast<uint32_t>(query->sequence.size() - hit.qe) : candidate.raw_query_beg;
-            candidate.query_end = hit.rev ? static_cast<uint32_t>(query->sequence.size() - hit.qs) : candidate.raw_query_end;
-            candidate.matches = static_cast<uint32_t>(hit.mlen);
-            candidate.block_len = static_cast<uint32_t>(hit.blen);
-            candidate.mapq = hit.mapq;
-            candidate.cigar = CIGAR::to_string(extra->cigar, extra->n_cigar);
-            candidate.ops = CIGAR::parse(candidate.cigar);
-            if (candidate.ops.empty() || CIGAR::match_ratio(candidate.cigar) < params_.min_match_ratio) continue;  // filter based on match ratio
-            if (!CIGAR::mask_short_matches(candidate.ops, static_cast<uint32_t>(params_.min_eq))) continue;
-
-            const AlignedPath& ref = *references[candidate.rid];
-            if (query_targets && query->target != UINT32_MAX && (ref.target == query->target) != (direction == ContigTarget::into)) continue;
-            const uint32_t span = std::max(
-                candidate.ref_end - candidate.ref_beg,
-                candidate.query_end - candidate.query_beg
-            );
-            const uint32_t aligned_len = aligned_length_(
-                candidate.ref_beg, candidate.ref_end,
-                candidate.query_beg, candidate.query_end
-            );
-            if (!keep_homologous_alignment_(
-                aligned_len, ref.sequence.size(), query->sequence.size()
-            )) continue;
-            const uint64_t shorter = std::min(ref.sequence.size(), query->sequence.size());
-            if (shorter > 0 && static_cast<double>(span) / shorter < params_.min_ali_ratio) continue;  // filter based on alignment ratio
-            candidate.rid = ref.id;
-            result.hits.push_back(std::move(candidate));
-        }
-        if (regs) {
-            for (int i = 0; i < count; ++i) std::free(regs[i].p);
-            std::free(regs);
-        }
-        mm_tbuf_destroy(buffer);
-        progress.hit();
-    });
-
-    for (size_t query_id = 0; query_id < queries.size(); ++query_id) {
-        std::vector<PathHit>& query_hits = all_hits[queries[query_id]->id];
-        MapResult& result = results[query_id];
-        query_hits.insert(
-            query_hits.end(),
-            std::make_move_iterator(result.hits.begin()),
-            std::make_move_iterator(result.hits.end())
-        );
-    }
-    pool.stop();
-    mm_idx_destroy(index);
-    progress.finish();
-
-    for (uint32_t qid = 0; qid < all_hits.size(); ++qid) {
-        for (const PathHit& hit : all_hits[qid]) {
-            const AlignedPath& query = aligned_paths[qid];
-            const AlignedPath& ref = aligned_paths[hit.rid];
-            std::ostringstream line;
-            line << query.name << '\t' << query.sequence.size() << '\t'
-                 << hit.raw_query_beg << '\t' << hit.raw_query_end << '\t'
-                 << (hit.reverse ? '-' : '+') << '\t' << ref.name << '\t' << ref.sequence.size() << '\t'
-                 << hit.ref_beg << '\t' << hit.ref_end << '\t' << hit.matches << '\t' << hit.block_len << '\t'
-                 << static_cast<unsigned>(hit.mapq) << "\ttp:A:P\tcg:Z:" << hit.cigar << '\n';
-            paf_all.save(line.str());
-        }
-    }
-
     std::vector<std::vector<PathHit>> selected = query_targets
-        ? select_placement_hits_(std::move(all_hits), aligned_paths)
-        : select_sample_hits_(std::move(all_hits), aligned_paths, short_contig_len);
+        ? select_placement_hits_(std::move(hits), aligned_paths)
+        : select_sample_hits_(std::move(hits), aligned_paths, ctg_short);
+    const auto count_hits = [](const std::vector<std::vector<PathHit>>& per_query) {
+        size_t count = 0;
+        for (const std::vector<PathHit>& query_hits : per_query) count += query_hits.size();
+        return count;
+    };
+    log_stream() << "  - Alignments kept: " << count_hits(selected) << '\n';
+
+    // ------ Components left alone, onto those of each earlier sample ------
+    if (!query_targets && max_sample > 1) {
+        const auto owner_of = [&](uint32_t id) { return aligned_paths[id].owner == UINT32_MAX ? id : aligned_paths[id].owner; };
+        std::vector<uint8_t> joined(aligned_paths.size(), 0);
+        for (uint32_t qid = 0; qid < selected.size(); ++qid) {
+            for (const PathHit& hit : selected[qid]) joined[owner_of(qid)] = joined[owner_of(hit.rid)] = 1;
+        }
+        std::vector<const AlignedPath*> alone;
+        for (const AlignedPath& aligned : aligned_paths) {
+            if (!joined[owner_of(aligned.id)]) alone.push_back(&aligned);
+        }
+        const size_t alone_components = std::count_if(alone.begin(), alone.end(), [](const AlignedPath* aligned) {
+            return aligned->owner == UINT32_MAX;
+        });
+        log_stream() << "  - Components left alone: " << alone_components << '\n';
+        if (alone_components > 1) {
+            std::vector<std::vector<const AlignedPath*>> alone_samples(max_sample + 1);
+            for (const AlignedPath* aligned : alone) alone_samples[aligned->sample].push_back(aligned);
+            hits.assign(aligned_paths.size(), {});
+            for (uint32_t sample = 0; sample < max_sample; ++sample) {
+                std::erase_if(alone, [&](const AlignedPath* aligned) { return aligned->sample == sample; });
+                if (alone_samples[sample].empty() || alone.empty()) continue;
+                std::vector<std::vector<PathHit>> sample_hits = map_queries(alone_samples[sample], alone);
+                for (const AlignedPath* query : alone) {
+                    hits[query->id].insert(
+                        hits[query->id].end(),
+                        std::make_move_iterator(sample_hits[query->id].begin()),
+                        std::make_move_iterator(sample_hits[query->id].end())
+                    );
+                }
+            }
+            for (uint32_t qid = 0; qid < hits.size(); ++qid) {
+                for (const PathHit& hit : hits[qid]) save_hit(paf_all, qid, hit);
+            }
+            std::vector<std::vector<PathHit>> selected_alone = select_sample_hits_(std::move(hits), aligned_paths, ctg_short);
+            log_stream() << "  - Alignments kept between them: " << count_hits(selected_alone) << '\n';
+            for (uint32_t qid = 0; qid < selected_alone.size(); ++qid) {
+                selected[qid].insert(
+                    selected[qid].end(),
+                    std::make_move_iterator(selected_alone[qid].begin()),
+                    std::make_move_iterator(selected_alone[qid].end())
+                );
+            }
+        }
+    }
+
+    // ------ The kept hits, split at node borders ------
+    std::vector<BubbleAlignment> alignments;
     for (uint32_t qid = 0; qid < selected.size(); ++qid) {
         const AlignedPath& query = aligned_paths[qid];
         for (PathHit& hit : selected[qid]) {
@@ -2143,18 +2245,9 @@ std::vector<GfaCtgCollapser::BubbleAlignment> GfaCtgCollapser::align_queries_(
             alignments.insert(
                 alignments.end(), std::make_move_iterator(split.begin()), std::make_move_iterator(split.end())
             );
-            ++component_hits;
-            std::ostringstream line;
-            line << query.name << '\t' << query.sequence.size() << '\t'
-                 << hit.raw_query_beg << '\t' << hit.raw_query_end << '\t'
-                 << (hit.reverse ? '-' : '+') << '\t' << ref.name << '\t' << ref.sequence.size() << '\t'
-                 << hit.ref_beg << '\t' << hit.ref_end << '\t' << hit.matches << '\t' << hit.block_len << '\t'
-                 << static_cast<unsigned>(hit.mapq) << "\ttp:A:P\tcg:Z:" << hit.cigar << '\n';
-            paf.save(line.str());
+            save_hit(paf, qid, hit);
         }
     }
-
-    log_stream() << "  - Alignments kept: " << component_hits << "\n";
     log_stream() << "  - Alignments after splitting at node borders: " << alignments.size() << "\n\n";
     return alignments;
 }
@@ -2225,7 +2318,7 @@ void GfaCtgCollapser::merge_samples_(
     const std::vector<std::string>& files,
     const std::vector<std::string>& sample_names,
     const std::string& prefix,
-    uint32_t short_contig_len,
+    uint32_t ctg_short,
     const std::string& command_line
 ) {
     load_from_GFA(files);
@@ -2236,19 +2329,50 @@ void GfaCtgCollapser::merge_samples_(
     log_stream() << "  - Samples: " << sample_names.size() << "\n";
     log_stream() << "  - Component backbones: " << aligned_paths.size() - stretches << '\n';
     log_stream() << "  - Off-backbone stretches (--ctg_side): " << stretches << "\n\n";
-    bubble_aligns_ = align_queries_(aligned_paths, sample_names, prefix, short_contig_len);
+    bubble_aligns_ = align_queries_(aligned_paths, sample_names, prefix, ctg_short);
 
     if (bubble_aligns_.empty()) {
         warning_stream() << "  ! No alignments between the samples; the sample graphs are written together without collapsing\n\n";
         append_component_paths_();
-        save_to_disk(prefix + ".collapse.gfa", true, false, true, command_line);
-        save_to_disk(prefix + ".collapse.noseq.gfa", true, false, false, command_line);
-        return;
+    } else {
+        apply_path_alignments_(prefix);
     }
-
-    apply_path_alignments_(prefix);
+    drop_unmerged_contigs_();
     save_to_disk(prefix + ".collapse.gfa", true, false, true, command_line);
     save_to_disk(prefix + ".collapse.noseq.gfa", true, false, false, command_line);
+}
+
+// Drop the contigs shorter than --ctg_min_len that merged with no other contig, once the samples are merged
+void GfaCtgCollapser::drop_unmerged_contigs_() {
+    const uint32_t ctg_min_len = collapser_params_.ctg_min_len;
+    if (ctg_min_len == 0 || paths_.empty()) return;
+
+    const std::vector<uint32_t>& component_ids = segment_components();
+    std::unordered_map<uint32_t, std::vector<uint64_t>> contig_lens;
+    for (const GfaPath& path : paths_) {
+        if (is_component_path(path.name)) continue;
+        uint64_t length = 0;
+        for (const PathSegment& segment : path.segments) length += nodes_[segment.node_id].length;
+        contig_lens[component_ids[path.segments.front().node_id]].push_back(length);
+    }
+    std::unordered_set<uint32_t> dropped;
+    uint64_t short_contigs = 0, dropped_bp = 0;
+    for (const auto& [component, lens] : contig_lens) {
+        short_contigs += std::count_if(lens.begin(), lens.end(), [&](uint64_t length) { return length < ctg_min_len; });
+        if (lens.size() > 1 || lens.front() >= ctg_min_len) continue;
+        dropped.insert(component);
+        dropped_bp += lens.front();
+    }
+    for (uint32_t sid = 0; sid < nodes_.size(); ++sid) {
+        if (!nodes_[sid].deleted && dropped.contains(component_ids[sid])) delete_segment(sid);
+    }
+    rebuild_after_edits();
+    std::erase_if(paths_, [&](const GfaPath& path) { return nodes_[path.segments.front().node_id].deleted; });
+
+    log_stream() << "Dropping contigs shorter than " << ctg_min_len << " bp that merged with no other contig (--ctg_min_len) ...\n";
+    log_stream() << "  - Short contigs merged and kept: " << short_contigs - dropped.size() << "\n";
+    log_stream() << "  - Contigs dropped: " << dropped.size() << "\n";
+    log_stream() << "  - Sequence dropped: " << std::fixed << std::setprecision(2) << static_cast<double>(dropped_bp) / 1'000'000.0 << " Mb\n\n";
 }
 
 

@@ -151,7 +151,7 @@ private:
     // ================================================= Loci =================================================
     void find_loci_();  // Find gap/low-confidence regions
     void index_support_();
-    uint32_t min_support_(uint32_t component) const;
+    uint32_t compute_min_haps_(uint32_t component) const;
     Anchor nearest_anchor_(const Fragment& fragment, int64_t i, bool leftward, const Anchor& beyond) const;
     void add_locus_(const Fragment& left, uint64_t begin_path_bp, const Fragment& right, uint64_t end_path_bp, Cause cause, const Anchor& near_left, const Anchor& near_right);
     void add_gap_(const Fragment& left, const Fragment& right);

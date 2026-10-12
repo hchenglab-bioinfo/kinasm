@@ -123,11 +123,12 @@ public:
 
         if (type == 'P') {
             char c;
-            std::string pname, segs, cigar;
+            std::string pname, segs, cigar, rest;
             ss >> c >> pname >> segs >> cigar;
+            std::getline(ss, rest);
 
             std::ostringstream out;
-            out << c << '\t' << pname << '\t' << remap_p_segments_(segs) << '\t' << cigar;
+            out << c << '\t' << pname << '\t' << remap_p_segments_(segs) << '\t' << cigar << rest;
             return out.str();
         }
 

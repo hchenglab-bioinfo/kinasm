@@ -1087,7 +1087,7 @@ bool GfaCollapser::keep_homologous_alignment_(
 
     const uint64_t shorter_len = std::min(ref_len, qry_len);
     return shorter_len > 0 && shorter_len <= collapser_params_.min_ali_len &&
-        static_cast<double>(aligned_len) / shorter_len >= collapser_params_.min_jaccard;
+        static_cast<double>(aligned_len) / shorter_len >= collapser_params_.min_cov;
 }
 
 void GfaCollapser::filter_short_homologous_alignments_(
@@ -1377,8 +1377,8 @@ std::vector<GfaCollapser::BubbleAlignment> GfaCollapser::align_subpaths_(
     }
     
     if (seq_a.size() >= hk_hw_max && seq_b.size() >= k_w_max) {
-        if (mzb.max_containment(seq_a, seq_b) < collapser_params_.min_jaccard) {
-            debug_stream() << "    - skip: " << name_a << " vs " << name_b << " | jaccard: " << mzb.max_containment(seq_a, seq_b) << "\n";
+        if (mzb.max_containment(seq_a, seq_b) < collapser_params_.min_cov) {
+            debug_stream() << "    - skip: " << name_a << " vs " << name_b << " | containment: " << mzb.max_containment(seq_a, seq_b) << "\n";
             return {};
         }
     }

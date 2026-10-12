@@ -29,7 +29,7 @@ static inline void parse_repeat_mask_(const char* s, CollapseOpts& opt) {
     opt.repeat_mask_max_mismatch = std::max(0u, c);
 }
 
-static inline void parse_abnormal_seg_(const char* arg, CollapseOpts& opt) {
+static inline void parse_abnormal_cut_(const char* arg, CollapseOpts& opt) {
     std::string s(arg ? arg : "");
     const size_t p = s.find(',');
 
@@ -38,8 +38,8 @@ static inline void parse_abnormal_seg_(const char* arg, CollapseOpts& opt) {
         std::exit(1);
     }
 
-    opt.max_abnormal_cut_len = std::max<uint32_t>(0, static_cast<uint32_t>(std::stoul(s.substr(0, p))));
-    opt.min_abnormal_cut_count = std::max<uint32_t>(0, static_cast<uint32_t>(std::stoul(s.substr(p + 1))));
+    opt.abnormal_cut_len = std::max<uint32_t>(0, static_cast<uint32_t>(std::stoul(s.substr(0, p))));
+    opt.abnormal_cut_count = std::max<uint32_t>(0, static_cast<uint32_t>(std::stoul(s.substr(p + 1))));
 }
 
 static inline bool is_flag_(const char* s) { return s && s[0] == '-'; }

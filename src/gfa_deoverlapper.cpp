@@ -158,8 +158,8 @@ bool GfaDeoverlapper::trim_small_overlap_(MmWfaHit& hit, const MmWfaHit& kept) c
     const uint32_t q_overlap = std::min(hqe, kqe) > std::max(hqb, kqb) ? std::min(hqe, kqe) - std::max(hqb, kqb) : 0;
     const uint32_t overlap = std::max(r_overlap, q_overlap);
 
-    if (overlap == 0 || hit_len < params_.trim_min_len || kept_len < params_.trim_min_len) return false;
-    if (static_cast<double>(overlap) / hit_len > params_.trim_max_overlap) return false;
+    if (overlap == 0 || hit_len < params_.trim_len || kept_len < params_.trim_len) return false;
+    if (static_cast<double>(overlap) / hit_len > params_.trim_ovlp) return false;
 
     const bool trim_front = hrb >= krb && hqb >= kqb;
     const bool trim_back = hre <= kre && hqe <= kqe;
@@ -246,7 +246,7 @@ std::vector<GfaDeoverlapper::MmWfaHit> GfaDeoverlapper::filter_aligns_(
     for (auto& x : a) {
         if (x.cigar.empty() || x.cigar == "*") continue;
         if (x.mapq < params_.min_mapq) continue;
-        if (CIGAR::match_ratio(x.cigar) < params_.min_match_ratio) continue;
+        if (CIGAR::match_ratio(x.cigar) < params_.min_match) continue;
 
         const uint32_t aln_len = len(x);
         if (aln_len == 0) continue;
@@ -296,7 +296,7 @@ std::vector<GfaDeoverlapper::MmWfaHit> GfaDeoverlapper::filter_aligns_(
         }
 
         if (!ok || cand.cigar.empty() || cand.cigar == "*") continue;
-        if (CIGAR::match_ratio(cand.cigar) < params_.min_match_ratio) continue;
+        if (CIGAR::match_ratio(cand.cigar) < params_.min_match) continue;
         const uint32_t aln_len = len(cand);
         if (aln_len == 0) continue;
         if (denom > 0 && static_cast<double>(aln_len) / static_cast<double>(denom) < params_.min_ali_ratio) continue;
@@ -1189,7 +1189,7 @@ uint64_t GfaDeoverlapper::propagate_cuts_run_(const std::vector<size_t>& group) 
         p = rev ? (p - n) : (p + n);
     };
 
-    for (int iter = 0; iter < params_.max_iters && !dirty.empty(); ++iter) {
+    for (int iter = 0; iter < params_.max_cut_rounds && !dirty.empty(); ++iter) {
         active.clear();
         active_seen.clear();
 
@@ -1333,7 +1333,7 @@ uint64_t GfaDeoverlapper::propagate_cuts_run_(const std::vector<size_t>& group) 
 }
 
 uint64_t GfaDeoverlapper::prune_cuts_run_(const std::vector<size_t>& group) {
-    if (params_.max_abnormal_cut_len <= 0 || params_.min_abnormal_cut_count <= 0) {
+    if (params_.abnormal_cut_len <= 0 || params_.abnormal_cut_count <= 0) {
         return 0;
     }
     for (const size_t aln_id : group) {
@@ -1368,19 +1368,19 @@ uint64_t GfaDeoverlapper::prune_cuts_run_(const std::vector<size_t>& group) {
 
         size_t i = 0;
         while (i + 1 < cuts.size()) {
-            const uint32_t seg_len = cuts[i + 1] - cuts[i];
+            const uint32_t piece_len = cuts[i + 1] - cuts[i];
 
-            if (seg_len <= params_.max_abnormal_cut_len) {
+            if (piece_len <= params_.abnormal_cut_len) {
                 const size_t abnormal_beg = i;
 
-                while (i + 1 < cuts.size() && cuts[i + 1] - cuts[i] <= params_.max_abnormal_cut_len) {
+                while (i + 1 < cuts.size() && cuts[i + 1] - cuts[i] <= params_.abnormal_cut_len) {
                     ++i;
                 }
 
-                const size_t abnormal_seg_count = i - abnormal_beg;
+                const size_t abnormal_pieces = i - abnormal_beg;
 
-                if (abnormal_seg_count >= params_.min_abnormal_cut_count) {
-                    n_removed += abnormal_seg_count - 1;
+                if (abnormal_pieces >= params_.abnormal_cut_count) {
+                    n_removed += abnormal_pieces - 1;
 
                     if (filtered.back() != cuts[i]) {
                         filtered.push_back(cuts[i]);
@@ -1470,7 +1470,7 @@ void GfaDeoverlapper::build_propagate_prune_cuts_(const std::vector<std::vector<
     normalize_all_cuts_();
 
     log_stream() << "  - Cut point updates from alignments: " << total_changed << "\n";
-    log_stream() << "  - Cut points dropped between many short intervals (--abnormal_cut): " << total_removed << "\n\n";
+    log_stream() << "  - Cut points dropped between many short pieces (--abnormal_cut): " << total_removed << "\n\n";
 }
 
 
@@ -2415,6 +2415,8 @@ void GfaDeoverlapper::rewrite_paths_(const SegReplace::Expander& expander) {
     for (const GfaPath& source : paths_) {
         GfaPath path;
         path.name = source.name;
+        path.trimmed_bp = source.trimmed_bp;
+        path.trimmed_end_bp = source.trimmed_end_bp;
         for (const PathSegment& segment : source.segments) {
             const uint32_t sid = static_cast<uint32_t>(segment.node_id);
             if (sid >= nodes_.size()) continue;

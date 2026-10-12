@@ -535,7 +535,7 @@ std::vector<std::vector<uint32_t>> GfaBubbleFinder::enumerate_bubble_paths_(
     if (samples.empty()) {
         return graph_.enumerate_paths_greedy_DFS(
             source, sink, region_set, max_depth,
-            params_.max_paths, params_.skip_comp, hit_limits, params_.max_states, params_.stall_round_limit
+            params_.max_paths, params_.skip_comp, hit_limits, params_.max_states, params_.stall_rounds
         );
     }
 
@@ -548,7 +548,7 @@ std::vector<std::vector<uint32_t>> GfaBubbleFinder::enumerate_bubble_paths_(
         bool sample_hit_limits = false;
         candidates.push_back(graph_.enumerate_paths_greedy_DFS(
             source, sink, region_set, max_depth,
-            params_.max_paths, params_.skip_comp, sample_hit_limits, params_.max_states, params_.stall_round_limit, sample
+            params_.max_paths, params_.skip_comp, sample_hit_limits, params_.max_states, params_.stall_rounds, sample
         ));
         hit_limits = hit_limits || sample_hit_limits;
         rounds = std::max(rounds, candidates.back().size());
@@ -575,7 +575,7 @@ std::vector<std::vector<uint32_t>> GfaBubbleFinder::enumerate_bubble_paths_(
     bool legacy_hit_limits = false;
     std::vector<std::vector<uint32_t>> legacy = graph_.enumerate_paths_greedy_DFS(
         source, sink, region_set, max_depth,
-        params_.max_paths, params_.skip_comp, legacy_hit_limits, params_.max_states, params_.stall_round_limit
+        params_.max_paths, params_.skip_comp, legacy_hit_limits, params_.max_states, params_.stall_rounds
     );
     hit_limits = hit_limits || legacy_hit_limits;
     return legacy;
@@ -615,7 +615,7 @@ std::vector<std::vector<uint32_t>> GfaBubbleFinder::enumerate_vcf_paths_(
         bool sample_hit_limits = false;
         std::vector<std::vector<uint32_t>> sample_paths = graph_.enumerate_paths_greedy_DFS(
             source, sink, region_set, max_depth, max_paths, params_.skip_comp,
-            sample_hit_limits, params_.max_states, params_.stall_round_limit, sample
+            sample_hit_limits, params_.max_states, params_.stall_rounds, sample
         );
         hit_limits = hit_limits || sample_hit_limits;
 
@@ -1052,7 +1052,7 @@ std::vector<Vertex> GfaBubbleFinder::collect_sources_for_homo_() const
         if (graph_.getNodeDeleted(sid)) continue;
 
         const uint32_t len = graph_.getNodeLength(sid);
-        if (len >= params_.diff_min_src) {
+        if (len >= params_.diff_src_len) {
             sources.push_back(v);
         }
     }
@@ -1585,7 +1585,7 @@ void GfaBubbleFinder::filter_diff_source_context_()
         std::array<Vertex, 2> ends{};
     };
 
-    const uint32_t context_bp = params_.diff_min_len;
+    const uint32_t context_bp = params_.diff_len;
     if (context_bp == 0 || homologous_paths_.empty()) return;
 
     bool has_diff_source = false;
@@ -1818,15 +1818,15 @@ void GfaBubbleFinder::find_homologous_paths()
     }
 
     HomologousParam homo_sameSource_Param(
-        params_.diff_min_src,
+        params_.diff_src_len,
         params_.same_sim,
-        params_.same_min_len,
+        params_.same_len,
         Type::SameSource
     );
     HomologousParam homo_diffSource_Param(
-        params_.diff_min_src,
+        params_.diff_src_len,
         params_.diff_sim,
-        params_.diff_min_len,
+        params_.diff_len,
         Type::DiffSource
     );
 
@@ -2984,7 +2984,7 @@ HomologousPath HomologousPathEnumerator::emit_result_()
             finder_.params_.skip_comp,
             hit_limits,
             max_states_,
-            finder_.params_.stall_round_limit,
+            finder_.params_.stall_rounds,
             required_samples_[i]
         );
 
@@ -3504,12 +3504,12 @@ void HomologousPathDeduplicator::index_group_(
  * ================================================================================================================ */
 PathClusterer::PathClusterer(
     const GfaGraph& graph,
-    double min_similarity,
+    double path_sim,
     uint32_t kmer,
     uint32_t window
 )
     : graph_(graph),
-      min_similarity_(min_similarity),
+      path_sim_(path_sim),
       kmer_(kmer),
       window_(window)
 {}
@@ -3568,7 +3568,7 @@ std::vector<uint32_t> PathClusterer::cluster(
             const size_t rep = representatives[cluster];
             if (!can_cluster[rep]) continue;
 
-            if (sketches[i].jaccard(sketches[rep]) >= min_similarity_) {
+            if (sketches[i].jaccard(sketches[rep]) >= path_sim_) {
                 labels[i] = static_cast<uint32_t>(cluster);
                 break;
             }
@@ -3851,25 +3851,25 @@ void BubbleWriter::save_gfa(
     SAVE saver(output_file);
     std::ostringstream oss;
 
-    oss << "H\tVN:Z:1.0\n";
-    oss << "H\tTS:Z:liftasm\n";
-    if (!command_line.empty()) {
-        std::string cl = command_line;
-        for (char& c : cl) {
-            if (c == '\t' || c == '\n' || c == '\r') c = ' ';
-        }
-        oss << "H\tCL:Z:" << cl << "\n";
-    }
-    oss << "H\tCO:Z:  ID:i   record id\n";
-    oss << "H\tCO:Z:  TP:Z   record type (bubble | homo)\n";
-    oss << "H\tCO:Z:  SR:Z   source node(s)\n";
-    oss << "H\tCO:Z:  SK:Z   sink node(s)\n";
-    oss << "H\tCO:Z:  TY:Z   subtype\n";
-    oss << "H\tCO:Z:  LN:i   total length (bp) of inner nodes\n";
-    oss << "H\tCO:Z:  NC:i   number of unique inner nodes\n";
-    oss << "H\tCO:Z:  CG:i   path cluster id\n";
-    oss << "H\tCO:Z:  CX:i   complex node flag\n";
-    oss << "H\tCO:Z:  VT:Z   variant category from member nodes\n";
+    oss << gfa_header(command_line, {
+        {"H", "ID:i", "record id"},
+        {"H", "TP:Z", "record type: bubble, or homo for homologous paths"},
+        {"H", "SR:Z", "source node(s)"},
+        {"H", "SK:Z", "sink node(s)"},
+        {"H", "TY:Z", "subtype: Tip, Indel or Normal; SameSource or DiffSource for homo"},
+        {"H", "LN:i", "bp of the inner nodes"},
+        {"H", "NC:i", "number of distinct inner nodes"},
+        {"H", "VT:Z", "variant categories of the inner nodes"},
+        {"S", "LN:i", "node length (bp)"},
+        {"S", "CX:i", "1 for a node of a complex region"},
+        {"S", "VT:Z", "variant categories of the node"},
+        {"P", "ID:i", "id of the H record the path belongs to"},
+        {"P", "TP:Z", "record type, as on the H line"},
+        {"P", "PI:i", "path index within the record"},
+        {"P", "CG:i", "allele group; paths at least --path_sim similar share one"},
+        {"P", "LN:i", "path length (bp)"},
+        {"P", "SEQ:Z", "path sequence"},
+    });
     saver.save(oss.str()); oss.str(""); oss.clear();
 
     std::size_t rid = 0;

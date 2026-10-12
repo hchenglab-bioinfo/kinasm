@@ -2,6 +2,21 @@
 
 Main work of this branch (v0.1.3 to v0.2): `collapse` gains CTG mode, which collapses the hap1/hap2 contigs of every sample into one graph. `msreads` then extracts the reads of the low-confidence and gap regions, the user co-assembles them, `msfix` brings the co-assemblies into the graph, and `gapfill` fills the contig gaps.
 
+## v0.2-r42 (2026-10-12)
+
+### Added
+
+- `collapse --iterations 0` stops after the sample merge. The last iteration trims the ends of short contigs that only they walk, and records the bp cut off their start and end as `TB:i` and `TE:i` (`--keep_ends` keeps the ends).
+
+### Changed
+
+- `collapse` merges more short contigs: their hits add up, the contigs left alone are aligned across samples, and within a sample all that shared reads miss is aligned. `--ctg_min_len` drops only short contigs that merged with nothing.
+- `gapfill` puts small components on the haplotype that lacks them and moves contigs under `--min_contig` to lowQ. Before, the primary haplotypes lacked real sequence or held duplicates.
+
+### Fixed
+
+- `gapfill` `SC` positions ignored a cut contig start, and `collapse --ctg_cov 0` dropped the within-sample alignments.
+
 ## v0.2-r41 (2026-10-09)
 
 ### Added

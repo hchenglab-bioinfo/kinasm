@@ -33,6 +33,16 @@
 /*============================================================*/
 /*                         GfaGraph                            */
 /*============================================================*/
+// A tag a GFA writer puts on its lines: the line type, the tag and what it holds
+struct GfaTagNote {
+    const char* line;
+    const char* tag;
+    const char* meaning;
+};
+
+// GFA header lines: version, program, command line, then a comment for each tag the file uses
+std::string gfa_header(const std::string& command_line, std::initializer_list<GfaTagNote> tags);
+
 class GfaGraph {
 public:
     friend class GfaBamLoader;
@@ -101,7 +111,7 @@ public:
     std::vector<std::vector<uint32_t>> enumerate_paths_greedy_DFS(
         const uint32_t src, const uint32_t sink, const std::unordered_set<uint32_t>& region_set,
         const uint32_t max_depth, const uint32_t max_paths,
-        const bool skip_comp, bool& hit_limits, const uint64_t max_states, const uint32_t stall_round_limit,
+        const bool skip_comp, bool& hit_limits, const uint64_t max_states, const uint32_t stall_rounds,
         const uint32_t required_sample = UINT32_MAX
     ) const;
     std::vector<std::vector<uint32_t>> open_walk(
@@ -133,10 +143,10 @@ public:
     // Complexity detection
     bool getNodeComplex(uint32_t sid) const { return sid < nodes_.size() && !nodes_[sid].deleted && nodes_[sid].is_complex; }
     void detect_complex_regions(
-        uint16_t branch_degree,
-        uint16_t hub_degree,
-        uint32_t min_nodes,
-        uint32_t min_branches,
+        uint16_t cx_branch_deg,
+        uint16_t cx_hub_deg,
+        uint32_t cx_min_nodes,
+        uint32_t cx_min_branches,
         bool skip_comp = false
     );
     void mark_segments_complex(const std::vector<uint32_t>& seg_ids);
@@ -163,6 +173,9 @@ public:
     ) const;
 
 protected:
+    // The header of a graph file: the node tags and the contig cuts on P lines
+    static std::string graph_header_(const std::string& command_line);
+
     /* ---------- graph properties ---------- */
     bool forbid_overlap_{false};
     bool has_overlap_{false};
@@ -255,7 +268,6 @@ protected:
 
 
 protected:  // Functions will be used in SN Tag.
-    bool has_node_source_tag_{false};
 
     // Used to identify samples from S-line tags and -n/--name, and to manage sample ID mappings. (v0.1.3-r9 2026-06-03)
     uint32_t SN_id_or_add_(const std::string& name);
@@ -263,7 +275,6 @@ protected:  // Functions will be used in SN Tag.
     std::vector<uint32_t> parse_sample_csv_(const std::string& csv); 
     std::string sample_ids_to_csv_(const std::vector<uint32_t>& ids) const;
 
-    bool hasNodeSourceTag() const { return has_node_source_tag_; }
 
 public:  // Functions will be used in SN Tag.
     void merge_sample_ids_into(std::vector<uint32_t>& dst, const std::vector<uint32_t>& src) const;

@@ -22,15 +22,14 @@ public:
         const std::vector<std::string>& hap1_files,
         const std::vector<std::string>& hap2_files,
         const std::vector<std::string>& sample_names,
-        uint32_t min_contig_len,
         bool map_original_names = false
     );
 
     void merge_haplotypes(
         const std::vector<std::string>& vcf_files,
         const std::string& prefix,
-        double min_anchor_coverage,
-        uint32_t short_contig_len,
+        double ctg_anchor_cov,
+        uint32_t ctg_short,
         bool anchor_only
     );
 
@@ -45,6 +44,9 @@ public:
 
     // Normalize repeat-only bubbles from the final contig P-lines.
     size_t normalize_repeat_paths(const CollapseOpts& options, BubbleOpts bubble_options);
+
+    // Trim the ends of contigs under --ctg_min_len that no other contig walks
+    void trim_unshared_ends();
 
     // Where place_contigs sends a contig, given a component: into it, or anywhere but there
     enum class ContigTarget { into, away_from };
@@ -99,6 +101,7 @@ private:
     struct PathPiece {
         uint32_t vertex{0};
         uint32_t beg{0}, end{0};
+        uint32_t node_beg{0};  // its start on the vertex; above 0 when it starts inside the node
     };
 
     // A path to align: a backbone, a slice of one, a side stretch, or a contig to place
@@ -109,7 +112,7 @@ private:
         uint32_t id{0};
         uint32_t sample{0};
         uint32_t target{UINT32_MAX};  // its component, or its slice when the placement has windows
-        uint32_t owner{UINT32_MAX};  // a side stretch: the backbone it branches off (none when cut to windows)
+        uint32_t owner{UINT32_MAX};  // a side stretch: the backbone it branches off (none when cut to windows); within a sample: itself when anchored
     };
 
     struct PathHit {
@@ -148,7 +151,6 @@ private:
     static bool intervals_overlap_(uint32_t a_beg, uint32_t a_end, uint32_t b_beg, uint32_t b_end);
 
     void index_origins_(const std::vector<std::string>& sample_names);
-    void filter_short_contigs_(uint32_t min_contig_len);
     void namespace_segment_names_(const std::string& prefix);
     void initialize_backbones_();
 
@@ -165,15 +167,15 @@ private:
     std::vector<AnchorBlock> build_anchor_blocks_(std::vector<Anchor> anchors) const;
     std::vector<AnchorBlock> select_nonconflicting_blocks_(
         std::vector<AnchorBlock> blocks,
-        uint32_t short_contig_len
+        uint32_t ctg_short
     ) const;
     std::vector<AnchorBlock> filter_spanning_blocks_(
         std::vector<AnchorBlock> blocks,
-        double min_coverage
+        double ctg_anchor_cov
     ) const;
-    void align_unanchored_contigs_(
+    void align_missed_stretches_(
         const std::vector<AnchorBlock>& blocks,
-        uint32_t short_contig_len,
+        uint32_t ctg_short,
         const std::string& prefix
     );
     std::vector<AnchorBlock> build_alignment_regions_(
@@ -194,37 +196,40 @@ private:
         const std::vector<std::string>& files,
         const std::vector<std::string>& sample_names,
         const std::string& prefix,
-        uint32_t short_contig_len,
+        uint32_t ctg_short,
         const std::string& command_line
     );
+    void drop_unmerged_contigs_();
     std::vector<AlignedPath> build_aligned_paths_(
         const std::vector<std::string>& sample_names,
         const std::unordered_map<std::string, uint32_t>* query_targets = nullptr,
         const Windows* windows = nullptr
     ) const;
     void spell_path_(const GfaPath& path, AlignedPath& aligned, size_t first = 0, size_t last = SIZE_MAX) const;
-    static uint32_t best_reference_sample_(
+    static uint32_t select_reference_sample_(
         const std::vector<AlignedPath>& aligned_paths,
-        uint64_t& reference_n50
+        uint64_t& reference_n50,
+        uint32_t reference_sample = UINT32_MAX
     );
     std::vector<BubbleAlignment> align_queries_(
         const std::vector<AlignedPath>& aligned_paths,
         const std::vector<std::string>& sample_names,
         const std::string& prefix,
-        uint32_t short_contig_len,
+        uint32_t ctg_short,
         const std::unordered_map<std::string, uint32_t>* query_targets = nullptr,
-        ContigTarget direction = ContigTarget::away_from
+        ContigTarget direction = ContigTarget::away_from,
+        uint32_t reference_sample = UINT32_MAX
     );
     void apply_path_alignments_(const std::string& prefix);
     std::vector<PathPair> build_path_pairs_(
         std::vector<std::vector<PathHit>> hits,
         const std::vector<AlignedPath>& aligned_paths,
-        uint32_t short_contig_len
+        uint32_t ctg_short
     ) const;
     std::vector<std::vector<PathHit>> select_sample_hits_(
         std::vector<std::vector<PathHit>> hits,
         const std::vector<AlignedPath>& aligned_paths,
-        uint32_t short_contig_len
+        uint32_t ctg_short
     ) const;
     std::vector<std::vector<PathHit>> select_placement_hits_(
         std::vector<std::vector<PathHit>> hits,

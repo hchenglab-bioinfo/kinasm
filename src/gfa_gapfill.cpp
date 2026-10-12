@@ -108,6 +108,42 @@ uint64_t layout_deviation(const std::vector<int64_t>& values, int64_t center) {
     return sum;
 }
 
+struct SequenceHit {
+    int32_t target{0};
+    uint32_t beg{0}, end{0};
+    int32_t matches{0}, block{0};
+    uint8_t mapq{0};
+    bool primary{false};
+};
+
+// The hits of a sequence on an index
+std::vector<SequenceHit> map_sequence(const mm_idx_t* index, const mm_mapopt_t& map_options, const std::string& sequence, const char* name) {
+    std::vector<SequenceHit> result;
+    mm_tbuf_t* buffer = mm_tbuf_init();
+    int count = 0;
+    mm_reg1_t* hits = mm_map(index, static_cast<int>(sequence.size()), sequence.c_str(), &count, buffer, &map_options, name);
+    for (int i = 0; i < count; ++i) {
+        const mm_reg1_t& hit = hits[i];
+        result.push_back({hit.rid, static_cast<uint32_t>(hit.qs), static_cast<uint32_t>(hit.qe), hit.mlen, hit.blen, static_cast<uint8_t>(hit.mapq), hit.parent == hit.id});
+        std::free(hit.p);
+    }
+    std::free(hits);
+    mm_tbuf_destroy(buffer);
+    return result;
+}
+
+// The bases a set of intervals covers
+uint64_t interval_union_length(std::vector<std::pair<uint32_t, uint32_t>> spans) {
+    std::sort(spans.begin(), spans.end());
+    uint64_t total = 0;
+    uint32_t end = 0;
+    for (const auto& [beg, stop] : spans) {
+        if (stop > end) total += stop - std::max(beg, end);
+        end = std::max(end, stop);
+    }
+    return total;
+}
+
 }  // namespace
 
 std::string numbered_contig_name(uint8_t hap, const char* kind, size_t number) {
@@ -132,14 +168,14 @@ std::vector<PathSegment> to_segments(const std::vector<uint32_t>& walk, bool rev
 GfaGapfill::GfaGapfill(GapfillOpts options) : params_(std::move(options)) {
     // Gapfill uses node boundaries from a deoverlapped graph.
     set_forbid_overlap(true);
-    full_phase_samples_.insert(
-        params_.full_phase_samples.begin(), params_.full_phase_samples.end()
+    full_phase_.insert(
+        params_.full_phase.begin(), params_.full_phase.end()
     );
     mm2_.k = params_.alignment_options.chain.k;
     mm2_.w = params_.alignment_options.chain.w;
     mm2_.best_n = params_.alignment_options.anchor.max_kept;
     mm2_.zdrop = params_.alignment_options.extend.dyn_zdrop;
-    mm2_.minimizer_freq = params_.alignment_options.chain.mid_occ_frac;
+    mm2_.min_freq = params_.alignment_options.chain.mid_occ_frac;
     mm2_.max_occ = params_.alignment_options.chain.max_mid_occ;
     mm2_.preset = params_.mm2_preset;
     mm2_.min_match = params_.min_match;
@@ -257,7 +293,7 @@ void GfaGapfill::index_bubble_nodes_(const std::vector<GfaBubble::Bubble>& bubbl
                     touched.push_back(segment);
                 }
             }
-            if (path_bp > params_.phase_path_len) eligible = false;
+            if (path_bp > params_.phase_len) eligible = false;
             ++path_id;
         }
         for (uint32_t segment : touched) {
@@ -323,6 +359,7 @@ void GfaGapfill::build_fragments_() {
 
         // ------------------------------------------------ Validate path nodes ------------------------------------------------
         fragment.path_id = path_id;
+        fragment.trimmed_bp = path.trimmed_bp;
         std::unordered_set<uint32_t> seen;
         fragment.vertices.reserve(path.segments.size());
         bool valid = true;
@@ -400,10 +437,10 @@ void GfaGapfill::build_fragments_() {
     }
 
     // ------------------------------------------------ Validate full-phase sample names ------------------------------------------------
-    if (!full_phase_samples_.empty()) {
+    if (!full_phase_.empty()) {
         std::unordered_set<std::string> samples;
         for (const Fragment& fragment : fragments_) samples.insert(fragment.sample);
-        for (const std::string& sample : full_phase_samples_) {
+        for (const std::string& sample : full_phase_) {
             if (!samples.count(sample)) {
                 warning_stream() << "  ! --full_phase sample " << sample << " has no contigs in the graph\n";
             }
@@ -437,9 +474,9 @@ void GfaGapfill::build_graph_order_() {
         layout.push_back(std::move(contig));
     }
 
-    // ------------------------------------------------ Place contigs on graph coordinates ------------------------------------------------
-    const size_t backbone_placed = place_contigs_on_backbones_(layout);
-    if (backbone_placed < layout.size()) place_contigs_(layout);
+    // ------------------------------------------------ Lay contigs on graph coordinates ------------------------------------------------
+    const size_t laid_on_backbone = lay_contigs_on_backbones_(layout);
+    if (laid_on_backbone < layout.size()) lay_contigs_by_shared_nodes_(layout);
 
     // ------------------------------------------------ Apply layout and orientation ------------------------------------------------
     for (const LayoutContig& contig : layout) {
@@ -591,6 +628,7 @@ std::pair<size_t, size_t> GfaGapfill::remove_duplicate_copies_(size_t first, siz
             const size_t rest_begin = head && !inside ? overlap.a_end + 1 : 0, rest_end = inside ? 0 : tail ? overlap.a_begin : copy.vertices.size();  // what the copy keeps
             const uint64_t duplicate_bp = copy.path_bp[rest_begin] + copy.length - copy.path_bp[rest_end];
             const uint64_t start_bp = copy.reverse ? copy.length - copy.path_bp[rest_end] : copy.path_bp[rest_begin];  // of it off the start of the P line
+            const uint64_t end_bp = duplicate_bp - start_bp;
             const std::string similarity = format_decimal(support.similarity, 4);
             if (inside) log_stream() << "    - " << paths_[copy.path_id].name << " (" << format_decimal(copy.length / 1e6, 2) << " Mb) removed: inside " << paths_[kept.path_id].name << " (similarity " << similarity << ")\n";
             else log_stream() << "    - " << paths_[copy.path_id].name << " trimmed by " << duplicate_bp << " bp at its " << (start_bp > 0 ? "start" : "end") << ": overlaps " << paths_[kept.path_id].name << " (similarity " << similarity << ")\n";
@@ -599,7 +637,8 @@ std::pair<size_t, size_t> GfaGapfill::remove_duplicate_copies_(size_t first, siz
             duplicate.insert(duplicate.end(), copy.vertices.begin() + rest_end, copy.vertices.end());
             std::vector<uint32_t> rest(copy.vertices.begin() + rest_begin, copy.vertices.begin() + rest_end);
             paths_[copy.path_id].segments = to_segments(rest, copy.reverse);  // in its own direction, which may run against the layout
-            copy.trimmed_bp += start_bp;
+            copy.trimmed_bp = paths_[copy.path_id].trimmed_bp += start_bp;
+            paths_[copy.path_id].trimmed_end_bp += end_bp;
             copy.layout_start += static_cast<int64_t>(copy.path_bp[rest_begin]);
             copy.vertices = std::move(rest);
             if (inside) {
@@ -698,7 +737,7 @@ void GfaGapfill::rebuild_fragment_index_(Fragment& fragment) const {
 }
 
 // Lays every contig with a unique backbone node at the median start those nodes give, and turns those laid against the other contigs; returns how many it lays
-size_t GfaGapfill::place_contigs_on_backbones_(std::vector<LayoutContig>& contigs) {
+size_t GfaGapfill::lay_contigs_on_backbones_(std::vector<LayoutContig>& contigs) {
     struct BackbonePath {
         size_t path_id{0};
         uint64_t bp{0};
@@ -764,7 +803,7 @@ size_t GfaGapfill::place_contigs_on_backbones_(std::vector<LayoutContig>& contig
     }
 
     // ------------------------------------------------ Project each contig directly onto its backbone ------------------------------------------------
-    size_t placed = 0;
+    size_t laid = 0;
     std::vector<int64_t> other_start(contigs.size(), 0);  // contig -> its backbone start the other way round
     for (size_t i = 0; i < contigs.size(); ++i) {
         LayoutContig& contig = contigs[i];
@@ -788,23 +827,23 @@ size_t GfaGapfill::place_contigs_on_backbones_(std::vector<LayoutContig>& contig
             layout_deviation(forward, forward_start);
         contig.start = contig.reverse ? reverse_start : forward_start;
         other_start[i] = contig.reverse ? forward_start : reverse_start;
-        contig.placed = true;
-        ++placed;
+        contig.laid = true;
+        ++laid;
     }
 
     // ------------------------------------------------ Turn contigs laid against the others ------------------------------------------------
     // A contig whose few backbone nodes lie in an inversion is laid the wrong way round: it walks most of the bp it shares against the
     // other contigs there
-    std::vector<int32_t> net_walks(nodes_.size(), 0);  // node -> placed contigs walking it forward along the layout, minus those walking it reverse
+    std::vector<int32_t> net_walks(nodes_.size(), 0);  // node -> laid contigs walking it forward along the layout, minus those walking it reverse
     const auto way = [](const LayoutContig& contig, uint32_t vertex) { return Vertex::get_is_reverse(vertex) == contig.reverse ? 1 : -1; };  // along the layout
     for (const LayoutContig& contig : contigs) {
-        if (!contig.placed) continue;
+        if (!contig.laid) continue;
         for (const uint32_t vertex : fragments_[contig.id].vertices) net_walks[Vertex::get_segment_id(vertex)] += way(contig, vertex);
     }
     std::vector<size_t> turned;  // the contigs to turn, ascending
     for (size_t i = 0; i < contigs.size(); ++i) {
         const LayoutContig& contig = contigs[i];
-        if (!contig.placed) continue;
+        if (!contig.laid) continue;
         int64_t along_bp = 0;  // bp of its nodes the other contigs walk its way, minus those they walk the other way
         for (const uint32_t vertex : fragments_[contig.id].vertices) {
             const uint32_t node = Vertex::get_segment_id(vertex);
@@ -817,13 +856,13 @@ size_t GfaGapfill::place_contigs_on_backbones_(std::vector<LayoutContig>& contig
     // ------------------------------------------------ Start turned contigs where the others lay their nodes ------------------------------------------------
     // The backbone nodes of a turned contig give a poor start the other way round: it starts where the contigs it now runs with lay
     // the nodes they share, else at that start
-    std::unordered_map<uint32_t, std::vector<std::pair<int64_t, int>>> laid_by_others;  // node of a turned contig -> (layout bp of its centre, way) on each other placed contig
+    std::unordered_map<uint32_t, std::vector<std::pair<int64_t, int>>> laid_by_others;  // node of a turned contig -> (layout bp of its centre, way) on each other laid contig
     for (const size_t i : turned) {
         for (const LayoutAnchor& anchor : contigs[i].anchors) laid_by_others.try_emplace(anchor.segment);
     }
     for (size_t i = 0; i < contigs.size() && !laid_by_others.empty(); ++i) {
         const LayoutContig& contig = contigs[i];
-        if (!contig.placed || std::binary_search(turned.begin(), turned.end(), i)) continue;
+        if (!contig.laid || std::binary_search(turned.begin(), turned.end(), i)) continue;
         for (size_t k = 0; k < contig.anchors.size(); ++k) {  // anchor k is vertex k
             const auto found = laid_by_others.find(contig.anchors[k].segment);
             if (found == laid_by_others.end()) continue;
@@ -845,13 +884,13 @@ size_t GfaGapfill::place_contigs_on_backbones_(std::vector<LayoutContig>& contig
     }
 
     log_stream() << "  - Component backbones: " << backbones.size() << '\n';
-    log_stream() << "  - Contigs placed on a backbone: " << placed << '\n';
+    log_stream() << "  - Contigs laid on a backbone: " << laid << '\n';
     log_stream() << "  - Contigs reversed to run the same way as the others: " << turned.size() << '\n';
-    log_stream() << "  - Contigs without a backbone node, placed by other contigs: " << contigs.size() - placed << '\n';
-    return placed;
+    log_stream() << "  - Contigs without a backbone node, laid by other contigs: " << contigs.size() - laid << '\n';
+    return laid;
 }
 
-void GfaGapfill::place_contigs_(std::vector<LayoutContig>& contigs) {
+void GfaGapfill::lay_contigs_by_shared_nodes_(std::vector<LayoutContig>& contigs) {
     // ------------------------------------------------ Index shared nodes ------------------------------------------------
     struct Occurrence {
         uint32_t contig;  // contig index
@@ -859,10 +898,10 @@ void GfaGapfill::place_contigs_(std::vector<LayoutContig>& contigs) {
         uint32_t length;  // node length
     };
 
-    // Only nodes touched by an unplaced contig can contribute to fallback.
+    // Only nodes touched by a contig not laid yet can contribute to fallback.
     std::unordered_set<uint64_t> fallback_nodes;
     for (const LayoutContig& contig : contigs) {
-        if (contig.placed) continue;
+        if (contig.laid) continue;
         for (const LayoutAnchor& anchor : contig.anchors) {
             fallback_nodes.insert((static_cast<uint64_t>(contig.component) << 32) | anchor.segment);
         }
@@ -888,7 +927,7 @@ void GfaGapfill::place_contigs_(std::vector<LayoutContig>& contigs) {
             for (size_t j = i + 1; j < found.size(); ++j) {
                 if (found[i].contig == found[j].contig) continue;
                 uint32_t a = found[i].contig, b = found[j].contig;
-                if (contigs[a].placed && contigs[b].placed) continue;
+                if (contigs[a].laid && contigs[b].laid) continue;
                 uint64_t ao = found[i].offset, bo = found[j].offset;
                 if (a > b) { std::swap(a, b); std::swap(ao, bo); }
                 const uint64_t key = (static_cast<uint64_t>(a) << 32) | b;  // key = (contig_a << 32) | contig_b
@@ -911,11 +950,11 @@ void GfaGapfill::place_contigs_(std::vector<LayoutContig>& contigs) {
         adjacency[relations[i].b].push_back(i);
     }
 
-    // ------------------------------------------------ Place each graph component ------------------------------------------------
+    // ------------------------------------------------ Lay each graph component ------------------------------------------------
     std::map<uint32_t, std::vector<uint32_t>> components;
     for (uint32_t i = 0; i < contigs.size(); ++i) components[contigs[i].component].push_back(i);
-    std::vector<uint8_t> placed(contigs.size(), 0);
-    for (uint32_t i = 0; i < contigs.size(); ++i) placed[i] = contigs[i].placed;
+    std::vector<uint8_t> laid(contigs.size(), 0);
+    for (uint32_t i = 0; i < contigs.size(); ++i) laid[i] = contigs[i].laid;
 
     using QueueItem = std::tuple<uint64_t, uint32_t, uint32_t, uint32_t>;  // (shared_bp, relation_id, from, to)
 
@@ -924,7 +963,7 @@ void GfaGapfill::place_contigs_(std::vector<LayoutContig>& contigs) {
         size_t remaining = 0;
         bool backbone_seeded = false;
         for (uint32_t index : component.second) {
-            if (placed[index]) {
+            if (laid[index]) {
                 backbone_seeded = true;
                 cursor = std::max(cursor, contigs[index].start + static_cast<int64_t>(contigs[index].bp));
             } else {
@@ -932,13 +971,13 @@ void GfaGapfill::place_contigs_(std::vector<LayoutContig>& contigs) {
             }
         }
 
-        // ------------------------------------------------ Expand from all fixed backbone placements ------------------------------------------------
+        // ------------------------------------------------ Expand from all contigs laid on backbones ------------------------------------------------
         std::priority_queue<QueueItem> queue;
         auto queue_from = [&](uint32_t from) {
             for (uint32_t relation : adjacency[from]) {
                 const PlotRelation& edge = relations[relation];
                 const uint32_t to = edge.a == from ? edge.b : edge.a;
-                if (!placed[to]) queue.emplace(edge.shared_bp, relation, from, to);
+                if (!laid[to]) queue.emplace(edge.shared_bp, relation, from, to);
             }
         };
         auto expand = [&]() {
@@ -946,7 +985,7 @@ void GfaGapfill::place_contigs_(std::vector<LayoutContig>& contigs) {
                 const auto [weight, relation_id, from, to] = queue.top();
                 queue.pop();
                 (void)weight;
-                if (!placed[from] || placed[to]) continue;
+                if (!laid[from] || laid[to]) continue;
                 const PlotRelation& relation = relations[relation_id];
                 std::vector<int64_t> forward, reverse;
                 forward.reserve(relation.anchors.size());
@@ -966,8 +1005,8 @@ void GfaGapfill::place_contigs_(std::vector<LayoutContig>& contigs) {
                 contigs[to].reverse = layout_deviation(reverse, reverse_start) <
                     layout_deviation(forward, forward_start);
                 contigs[to].start = contigs[to].reverse ? reverse_start : forward_start;
-                contigs[to].placed = true;
-                placed[to] = 1;
+                contigs[to].laid = true;
+                laid[to] = 1;
                 --remaining;
                 queue_from(to);
             }
@@ -975,7 +1014,7 @@ void GfaGapfill::place_contigs_(std::vector<LayoutContig>& contigs) {
 
         if (backbone_seeded) {
             for (uint32_t index : component.second) {
-                if (placed[index]) queue_from(index);
+                if (laid[index]) queue_from(index);
             }
             expand();
         } else {
@@ -987,7 +1026,7 @@ void GfaGapfill::place_contigs_(std::vector<LayoutContig>& contigs) {
             if (have_layout) {
                 int64_t end = cursor;
                 for (uint32_t index : component.second) {
-                    if (placed[index]) end = std::max(
+                    if (laid[index]) end = std::max(
                         end, contigs[index].start + static_cast<int64_t>(contigs[index].bp)
                     );
                 }
@@ -997,12 +1036,12 @@ void GfaGapfill::place_contigs_(std::vector<LayoutContig>& contigs) {
             // ------------------------------------------------ Start a new layout chain ------------------------------------------------
             uint32_t root = UINT32_MAX;
             for (uint32_t index : component.second) {
-                if (!placed[index] && (root == UINT32_MAX || contigs[index].bp > contigs[root].bp)) root = index;
+                if (!laid[index] && (root == UINT32_MAX || contigs[index].bp > contigs[root].bp)) root = index;
             }
             contigs[root].start = cursor;
             contigs[root].reverse = false;
-            contigs[root].placed = true;
-            placed[root] = 1;
+            contigs[root].laid = true;
+            laid[root] = 1;
             --remaining;
             queue_from(root);
             expand();
@@ -1203,7 +1242,7 @@ GfaGapfill::CandidateBatch GfaGapfill::build_sample_candidates_(
     for (uint32_t left_id : sample_fragments) {
         const Fragment& left = fragments_[left_id];
         if (left.length < params_.min_contig) continue;
-        const bool target_full_phase = full_phase_samples_.count(left.sample);
+        const bool target_full_phase = full_phase_.count(left.sample);
 
         // ------------------------------------------------ Find bridge and right contigs ------------------------------------------------
         // Keep all bridge paths for each right contig.
@@ -1221,14 +1260,14 @@ GfaGapfill::CandidateBatch GfaGapfill::build_sample_candidates_(
             const bool coassembled = is_coassembly_sample(bridge.sample);  // a co-assembled contig may bridge a gap of any size
 
             /**************************** may have bugs ********************************/
-            if (target_full_phase && !full_phase_samples_.count(bridge.sample)) continue;  // Skip non-full-phase bridges if the left contig is full-phase
+            if (target_full_phase && !full_phase_.count(bridge.sample)) continue;  // Skip non-full-phase bridges if the left contig is full-phase
             /**************************** may have bugs ********************************/
 
             // The left side must share enough nodes with the bridge.
             const OverlapSupport left_support = overlap_support_(
                 left, bridge, bridge_item.second
             );
-            if (left_support.shared_bp < params_.min_overlap) {
+            if (left_support.shared_bp < params_.min_shared) {
                 ++batch.low_support;
                 continue;
             }
@@ -1266,7 +1305,7 @@ GfaGapfill::CandidateBatch GfaGapfill::build_sample_candidates_(
                 const OverlapSupport right_support = overlap_support_(
                     bridge, right, right_item.second
                 );
-                if (right_support.shared_bp < params_.min_overlap) {
+                if (right_support.shared_bp < params_.min_shared) {
                     ++batch.low_support;
                     continue;
                 }
@@ -1492,7 +1531,7 @@ bool GfaGapfill::homolog_spans_(
         if (right_it == overlaps[bridge_id].end()) continue;
         const OverlapSupport left_support = overlap_support_(left, bridge, item.second);
         const OverlapSupport right_support = overlap_support_(bridge, right, right_it->second);
-        if (left_support.shared_bp < params_.min_overlap || right_support.shared_bp < params_.min_overlap || left_support.similarity < params_.min_similarity || right_support.similarity < params_.min_similarity) continue;
+        if (left_support.shared_bp < params_.min_shared || right_support.shared_bp < params_.min_shared || left_support.similarity < params_.span_sim || right_support.similarity < params_.span_sim) continue;
 
         const int64_t left_end = left.layout_start + static_cast<int64_t>(left.length);
         const int64_t bridge_end = bridge.layout_start + static_cast<int64_t>(bridge.length);
@@ -1532,7 +1571,7 @@ void GfaGapfill::group_full_phase_candidates_(
         const Candidate& candidate = candidates[id];
         const Fragment& left = fragments_[candidate.left];
         const Fragment& right = fragments_[candidate.right];
-        if (!full_phase_samples_.count(left.sample) || left.hap != right.hap ||
+        if (!full_phase_.count(left.sample) || left.hap != right.hap ||
             left.hap < 1 || left.hap > 2) continue;
         const uint64_t bridge_bp = candidate.right_boundary.bridge_cut_bp -
             candidate.left_boundary.bridge_cut_bp;
@@ -1865,7 +1904,7 @@ std::vector<size_t> GfaGapfill::select_candidates_(
         const size_t bw = weakest(b);
         // Ordinary samples keep the original r22 ordering. Full-phase
         // samples use one fixed unit ordering for single and paired edges.
-        if (!full_phase_samples_.count(af.sample)) {
+        if (!full_phase_.count(af.sample)) {
             if (connection_better_(candidates[aw], candidates[bw])) return true;
             if (connection_better_(candidates[bw], candidates[aw])) return false;
             return stable_key(a) < stable_key(b);
@@ -2057,7 +2096,7 @@ size_t GfaGapfill::resolve_fill_paths_(
         const Fragment& bl = fragments_[b.left];
         if (al.sample != bl.sample) return al.sample < bl.sample;
 
-        if (full_phase_samples_.count(al.sample)) {
+        if (full_phase_.count(al.sample)) {
             if (al.component != bl.component) return al.component < bl.component;
             if (a.phase_group != b.phase_group) return a.phase_group < b.phase_group;
             if (al.hap != bl.hap) return al.hap < bl.hap;
@@ -2517,7 +2556,7 @@ void GfaGapfill::mark_redundant_fragments_(const std::vector<Candidate>& selecte
                 sequence_loaded = true;
             }
             const double similarity = mm2_similarity_(gap_sequence, sequence);
-            if (similarity < params_.dedup_similarity) continue;
+            if (similarity < params_.dedup_sim) continue;
 
             // ------------------------------------------------ Mark redundant fragment ------------------------------------------------
             fragment.redundant = true;
@@ -2561,7 +2600,7 @@ double GfaGapfill::mm2_similarity_(
     map_options.flag |= MM_F_CIGAR | MM_F_EQX;
     map_options.best_n = static_cast<short>(mm2_.best_n);
     map_options.zdrop = mm2_.zdrop;
-    map_options.mid_occ_frac = mm2_.minimizer_freq;
+    map_options.mid_occ_frac = mm2_.min_freq;
     map_options.min_mid_occ = std::min(map_options.min_mid_occ, mm2_.max_occ - 1);
     map_options.max_mid_occ = mm2_.max_occ;
     map_options.mid_occ = 0;
@@ -2614,8 +2653,7 @@ GfaGapfill::PrimarySelection GfaGapfill::select_primary_chains_() const {
     log_stream() << "Choosing one sample per component for the primary haplotypes ...\n";
 
     // ------------------------------------------------ Group chains by component and sample ------------------------------------------------
-    using HapChains = std::array<std::vector<const Chain*>, 2>;  // haplotype -> chains
-    std::map<uint32_t, std::map<std::string, HapChains>> components;  // component -> sample -> haplotype -> chains
+    std::map<uint32_t, std::map<std::string, ChainRefs>> components;  // component -> sample -> haplotype -> chains
     std::unordered_map<const Chain*, uint64_t> chain_lengths;  // Chain pointer -> chain length
     ChainRefs unmapped_misassemblies;
     for (const auto& sample : sample_chains_) {
@@ -2653,11 +2691,11 @@ GfaGapfill::PrimarySelection GfaGapfill::select_primary_chains_() const {
     }
 
     // ------------------------------------------------ Select the best sample per component ------------------------------------------------
-    std::map<uint32_t, HapChains> primary_components;  // key = component, value = haplotype -> chains
+    std::map<uint32_t, ChainRefs> primary_components;  // key = component, value = haplotype -> chains
     for (const auto& component : components) {
         const uint64_t component_bp = component_sizes.at(component.first);
 
-        const HapChains* best = nullptr;
+        const ChainRefs* best = nullptr;
         std::string best_sample;
         std::tuple<bool, uint64_t, uint64_t, uint64_t, uint64_t> best_score;  // complete_pair, sum_n50, min_n50, total_bp, contigs
         uint64_t best_n50[2] = {0, 0};
@@ -2709,28 +2747,7 @@ GfaGapfill::PrimarySelection GfaGapfill::select_primary_chains_() const {
     }
     std::cerr << '\n';
 
-    // ------------------------------------------------ Remove small and unmapped chains ------------------------------------------------
-    PrimarySelection selection;
-    selection.low_quality = unmatched_small_primary_chains_(primary_components, chain_lengths);
-    for (uint8_t hap = 0; hap < 2; ++hap) {
-        selection.low_quality[hap].insert(
-            selection.low_quality[hap].end(),
-            unmapped_misassemblies[hap].begin(), unmapped_misassemblies[hap].end()
-        );
-    }
-    // ------------------------------------------------ Drop tiny primary components ------------------------------------------------
-    for (auto component = primary_components.begin(); component != primary_components.end();) {
-        uint64_t hap_bp[2]{0, 0};
-        for (uint8_t hap = 0; hap < 2; ++hap) {
-            for (const Chain* chain : component->second[hap]) hap_bp[hap] += chain_lengths.at(chain);
-        }
-        if (std::max(hap_bp[0], hap_bp[1]) <= params_.dedup_component) {
-            component = primary_components.erase(component);
-        } else {
-            ++component;
-        }
-    }
-    // ------------------------------------------------ Order components by haplotype balance ------------------------------------------------
+    // ------------------------------------------------ Order the large components by haplotype balance ------------------------------------------------
     std::vector<std::pair<uint64_t, uint32_t>> component_order;
     component_order.reserve(primary_components.size());
     for (const auto& component : primary_components) {
@@ -2738,16 +2755,17 @@ GfaGapfill::PrimarySelection GfaGapfill::select_primary_chains_() const {
         for (uint8_t hap = 0; hap < 2; ++hap) {
             for (const Chain* chain : component.second[hap]) bp[hap] += chain_lengths.at(chain);
         }
+        if (std::max(bp[0], bp[1]) <= params_.dedup_len) continue;
         const uint64_t difference = bp[0] > bp[1] ? bp[0] - bp[1] : bp[1] - bp[0];
         component_order.emplace_back(UINT64_MAX - difference, component.first);
     }
     std::sort(component_order.begin(), component_order.end());
 
-    // ------------------------------------------------ Align haplotype labels across components ------------------------------------------------
+    // ------------------------------------------------ Align haplotype labels across the large components ------------------------------------------------
     uint64_t primary_bp[2]{0, 0};
     for (const auto& ordered_component : component_order) {
         const uint32_t component_id = ordered_component.second;
-        HapChains& pair = primary_components[component_id];
+        ChainRefs& pair = primary_components[component_id];
         uint64_t bp[2]{0, 0};
         for (uint8_t hap = 0; hap < 2; ++hap) {
             for (const Chain* chain : pair[hap]) bp[hap] += chain_lengths.at(chain);
@@ -2765,6 +2783,17 @@ GfaGapfill::PrimarySelection GfaGapfill::select_primary_chains_() const {
         primary_bp[0] += bp[0];
         primary_bp[1] += bp[1];
     }
+
+    // ------------------------------------------------ Place small components, move short and unmapped chains out ------------------------------------------------
+    PrimarySelection selection;
+    selection.low_quality = place_small_primary_chains_(primary_components, chain_lengths);
+    for (uint8_t hap = 0; hap < 2; ++hap) {
+        selection.low_quality[hap].insert(
+            selection.low_quality[hap].end(),
+            unmapped_misassemblies[hap].begin(), unmapped_misassemblies[hap].end()
+        );
+    }
+
     // ------------------------------------------------ Collect final primary chains ------------------------------------------------
     for (const auto& component : primary_components) {
         selection.primary[0].insert(selection.primary[0].end(), component.second[0].begin(), component.second[0].end());
@@ -2773,152 +2802,168 @@ GfaGapfill::PrimarySelection GfaGapfill::select_primary_chains_() const {
     return selection;
 }
 
-// Test whether a small component is almost completely represented by a larger haplotype.
-bool sequence_contained(
-    const mm_idx_t* index,
-    const mm_mapopt_t& map_options,
-    const std::string& sequence,
-    uint8_t min_mapq,
-    double min_match,
-    double min_similarity
-) {
-    mm_tbuf_t* buffer = mm_tbuf_init();
-    if (!buffer) return false;
-    int count = 0;
-    mm_reg1_t* hits = mm_map(
-        index, static_cast<int>(sequence.size()), sequence.c_str(),
-        &count, buffer, &map_options, "small_component"
-    );
-    bool contained = false;
-    for (int i = 0; i < count && !contained; ++i) {
-        const mm_reg1_t& hit = hits[i];
-        if (!hit.p || hit.parent != hit.id || hit.mapq < min_mapq || hit.blen <= 0) continue;
-        const double match_ratio = static_cast<double>(hit.mlen) / hit.blen;
-        const double contained_ratio = static_cast<double>(hit.mlen) / sequence.size();
-        contained = match_ratio >= min_match && contained_ratio >= min_similarity;
-    }
-    if (hits) {
-        for (int i = 0; i < count; ++i) std::free(hits[i].p);
-        std::free(hits);
-    }
-    mm_tbuf_destroy(buffer);
-    return contained;
-}
-
-GfaGapfill::ChainRefs GfaGapfill::unmatched_small_primary_chains_(
-    const std::map<uint32_t, ChainRefs>& components,
+// Put small components on the haplotype that does not hold their chains; held, short or repeated chains go to lowQ, contained ones are dropped
+GfaGapfill::ChainRefs GfaGapfill::place_small_primary_chains_(
+    std::map<uint32_t, ChainRefs>& components,
     const std::unordered_map<const Chain*, uint64_t>& chain_lengths
 ) const {
-    // ------------------------------------------------ Split small and large components ------------------------------------------------
+    // ------------------------------------------------ Split the chains to place from the larger ones ------------------------------------------------
     struct Query {
         const Chain* chain;
+        uint8_t label;
+        bool placeable;
         std::string sequence;
+        uint8_t hap{0};
+        bool held[2]{false, false};
+        bool contained[2]{false, false};
+        std::vector<SequenceHit> peer_hits;
+        bool placed{false};
     };
-
-    ChainRefs small_chains;
+    std::vector<Query> queries;
     ChainRefs large;
     for (const auto& component : components) {
         uint64_t hap_bp[2]{0, 0};
         for (uint8_t hap = 0; hap < 2; ++hap) {
             for (const Chain* chain : component.second[hap]) hap_bp[hap] += chain_lengths.at(chain);
         }
-        const bool is_small = std::max(hap_bp[0], hap_bp[1]) <= params_.dedup_component;
+        const bool small_component = std::max(hap_bp[0], hap_bp[1]) <= params_.dedup_len;
         for (uint8_t hap = 0; hap < 2; ++hap) {
-            auto& destination = is_small ? small_chains[hap] : large[hap];
-            destination.insert(destination.end(), component.second[hap].begin(), component.second[hap].end());
+            for (const Chain* chain : component.second[hap]) {
+                const bool short_chain = chain_lengths.at(chain) < params_.min_contig;
+                if (!small_component && !short_chain) large[hap].push_back(chain);
+                else queries.push_back({chain, hap, small_component && !short_chain, get_path_sequence(chain->vertices), hap});
+            }
         }
     }
+    if (queries.empty()) return {};
+    log_stream() << "Placing small primary components (--dedup_len) and contigs under --min_contig ...\n";
 
     // ------------------------------------------------ Prepare mm2 options ------------------------------------------------
-    log_stream() << "Aligning small primary components (--dedup_component) to the larger ones ...\n";
     mm_idxopt_t index_options;
-    mm_mapopt_t default_map_options;
-    mm_set_opt(nullptr, &index_options, &default_map_options);
-    ChainRefs low_quality;
-    if (mm_set_opt(mm2_.preset.c_str(), &index_options, &default_map_options) < 0) return small_chains;
+    mm_mapopt_t map_options;
+    mm_set_opt(nullptr, &index_options, &map_options);
+    mm_set_opt(mm2_.preset.c_str(), &index_options, &map_options);
     index_options.k = static_cast<short>(mm2_.k);
     index_options.w = static_cast<short>(mm2_.w);
-    default_map_options.mid_occ_frac = mm2_.minimizer_freq;
-    default_map_options.min_mid_occ = std::min(default_map_options.min_mid_occ, mm2_.max_occ - 1);
-    default_map_options.max_mid_occ = mm2_.max_occ;
-    default_map_options.mid_occ = 0;
+    map_options.mid_occ_frac = mm2_.min_freq;
+    map_options.min_mid_occ = std::min(map_options.min_mid_occ, mm2_.max_occ - 1);
+    map_options.max_mid_occ = mm2_.max_occ;
+    map_options.mid_occ = 0;
+    map_options.flag |= MM_F_CIGAR | MM_F_EQX;
+    map_options.best_n = static_cast<short>(mm2_.best_n);
+    map_options.zdrop = mm2_.zdrop;
+    const int hpc = (index_options.flag & MM_I_HPC) ? 1 : 0;
+    ThreadPool pool(params_.threads);
 
-    // ------------------------------------------------ Check each haplotype separately ------------------------------------------------
+    // ------------------------------------------------ Map each chain on the larger chains of hap1 and hap2 ------------------------------------------------
     for (uint8_t hap = 0; hap < 2; ++hap) {
-        // ------------------------------------------------ references ------------------------------------------------
-        std::vector<std::string> reference_sequences;
-        std::vector<std::string> reference_names;
-        reference_sequences.reserve(large[hap].size());
-        reference_names.reserve(large[hap].size());
-        for (size_t i = 0; i < large[hap].size(); ++i) {
-            std::string sequence = get_path_sequence(large[hap][i]->vertices);
-            if (sequence == "*") continue;
-            reference_sequences.push_back(std::move(sequence));
-            reference_names.push_back("large_" + std::to_string(i));
-        }
-        std::vector<const char*> sequences;
-        std::vector<const char*> names;
-        sequences.reserve(reference_sequences.size());
-        names.reserve(reference_names.size());
-        for (size_t i = 0; i < reference_sequences.size(); ++i) {
-            sequences.push_back(reference_sequences[i].c_str());
-            names.push_back(reference_names[i].c_str());
-        }
-
-        // ------------------------------------------------ queries ------------------------------------------------
-        std::vector<Query> queries;
-        queries.reserve(small_chains[hap].size());
-        for (const Chain* chain : small_chains[hap]) {
-            std::string sequence = get_path_sequence(chain->vertices);
-            if (sequence == "*") sequence.clear();
-            queries.push_back({chain, std::move(sequence)});
-        }
-        if (queries.empty()) continue;
-        if (sequences.empty()) {
-            low_quality[hap] = small_chains[hap];
-            continue;
-        }
-
-        // ------------------------------------------------ Index ------------------------------------------------
-        const int hpc = (index_options.flag & MM_I_HPC) ? 1 : 0;
+        if (large[hap].empty()) continue;
+        std::vector<std::string> sequences;
+        std::vector<const char*> pointers;
+        for (const Chain* chain : large[hap]) sequences.push_back(get_path_sequence(chain->vertices));
+        for (const std::string& sequence : sequences) pointers.push_back(sequence.c_str());
         mm_idx_t* index = mm_idx_str(
             index_options.w, index_options.k, hpc, index_options.bucket_bits,
-            static_cast<int>(sequences.size()), sequences.data(), names.data()
+            static_cast<int>(pointers.size()), pointers.data(), nullptr
         );
-        if (!index) {
-            low_quality[hap] = small_chains[hap];
+        mm_mapopt_t options = map_options;
+        mm_mapopt_update(&options, index);
+        pool.parallel_for(queries.size(), [&](size_t i) {
+            Query& query = queries[i];
+            std::vector<std::pair<uint32_t, uint32_t>> spans;
+            for (const SequenceHit& hit : map_sequence(index, options, query.sequence, nullptr)) {
+                if (!hit.primary || hit.mapq < mm2_.min_mapq) continue;
+                if (2 * hit.matches >= hit.block) spans.emplace_back(hit.beg, hit.end);
+                if (hit.matches >= mm2_.min_match * hit.block && hit.matches >= params_.dedup_sim * query.sequence.size()) {
+                    query.contained[hap] = true;
+                }
+            }
+            query.held[hap] = 2 * interval_union_length(std::move(spans)) >= query.sequence.size();
+        });
+        mm_idx_destroy(index);
+    }
+
+    // ------------------------------------------------ Swap a small component to the other haplotype when that one holds less of it ------------------------------------------------
+    std::map<uint32_t, std::array<uint64_t, 2>> held_bp;
+    for (const Query& query : queries) {
+        if (!query.placeable) continue;
+        std::array<uint64_t, 2>& bp = held_bp[query.chain->component];
+        if (query.held[query.label]) bp[0] += query.sequence.size();
+        if (query.held[1 - query.label]) bp[1] += query.sequence.size();
+    }
+    std::unordered_set<uint32_t> swapped;
+    for (const auto& [component, bp] : held_bp) {
+        if (bp[1] < bp[0]) swapped.insert(component);
+    }
+    for (Query& query : queries) {
+        if (swapped.contains(query.chain->component)) query.hap = 1 - query.label;
+    }
+
+    // ------------------------------------------------ Map the chains to place on each other, one haplotype at a time ------------------------------------------------
+    std::vector<size_t> to_place;
+    for (size_t i = 0; i < queries.size(); ++i) {
+        const Query& query = queries[i];
+        if (query.placeable && !query.held[query.hap]) to_place.push_back(i);
+    }
+    std::vector<std::string> names(queries.size());
+    for (size_t i : to_place) names[i] = "q" + std::to_string(i);
+    for (uint8_t hap = 0; hap < 2; ++hap) {
+        std::vector<size_t> targets;
+        std::vector<const char*> pointers, target_names;
+        for (size_t i : to_place) {
+            if (queries[i].hap != hap) continue;
+            targets.push_back(i);
+            pointers.push_back(queries[i].sequence.c_str());
+            target_names.push_back(names[i].c_str());
+        }
+        if (targets.empty()) continue;
+        mm_idx_t* index = mm_idx_str(
+            index_options.w, index_options.k, hpc, index_options.bucket_bits,
+            static_cast<int>(targets.size()), pointers.data(), target_names.data()
+        );
+        mm_mapopt_t options = map_options;
+        options.flag |= MM_F_NO_DIAG;
+        mm_mapopt_update(&options, index);
+        pool.parallel_for(targets.size(), [&](size_t k) {
+            Query& query = queries[targets[k]];
+            for (SequenceHit hit : map_sequence(index, options, query.sequence, names[targets[k]].c_str())) {
+                hit.target = static_cast<int32_t>(targets[hit.target]);
+                query.peer_hits.push_back(hit);
+            }
+        });
+        mm_idx_destroy(index);
+    }
+
+    // ------------------------------------------------ Place the chains longest first ------------------------------------------------
+    std::stable_sort(to_place.begin(), to_place.end(), [&](size_t a, size_t b) {
+        return queries[a].sequence.size() > queries[b].sequence.size();
+    });
+    for (size_t i : to_place) {
+        std::vector<std::pair<uint32_t, uint32_t>> spans;
+        for (const SequenceHit& hit : queries[i].peer_hits) {
+            const Query& other = queries[hit.target];
+            if (other.placed && other.chain->component != queries[i].chain->component && 2 * hit.matches >= hit.block) spans.emplace_back(hit.beg, hit.end);
+        }
+        queries[i].placed = 2 * interval_union_length(std::move(spans)) < queries[i].sequence.size();
+    }
+
+    // ------------------------------------------------ Drop, place or move to lowQ ------------------------------------------------
+    ChainRefs low_quality;
+    size_t checked[2]{}, dropped[2]{}, placed[2]{};
+    for (const Query& query : queries) {
+        ++checked[query.hap];
+        if (query.placed) {
+            ++placed[query.hap];
             continue;
         }
-        mm_mapopt_t map_options = default_map_options;
-        map_options.flag |= MM_F_CIGAR | MM_F_EQX;
-        map_options.best_n = static_cast<short>(mm2_.best_n);
-        map_options.zdrop = mm2_.zdrop;
-        mm_mapopt_update(&map_options, index);
-
-        // ------------------------------------------------ Map ------------------------------------------------
-        ThreadPool pool(params_.threads);
-        std::vector<std::future<bool>> futures;
-        futures.reserve(queries.size());
-        for (const Query& query : queries) {
-            if (query.sequence.empty()) {
-                futures.emplace_back();
-                continue;
-            }
-            futures.emplace_back(pool.submit(
-                sequence_contained, index, std::cref(map_options),
-                std::cref(query.sequence), mm2_.min_mapq,
-                mm2_.min_match, params_.dedup_similarity
-            ));
-        }
-        // ------------------------------------------------ Collect low-quality chains ------------------------------------------------
-        ProgressTracker progress(queries.size());
-        for (size_t i = 0; i < futures.size(); ++i) {
-            if (!futures[i].valid() || !futures[i].get()) low_quality[hap].push_back(queries[i].chain);
-            progress.hit();
-        }
-        progress.finish();
-        mm_idx_destroy(index);
-        log_stream() << "  - hap" << static_cast<uint32_t>(hap + 1) << ": " << queries.size() << " contigs checked, " << queries.size() - low_quality[hap].size() << " inside larger ones (dropped), " << low_quality[hap].size() << " kept as low-quality (lowQ)\n";
+        std::erase(components.at(query.chain->component)[query.label], query.chain);
+        if (query.contained[query.hap]) ++dropped[query.hap];
+        else low_quality[query.hap].push_back(query.chain);
+    }
+    for (uint32_t component : swapped) std::swap(components.at(component)[0], components.at(component)[1]);
+    for (uint8_t hap = 0; hap < 2; ++hap) {
+        log_stream() << "  - hap" << static_cast<uint32_t>(hap + 1) << ": " << checked[hap] << " contigs checked, " << dropped[hap]
+                     << " inside larger ones (dropped), " << placed[hap] << " placed in the primary, " << low_quality[hap].size() << " low-quality (lowQ)\n";
     }
     std::cerr << '\n';
     return low_quality;
@@ -3027,23 +3072,14 @@ void GfaGapfill::save_haplotype_(
     SAVE no_seq(prefix + suffix + ".noseq.gfa");
 
     // ------------------------------------------------ GFA header ------------------------------------------------
-    std::string header = "H\tVN:Z:1.0\nH\tTS:Z:liftasm\n";
-    if (!command_line.empty()) {
-        std::string command = command_line;
-        for (char& c : command) {
-            if (c == '\t' || c == '\n' || c == '\r') c = ' ';
-        }
-        header += "H\tCL:Z:" + command + '\n';
-    }
-    header += "H\tCO:Z:  LN:i   segment length\n";
-    header += "H\tCO:Z:  SN:Z   node source/sample name\n";
-    header += "H\tCO:Z:  CP:i   graph component\n";
-    header += "H\tCO:Z:  GF:Z   gap-filled intervals (0-based, half-open)\n";
-    header += "H\tCO:Z:  SC:Z   target pieces as contig:start-end+/- (source coordinates; 0-based, half-open)\n";
-    header += "H\tCO:Z:  GS:Z   bridge-source:start-end+/- pieces in GF order (walk coordinates; 0-based, half-open)\n";
-    header += "H\tCO:Z:  MS:Z   source contig of an unused misassembly\n";
-    header += "H\tCO:Z:  ME:Z   source end of an unused misassembly\n";
-    header += "H\tCO:Z:  MR:Z   reason the misassembly was not used\n";
+    const std::string header = gfa_header(command_line, {
+        {"S", "LN:i", "contig length (bp)"},
+        {"S", "SN:Z", "sample the contig comes from"},
+        {"S", "CP:i", "component of the input graph"},
+        {"S", "GF:Z", "filled gaps, as start-end on this contig"},
+        {"S", "SC:Z", "input contig pieces it is made of, as contig:start-end+/- on those contigs"},
+        {"S", "GS:Z", "the haplotypes filling its gaps in GF order, as sample.hap:start-end+ on the filling walk"},
+    });
     with_seq.save(header);
     no_seq.save(header);
 
@@ -3182,11 +3218,8 @@ void GfaGapfill::save_haplotype_(
                 if (!first) tags << ',';
                 first = false;
                 const Fragment& source = fragments_[part.fragment];
-                uint64_t begin = part.begin, end = part.end;
-                if (source.reverse) {
-                    begin = source.length - part.end;
-                    end = source.length - part.begin;
-                }
+                const uint64_t begin = source.path_to_contig_bp(source.reverse ? part.end : part.begin);
+                const uint64_t end = source.path_to_contig_bp(source.reverse ? part.begin : part.end);
                 tags << output_contig_name(paths_[source.path_id].name, chain.sample)
                      << ':' << begin << '-' << end << (source.reverse ? '-' : '+');
             }

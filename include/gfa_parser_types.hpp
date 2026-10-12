@@ -103,6 +103,8 @@ struct GfaPath {
     std::string name;  // Path name, e.g., "3C.h1tg000001l"
     std::vector<PathSegment> segments;
     std::string sample;  // Sample name (include the haplotype), e.g., "3C.hap1"
+    uint64_t trimmed_bp{0};      // bp cut off the start of the contig (P line tag TB:i)
+    uint64_t trimmed_end_bp{0};  // bp cut off the end of the contig (P line tag TE:i)
 };
 
 // Sample msfix gives the co-assembly of a locus (coasm12: P lines coasm12.h1tg000001l): a bridge, never a sample

@@ -28,10 +28,10 @@ uint32_t GfaGapfillMisassembly::source_id_(const GfaGapfill::Fragment& fragment)
 
 // Return the minimum node support that ends a terminal low-support run.
 // Zero disables terminal misassembly detection for the component.
-uint32_t GfaGapfillMisassembly::required_haplotype_support_(uint32_t component) const {
-    if (graph_.params_.misasm_haps > 0) return graph_.params_.misasm_haps;
-    const auto found = component_haplotypes_.find(component);
-    const size_t total = found == component_haplotypes_.end() ? 0 : found->second.size();
+uint32_t GfaGapfillMisassembly::compute_min_haps_(uint32_t component) const {
+    if (graph_.params_.min_haps > 0) return graph_.params_.min_haps;
+    const auto found = component_haps_.find(component);
+    const size_t total = found == component_haps_.end() ? 0 : found->second.size();
     if (total <= 2) return 0;
     return total <= 4 ? 2 : 3;
 }
@@ -40,8 +40,8 @@ uint32_t GfaGapfillMisassembly::node_support_(
     const GfaGapfill::Fragment& fragment,
     uint32_t segment
 ) const {
-    const auto component = component_haplotypes_.find(fragment.component);
-    if (component == component_haplotypes_.end() || segment >= graph_.nodes_.size()) return 0;
+    const auto component = component_haps_.find(fragment.component);
+    if (component == component_haps_.end() || segment >= graph_.nodes_.size()) return 0;
 
     const std::vector<uint32_t>& component_ids = component->second;
     const std::vector<uint32_t>& node_ids = graph_.nodes_[segment].sample_ids;
@@ -61,13 +61,13 @@ uint32_t GfaGapfillMisassembly::node_support_(
 
 void GfaGapfillMisassembly::index_haplotypes_() {
     log_stream() << "Counting the haplotypes in each component ...\n";
-    component_haplotypes_.clear();
+    component_haps_.clear();
 
     // P paths are direct haplotype evidence. Add missing P support to the SN index.
     for (const GfaGapfill::Fragment& fragment : graph_.fragments_) {
         const uint32_t source = source_id_(fragment);
         if (source == UINT32_MAX || fragment.component == UINT32_MAX) continue;
-        component_haplotypes_[fragment.component].push_back(source);
+        component_haps_[fragment.component].push_back(source);
         for (uint32_t vertex : fragment.vertices) {
             const uint32_t segment = Vertex::get_segment_id(vertex);
             std::vector<uint32_t>& ids = graph_.nodes_[segment].sample_ids;
@@ -77,13 +77,13 @@ void GfaGapfillMisassembly::index_haplotypes_() {
     }
 
     size_t disabled = 0;
-    for (auto& item : component_haplotypes_) {
+    for (auto& item : component_haps_) {
         std::vector<uint32_t>& ids = item.second;
         std::sort(ids.begin(), ids.end());
         ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
-        disabled += required_haplotype_support_(item.first) == 0;
+        disabled += compute_min_haps_(item.first) == 0;
     }
-    log_stream() << "  - Components with contigs: " << component_haplotypes_.size() << '\n';
+    log_stream() << "  - Components with contigs: " << component_haps_.size() << '\n';
     if (disabled > 0) {
         log_stream() << "  - Components not checked (at most two haplotypes): " << disabled << '\n';
     }
@@ -106,7 +106,7 @@ void GfaGapfillMisassembly::find_terminals_() {
         return std::make_pair(begin_bp, end_bp);
     };
 
-    const auto terminal_log = [&](const GfaGapfill::Fragment& fragment, uint32_t begin, uint32_t end, uint64_t length, bool normalized_left, uint32_t required_support) {
+    const auto terminal_log = [&](const GfaGapfill::Fragment& fragment, uint32_t begin, uint32_t end, uint64_t length, bool normalized_left, uint32_t min_haps) {
         const auto range = original_range(fragment, begin, end);
         const bool original_left = normalized_left != fragment.reverse;
         std::ostringstream line;
@@ -115,18 +115,18 @@ void GfaGapfillMisassembly::find_terminals_() {
              << " (" << (original_left ? "left" : "right") << " end"
              << ", " << length << " bp"
              << ", component " << fragment.component
-             << ", nodes passed by fewer than " << required_support << " haplotypes)\n";
+             << ", nodes passed by fewer than " << min_haps << " haplotypes)\n";
         return line.str();
     };
 
     for (uint32_t fragment_id = 0; fragment_id < graph_.fragments_.size(); ++fragment_id) {
         const GfaGapfill::Fragment& fragment = graph_.fragments_[fragment_id];
-        const uint32_t required_support = required_haplotype_support_(fragment.component);
+        const uint32_t min_haps = compute_min_haps_(fragment.component);
         const uint32_t count = static_cast<uint32_t>(fragment.vertices.size());
-        if (required_support == 0 || count == 0 || is_coassembly_sample(fragment.sample)) continue;
+        if (min_haps == 0 || count == 0 || is_coassembly_sample(fragment.sample)) continue;
 
         const auto has_low_support = [&](uint32_t pos) {
-            return node_support_(fragment, Vertex::get_segment_id(fragment.vertices[pos])) < required_support;
+            return node_support_(fragment, Vertex::get_segment_id(fragment.vertices[pos])) < min_haps;
         };
 
         // A left candidate is the maximal contiguous low-support prefix. It is
@@ -139,7 +139,7 @@ void GfaGapfillMisassembly::find_terminals_() {
                          << graph_.paths_[fragment.path_id].name
                          << " (" << fragment.length << " bp"
                          << ", component " << fragment.component
-                         << ", every node passed by fewer than " << required_support << " haplotypes)\n";
+                         << ", every node passed by fewer than " << min_haps << " haplotypes)\n";
             continue;
         }
         const uint64_t left_bp = fragment.path_bp[left_anchor];
@@ -149,7 +149,7 @@ void GfaGapfillMisassembly::find_terminals_() {
                 left_bp, 0.0, true, false, false, {}
             });
             log_stream() << terminal_log(
-                fragment, 0, left_anchor, left_bp, true, required_support
+                fragment, 0, left_anchor, left_bp, true, min_haps
             );
         }
 
@@ -165,7 +165,7 @@ void GfaGapfillMisassembly::find_terminals_() {
                 right_bp, 0.0, false, false, false, {}
             });
             log_stream() << terminal_log(
-                fragment, right_begin, count, right_bp, false, required_support
+                fragment, right_begin, count, right_bp, false, min_haps
             );
         }
     }
@@ -298,7 +298,7 @@ void GfaGapfillMisassembly::confirm_terminals_(const std::vector<uint32_t>& refe
         std::numeric_limits<short>::max(), std::max<size_t>(graph_.mm2_.best_n, terminals_.size())
     ));
     map_options.zdrop = graph_.mm2_.zdrop;
-    map_options.mid_occ_frac = graph_.mm2_.minimizer_freq;
+    map_options.mid_occ_frac = graph_.mm2_.min_freq;
     map_options.min_mid_occ = std::min(map_options.min_mid_occ, graph_.mm2_.max_occ - 1);
     map_options.max_mid_occ = graph_.mm2_.max_occ;
     map_options.mid_occ = 0;
@@ -431,7 +431,7 @@ void GfaGapfillMisassembly::confirm_terminals_(const std::vector<uint32_t>& refe
         terminal.coverage = terminal.sequence.empty() ? 0.0 :
             std::min(1.0, static_cast<double>(best_bp) / terminal.sequence.size());
         terminal.target_component = best_component;
-        terminal.confirmed = terminal.coverage >= graph_.params_.min_jaccard;
+        terminal.confirmed = terminal.coverage >= graph_.params_.min_cov;
         confirmed += terminal.confirmed;
 
         if (!terminal.confirmed) {
@@ -449,11 +449,11 @@ void GfaGapfillMisassembly::confirm_terminals_(const std::vector<uint32_t>& refe
             if (best_component == UINT32_MAX) line << " (no other component aligns to it";
             else line << " (component " << best_component << " covers it best";
             line << ", coverage " << std::fixed << std::setprecision(4)
-                 << terminal.coverage << ", below --min_jaccard)\n";
+                 << terminal.coverage << ", below --min_cov)\n";
             log_stream() << line.str();
         }
     }
-    log_stream() << "  - Ends confirmed by one other component (--min_jaccard): " << confirmed << "\n\n";
+    log_stream() << "  - Ends confirmed by one other component (--min_cov): " << confirmed << "\n\n";
 }
 
 std::vector<GfaGapfill::MisassemblyContig> GfaGapfillMisassembly::split_confirmed_() {
@@ -606,6 +606,8 @@ std::vector<GfaGapfill::MisassemblyContig> GfaGapfillMisassembly::split_confirme
             continue;
         }
 
+        path.trimmed_bp += source.reverse ? source.length - source.path_bp[retained_end[i]] : source.path_bp[retained_begin[i]];
+        path.trimmed_end_bp += source.reverse ? source.path_bp[retained_begin[i]] : source.length - source.path_bp[retained_end[i]];
         std::vector<uint32_t> retained(
             source.vertices.begin() + retained_begin[i],
             source.vertices.begin() + retained_end[i]

@@ -104,7 +104,7 @@ protected:
         uint64_t bp{0};  // contig length
         int64_t start{0};  // layout position
         bool reverse{false};  // need reverse
-        bool placed{false};  // fixed on a backbone or placed by graph propagation
+        bool laid{false};  // laid on a backbone or by graph propagation
         std::vector<LayoutAnchor> anchors;
     };
 
@@ -115,7 +115,7 @@ protected:
         uint32_t component{UINT32_MAX};  // graph component
         uint8_t hap{0};  // haplotype
         uint64_t length{0};  // path length
-        uint64_t trimmed_bp{0};  // bp the haploid duplicate removal cut off the start of the P line
+        uint64_t trimmed_bp{0};  // bp cut off the start of the contig (P line TB tag)
         int64_t layout_start{0};  // position after layout
         bool reverse{false};  // path was reversed
         bool eligible{true};  // long enough for gapfill
@@ -246,7 +246,7 @@ protected:
         uint16_t k{25}, w{30};
         uint16_t best_n{5};
         int zdrop{5000};
-        float minimizer_freq{2e-4f};
+        float min_freq{2e-4f};
         int32_t max_occ{100};
         double min_match{0.9};
         double min_ali_ratio{0.05};
@@ -255,7 +255,7 @@ protected:
     } mm2_;
 
     std::vector<uint8_t> bubble_nodes_;
-    std::unordered_set<std::string> full_phase_samples_;  // Samples are assembled with Hi-C, Pore-C or trio-binning, and the contigs are fully phased within a single ctg.
+    std::unordered_set<std::string> full_phase_;  // Samples are assembled with Hi-C, Pore-C or trio-binning, and the contigs are fully phased within a single ctg.
     std::unordered_map<std::string, uint32_t> source_ids_;  // source_ids_["HG002.hap1"] = 0; source_ids_["HG002.hap2"] = 1;
     std::unordered_set<uint32_t> source_scope_;
     std::unordered_map<uint64_t, std::vector<uint32_t>> source_transitions_; // oriented P-path edge -> source IDs
@@ -283,8 +283,8 @@ protected:
     void index_source_transitions_();
     static bool parse_path_name_(const std::string& name, std::string& sample, uint8_t& hap);
     void rebuild_fragment_index_(Fragment& fragment) const;
-    size_t place_contigs_on_backbones_(std::vector<LayoutContig>& contigs);
-    static void place_contigs_(std::vector<LayoutContig>& contigs);
+    size_t lay_contigs_on_backbones_(std::vector<LayoutContig>& contigs);
+    static void lay_contigs_by_shared_nodes_(std::vector<LayoutContig>& contigs);
 
     // ================================================= Shared-node candidate evidence =================================================
     std::vector<Candidate> build_candidates_(bool include_long_gaps = false) const;
@@ -320,7 +320,7 @@ protected:
 
     // ================================================= Select the primary chains =================================================
     PrimarySelection select_primary_chains_() const;
-    ChainRefs unmatched_small_primary_chains_(const std::map<uint32_t, ChainRefs>& components, const std::unordered_map<const Chain*, uint64_t>& chain_lengths) const;
+    ChainRefs place_small_primary_chains_(std::map<uint32_t, ChainRefs>& components, const std::unordered_map<const Chain*, uint64_t>& chain_lengths) const;
 
     // ================================================= Sequence, chain, and output helpers =================================================
     void write_html_(const std::vector<Candidate>& candidates) const;
@@ -359,12 +359,12 @@ private:
     };
 
     GfaGapfill& graph_;
-    std::unordered_map<uint32_t, std::vector<uint32_t>> component_haplotypes_;
+    std::unordered_map<uint32_t, std::vector<uint32_t>> component_haps_;
     std::vector<Terminal> terminals_;
     std::vector<uint32_t> fully_low_support_;
 
     uint32_t source_id_(const GfaGapfill::Fragment& fragment) const;
-    uint32_t required_haplotype_support_(uint32_t component) const;
+    uint32_t compute_min_haps_(uint32_t component) const;
     uint32_t node_support_(const GfaGapfill::Fragment& fragment, uint32_t segment) const;
     void index_haplotypes_();
     void find_terminals_();

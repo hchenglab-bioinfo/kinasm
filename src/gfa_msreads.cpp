@@ -322,8 +322,8 @@ void GfaMsReads::index_support_() {
     }
 }
 
-// Haplotypes a node needs to be trusted, the automatic rule of gapfill --misasm_haps. 0 disables the component.
-uint32_t GfaMsReads::min_support_(uint32_t component) const {
+// Haplotypes a node needs to be trusted, the automatic rule of gapfill --min_haps. 0 disables the component.
+uint32_t GfaMsReads::compute_min_haps_(uint32_t component) const {
     if (options_.min_haps > 0) return options_.min_haps;
     const auto found = component_haps_.find(component);
     const size_t total = found == component_haps_.end() ? 0 : found->second.size();
@@ -394,7 +394,7 @@ void GfaMsReads::add_gap_(const Fragment& left, const Fragment& right) {
 void GfaMsReads::add_lowconf_(uint32_t contig) {
     // ------------------------------------------ 1. Trust Threshold ------------------------------------------
     const Fragment& fragment = fragments_[contig];
-    const uint32_t min_haps = min_support_(fragment.component);
+    const uint32_t min_haps = compute_min_haps_(fragment.component);
     const uint32_t count = static_cast<uint32_t>(fragment.vertices.size());
     if (min_haps == 0 || count == 0) return;
 

@@ -235,8 +235,8 @@ std::vector<std::string> liftover(const LiftoverOpts& opt)
     map_reader(opt.mapFiles, M);
 
     // Check mode: needs no BED or PAF
-    if (opt.do_check) {
-        check(M, opt);
+    if (opt.check) {
+        check_map(M, opt);
         return blocks;
     }
     bed_reader(opt.bedFile, beds);
@@ -692,14 +692,14 @@ std::vector<LIFTresult> map_liftover(
             uint32_t l1 = (qbeg > Loff) ? (qbeg - Loff) : 0;
             Loff += opt.flank_win;
             if (l0 >= l1) break;
-            Ltop = take_top_hits(l0, l1, opt.max_hit, Side::LEFT);
+            Ltop = take_top_hits(l0, l1, opt.max_hits, Side::LEFT);
         }
         while (Rtop.empty() && Roff < opt.max_flank) {
             uint32_t r0 = qend + Roff;
             uint32_t r1 = r0 + opt.flank_win;
             Roff += opt.flank_win;
             if (r0 >= r1) break;
-            Rtop = take_top_hits(r0, r1, opt.max_hit, Side::RIGHT);
+            Rtop = take_top_hits(r0, r1, opt.max_hits, Side::RIGHT);
         }
 
         if (Ltop.empty() || Rtop.empty()) return results;
@@ -738,7 +738,7 @@ std::vector<LIFTresult> map_liftover(
             int64_t qgap = (int64_t)r.qbeg - (int64_t)l.qend;
             if (tgap < 0 || qgap < 0) continue;
             int64_t gap  = (tgap > qgap) ? (tgap - qgap) : (qgap - tgap);
-            if (gap> opt.max_gap) continue;
+            if (gap> opt.max_gap_diff) continue;
 
             // int64_t score = gap * 1000000LL + (L.first + R.first);
             int64_t score = L.first + R.first;
@@ -767,7 +767,7 @@ std::vector<LIFTresult> map_liftover(
         //         << "  Q:[" << r.qbeg << "," << r.qend << ")\n";
         // }
 
-        size_t takeN = std::min<size_t>(pairs.size(), opt.max_hit);
+        size_t takeN = std::min<size_t>(pairs.size(), opt.max_hits);
         for (size_t i = 0; i < takeN; ++i) {
             auto& bestL = pairs[i].L;
             auto& bestR = pairs[i].R;
@@ -900,7 +900,7 @@ const std::string* SeqDB::get(std::string_view name) const {
 }
 
 // Function check
-void check(const coordmap::CoordMap& M, const LiftoverOpts& opt) {
+void check_map(const coordmap::CoordMap& M, const LiftoverOpts& opt) {
     struct CheckStats {
         uint64_t windows_total = 0, windows_hit = 0;
         uint64_t mapped_bases = 0, equal_bases = 0, diff_bases = 0;

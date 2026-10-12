@@ -60,8 +60,8 @@ public:
         MapqBoostOpts params
     );
 
-    // in_path/out_path: "-" or empty => stdin/stdout
-    int run(const std::string& in_path, const std::string& out_path) const;
+    // input_file/output_file: "-" or empty => stdin/stdout
+    int run(const std::string& input_file, const std::string& output_file) const;
 
 private:
     const coordmap::CoordMap& coormap_idx_;

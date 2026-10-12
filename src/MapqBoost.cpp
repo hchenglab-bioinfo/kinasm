@@ -236,7 +236,7 @@ static inline double query_overlap_frac(uint32_t b1, uint32_t e1, uint32_t b2, u
 
 static MapqBoostOpts normalize_params(MapqBoostOpts params)
 {
-    if (params.batch_size == 0) params.batch_size = 20'000;
+    if (params.batch == 0) params.batch = 20'000;
     if (params.threads <= 0) params.threads = static_cast<int>(std::max(1u, std::thread::hardware_concurrency()));
     params.io_threads = std::max(1, params.io_threads);
     return params;
@@ -694,10 +694,10 @@ void MapqBooster::process_group_(std::vector<bam1_t*>& group, const sam_hdr_t* h
 }
 
 // ---------------- run ----------------
-int MapqBooster::run(const std::string& in_path_, const std::string& out_path_) const
+int MapqBooster::run(const std::string& input_file, const std::string& output_file) const
 {
-    const std::string in_path  = (in_path_.empty()  ? "-" : in_path_);
-    const std::string out_path = (out_path_.empty() ? "-" : out_path_);
+    const std::string input_path  = (input_file.empty()  ? "-" : input_file);
+    const std::string output_path = (output_file.empty() ? "-" : output_file);
 
     log_stream() << "Boosting MAPQ ...\n";
 
@@ -705,8 +705,8 @@ int MapqBooster::run(const std::string& in_path_, const std::string& out_path_) 
     Stats st;
 
     // Input
-    htsFile* in_raw = sam_open(in_path.c_str(), "r");
-    if (!in_raw) { error_stream() << in_path << ": No such file or directory\n"; std::exit(3); }
+    htsFile* in_raw = sam_open(input_path.c_str(), "r");
+    if (!in_raw) { error_stream() << input_path << ": No such file or directory\n"; std::exit(3); }
     std::unique_ptr<htsFile, void(*)(htsFile*)> in(in_raw, [](htsFile* f){ if (f) sam_close(f); });
     hts_set_threads(in.get(), params_.io_threads);
 
@@ -715,9 +715,9 @@ int MapqBooster::run(const std::string& in_path_, const std::string& out_path_) 
     std::unique_ptr<sam_hdr_t, void(*)(sam_hdr_t*)> hdr(hdr_raw, [](sam_hdr_t* p){ if (p) bam_hdr_destroy(p); });
 
     // Output
-    std::string mode = detect_write_mode(out_path);
-    htsFile* out_raw = sam_open(out_path.c_str(), mode.c_str());
-    if (!out_raw) { error_stream() << out_path << ": No such file or directory\n"; std::exit(3); }
+    std::string mode = detect_write_mode(output_path);
+    htsFile* out_raw = sam_open(output_path.c_str(), mode.c_str());
+    if (!out_raw) { error_stream() << output_path << ": No such file or directory\n"; std::exit(3); }
     std::unique_ptr<htsFile, void(*)(htsFile*)> out(out_raw, [](htsFile* f){ if (f) sam_close(f); });
     hts_set_threads(out.get(), params_.io_threads);
 
@@ -733,9 +733,9 @@ int MapqBooster::run(const std::string& in_path_, const std::string& out_path_) 
         g.recs.clear();
     };
 
-    const std::size_t B = std::max<std::size_t>(1, params_.batch_size);
-    std::vector<Group> batch;
-    batch.reserve(1024);
+    const std::size_t B = std::max<std::size_t>(1, params_.batch);
+    std::vector<Group> groups;
+    groups.reserve(1024);
 
     std::unique_ptr<bam1_t, void(*)(bam1_t*)> rec(bam_init1(), [](bam1_t* p){ if (p) bam_destroy1(p); });
 
@@ -751,12 +751,12 @@ int MapqBooster::run(const std::string& in_path_, const std::string& out_path_) 
     ThreadPool pool(T);
 
     auto flush_batch = [&]() -> bool {
-        if (batch.empty()) return true;
+        if (groups.empty()) return true;
 
         std::vector<std::future<Stats>> futs;
-        futs.reserve(batch.size());
+        futs.reserve(groups.size());
 
-        for (auto& g : batch) {
+        for (auto& g : groups) {
             futs.emplace_back(
                 pool.submit([this, &g, hdr_ptr = hdr.get()]() -> Stats {
                     Stats local;
@@ -771,7 +771,7 @@ int MapqBooster::run(const std::string& in_path_, const std::string& out_path_) 
             st.changed += x.changed;
         }
 
-        for (auto& g : batch) {
+        for (auto& g : groups) {
             for (auto* b : g.recs) {
                 if (sam_write1(out.get(), hdr.get(), b) < 0) {
                     error_stream() << "Write error: " << g.qname << "\n";
@@ -783,7 +783,7 @@ int MapqBooster::run(const std::string& in_path_, const std::string& out_path_) 
             g.recs.clear();
         }
 
-        batch.clear();
+        groups.clear();
         batch_records = 0;
         return true;
     };
@@ -808,8 +808,8 @@ int MapqBooster::run(const std::string& in_path_, const std::string& out_path_) 
                     error_stream() << "Input is not sorted by read name (read " + qn + " comes after " + last_name + "). Please sort by name first, e.g.: samtools sort -n ...\n";
                     bam_destroy1(dup);
                     free_group(cur);
-                    for (auto& g : batch) free_group(g);
-                    batch.clear();
+                    for (auto& g : groups) free_group(g);
+                    groups.clear();
                     std::exit(4);
                 }
             } else {
@@ -821,14 +821,14 @@ int MapqBooster::run(const std::string& in_path_, const std::string& out_path_) 
         if (cur.qname.empty()) {
             cur.qname = qn;
         } else if (qn != cur.qname) {
-            // finalize current group into batch
+            // add the finished group to the batch
             batch_records += cur.recs.size();
-            batch.push_back(std::move(cur));
+            groups.push_back(std::move(cur));
             cur = Group{};
             cur.qname = qn;
             cur.recs.reserve(8);
 
-            // flush if batch is large enough
+            // flush when the batch is large enough
             if (batch_records >= B) { flush_batch(); }
         }
 
@@ -837,7 +837,7 @@ int MapqBooster::run(const std::string& in_path_, const std::string& out_path_) 
 
     if (!cur.qname.empty()) {
         batch_records += cur.recs.size();
-        batch.push_back(std::move(cur));
+        groups.push_back(std::move(cur));
         cur = Group{};
     }
 

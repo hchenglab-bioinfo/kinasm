@@ -543,15 +543,11 @@ bool GfaGraph::parseSLine(std::stringstream& ss, const std::string& sample_name)
     const uint8_t* pSN = GfaAuxParser::get_aux_data(aux_vec, "SN");
     if (pSN && *pSN == 'Z') {
         sample_ids = parse_sample_csv_(reinterpret_cast<const char*>(pSN + 1));
-        has_node_source_tag_ = true;
         GfaAuxParser::delete_aux_tag(aux_vec, pSN);
     }
 
     uint32_t file_sample_id = SN_id_or_add_(sample_name);
-    if (file_sample_id != UINT32_MAX) {
-        sample_ids.push_back(file_sample_id);
-        has_node_source_tag_ = true;
-    }
+    if (file_sample_id != UINT32_MAX) sample_ids.push_back(file_sample_id);
 
     std::sort(sample_ids.begin(), sample_ids.end());
     sample_ids.erase(std::unique(sample_ids.begin(), sample_ids.end()), sample_ids.end());
@@ -749,6 +745,10 @@ bool GfaGraph::parsePLine(std::stringstream& ss, const std::string& filename, ui
     GfaPath p;
     p.name = pname;
     p.sample = gfa_sample_name_from_p_path_(pname);
+    for (std::string tag; ss >> tag;) {
+        if (tag.starts_with("TB:i:")) p.trimmed_bp = std::stoull(tag.substr(5));
+        else if (tag.starts_with("TE:i:")) p.trimmed_end_bp = std::stoull(tag.substr(5));
+    }
     std::stringstream segs_ss(segs);
     std::string tok;
     while (std::getline(segs_ss, tok, ',')) {
@@ -1103,11 +1103,11 @@ std::vector<const GfaArc*> GfaGraph::getArcsToVertex(uint32_t v, bool skip_self)
 std::vector<std::vector<uint32_t>> GfaGraph::enumerate_paths_greedy_DFS(
     const uint32_t src, const uint32_t sink, const std::unordered_set<uint32_t>& region_set,
     const uint32_t max_depth, const uint32_t max_paths,
-    const bool skip_comp, bool& hit_limits, const uint64_t max_states, const uint32_t stall_round_limit,
+    const bool skip_comp, bool& hit_limits, const uint64_t max_states, const uint32_t stall_rounds,
     const uint32_t required_sample
 ) const {
     GfaWalker walker(*this);
-    return walker.enumerate_paths_greedy_DFS(src, sink, region_set, max_depth, max_paths, skip_comp, hit_limits, max_states, stall_round_limit, required_sample);
+    return walker.enumerate_paths_greedy_DFS(src, sink, region_set, max_depth, max_paths, skip_comp, hit_limits, max_states, stall_rounds, required_sample);
 };
 
 std::vector<std::vector<uint32_t>> GfaGraph::open_walk(
@@ -1433,10 +1433,10 @@ const GfaTopoIndex& GfaGraph::vertex_topo_info(Vertex v) const
 }
 
 void GfaGraph::detect_complex_regions(
-    uint16_t branch_degree,
-    uint16_t hub_degree,
-    uint32_t min_nodes,
-    uint32_t min_branches,
+    uint16_t cx_branch_deg,
+    uint16_t cx_hub_deg,
+    uint32_t cx_min_nodes,
+    uint32_t cx_min_branches,
     bool skip_comp
 ) {
     log_stream() << "Finding complex graph regions ...\n";
@@ -1546,7 +1546,7 @@ void GfaGraph::detect_complex_regions(
             uint32_t complex_groups = 0;
 
             for (uint32_t seed = 0; seed < n; ++seed) {
-                if (visited[seed] || block_degree[block_nodes[seed]] < branch_degree) continue;
+                if (visited[seed] || block_degree[block_nodes[seed]] < cx_branch_deg) continue;
 
                 visited[seed] = 1;
                 work.assign(1, seed);
@@ -1557,12 +1557,12 @@ void GfaGraph::detect_complex_regions(
                     const uint32_t i = work.back();
                     work.pop_back();
                     group.push_back(i);
-                    group_has_hub = group_has_hub || block_degree[block_nodes[i]] >= hub_degree;
+                    group_has_hub = group_has_hub || block_degree[block_nodes[i]] >= cx_hub_deg;
 
                     for (uint32_t w : adjacent[block_nodes[i]]) {
                         if (block_stamp[w] != stamp) continue;
                         const uint32_t j = block_index[w];
-                        if (!visited[j] && block_degree[w] >= branch_degree) {
+                        if (!visited[j] && block_degree[w] >= cx_branch_deg) {
                             visited[j] = 1;
                             work.push_back(j);
                         }
@@ -1585,8 +1585,8 @@ void GfaGraph::detect_complex_regions(
                     }
                 }
 
-                const bool complex_group = group.size() >= min_branches &&
-                    (group_has_hub || local_nodes.size() >= min_nodes);
+                const bool complex_group = group.size() >= cx_min_branches &&
+                    (group_has_hub || local_nodes.size() >= cx_min_nodes);
                 if (complex_group) {
                     ++complex_groups;
                     for (uint32_t i : group) {
@@ -1603,7 +1603,7 @@ void GfaGraph::detect_complex_regions(
             std::vector<uint8_t> touch_seen(n, 0);
             std::vector<uint32_t> touches;
             for (uint32_t seed = 0; seed < n; ++seed) {
-                if (simple_seen[seed] || block_degree[block_nodes[seed]] >= branch_degree) continue;
+                if (simple_seen[seed] || block_degree[block_nodes[seed]] >= cx_branch_deg) continue;
 
                 simple_seen[seed] = 1;
                 work.assign(1, seed);
@@ -1618,7 +1618,7 @@ void GfaGraph::detect_complex_regions(
                     for (uint32_t w : adjacent[block_nodes[i]]) {
                         if (block_stamp[w] != stamp) continue;
                         const uint32_t j = block_index[w];
-                        if (block_degree[w] < branch_degree) {
+                        if (block_degree[w] < cx_branch_deg) {
                             if (!simple_seen[j]) {
                                 simple_seen[j] = 1;
                                 work.push_back(j);
@@ -2199,6 +2199,30 @@ std::string GfaGraph::format_overlap_field(int32_t ov, int32_t ow) const {
     return std::to_string(ov) + ":" + std::to_string(ow);
 }
 
+std::string gfa_header(const std::string& command_line, std::initializer_list<GfaTagNote> tags) {
+    std::string header = "H\tVN:Z:1.0\nH\tTS:Z:liftasm\n";
+    if (!command_line.empty()) {
+        std::string command = command_line;
+        std::replace_if(command.begin(), command.end(), [](char c) { return c == '\t' || c == '\n' || c == '\r'; }, ' ');
+        header += "H\tCL:Z:" + command + '\n';
+    }
+    header += "H\tCO:Z:Tags by line type; positions are 0-based, intervals half-open\n";
+    for (const GfaTagNote& note : tags) header += std::string("H\tCO:Z:  ") + note.line + "  " + note.tag + "  " + note.meaning + '\n';
+    return header;
+}
+
+std::string GfaGraph::graph_header_(const std::string& command_line) {
+    return gfa_header(command_line, {
+        {"S", "LN:i", "node length (bp)"},
+        {"S", "SN:Z", "samples, or sample haplotypes, that carry the node"},
+        {"S", "CX:i", "1 for a node of a complex region, left unmerged"},
+        {"S", "VT:Z", "VCF allele category from INFO/MT (augment)"},
+        {"S", "VI:Z", "VCF variant ID (augment)"},
+        {"P", "TB:i", "bp cut off the start of the contig; the path starts at contig base TB"},
+        {"P", "TE:i", "bp cut off the end of the contig; the path ends TE bp before the contig end"},
+    }) + "H\tCO:Z:Other tags are copied from the input GFA\n";
+}
+
 void GfaGraph::save_to_disk(
     const std::string& filename,
     bool write_paths,
@@ -2211,22 +2235,7 @@ void GfaGraph::save_to_disk(
     std::ostringstream oss;
 
     // 0. Header
-    oss << "H\tVN:Z:1.0\n";
-    oss << "H\tTS:Z:liftasm\n";
-    if (!command_line.empty()) {
-        std::string cl = command_line;
-        for (char& c : cl) {
-            if (c == '\t' || c == '\n' || c == '\r') c = ' ';
-        }
-        oss << "H\tCL:Z:" << cl << "\n";
-    }
-    oss << "H\tSP:Z:" << (has_node_source_tag_ ? "present" : "absent") << "\n";
-    oss << "H\tCO:Z:  LN:i   segment length\n";
-    oss << "H\tCO:Z:  CX:i   complex node flag\n";
-    oss << "H\tCO:Z:  SN:Z   node source/sample names\n";
-    oss << "H\tCO:Z:  VT:Z   VCF allele category from INFO/MT\n";
-    oss << "H\tCO:Z:  VI:Z   VCF variant ID\n";
-    oss << "H\tCO:Z:  GF:Z   gap-filled intervals (0-based, half-open)\n";
+    oss << graph_header_(command_line);
     saver.save(oss.str());
     oss.str("");
     oss.clear();
@@ -2285,7 +2294,10 @@ void GfaGraph::save_to_disk(
                 if (i) oss << ',';
                 oss << nm << (s.is_reverse?'-':'+');
             }
-            oss << "\t*\n";
+            oss << "\t*";
+            if (p.trimmed_bp) oss << "\tTB:i:" << p.trimmed_bp;
+            if (p.trimmed_end_bp) oss << "\tTE:i:" << p.trimmed_end_bp;
+            oss << '\n';
             saver.save(oss.str()); oss.str(""); oss.clear();
         }
     }
