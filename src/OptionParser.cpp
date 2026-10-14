@@ -2371,6 +2371,7 @@ void help_file2map(char** argv) {
     hp.blank();
 
     hp.section("General options");
+    hp.line("-t, --threads", "INT", "number of threads [" + std::to_string(GlobalOpts().threads) + "]");
     hp.line("-h, --help", "", "show basic options");
 
     hp.blank();
@@ -2390,11 +2391,12 @@ AppConfig main_file2map(int argc, char** argv) {
         {"min_ali_len", required_argument, nullptr, 1002},
         {"min_mapq",    required_argument, nullptr, 1003},
 
+        {"threads",     required_argument, nullptr, 't'},
         {"help",        no_argument,       nullptr, 'h'},
         {"advanced",    no_argument,       nullptr, 'H'},
         {0,0,0,0}
     };
-    const char* short_opts = "i:o:hH";
+    const char* short_opts = "i:o:t:hH";
 
     int idx = 0, c;
     while ((c = getopt_long(argc, argv, short_opts, long_opts, &idx)) != -1) {
@@ -2421,6 +2423,10 @@ AppConfig main_file2map(int argc, char** argv) {
             }
             case 1003: {
                 cfg.file2map.min_mapq = std::atoi(optarg);
+                break;
+            }
+            case 't': {
+                cfg.global.threads = std::max(1, std::stoi(optarg));
                 break;
             }
             case 'h':
@@ -2994,6 +3000,7 @@ void help_clean(char** argv, bool advanced) {
     hp.blank();
 
     hp.section("General options");
+    hp.line("-t, --threads", "INT", "number of threads [" + std::to_string(GlobalOpts().threads) + "]");
     if (advanced) hp.line("-d, --debug", "", "debug mode (forces threads=1)");
     hp.line("-h, --help", "", "show basic options");
     hp.line("-H, --advanced", "", "show advanced options");
@@ -3016,12 +3023,13 @@ AppConfig main_clean(int argc, char** argv) {
         {"min_purity",       required_argument, nullptr, 1002},
         {"min_comp_overlap", required_argument, nullptr, 1003},
 
-        {"debug",            no_argument,  nullptr, 'd'},
-        {"help",             no_argument,   nullptr, 'h'},
-        {"advanced",         no_argument,   nullptr, 'H'},
+        {"threads",          required_argument, nullptr, 't'},
+        {"debug",            no_argument,       nullptr, 'd'},
+        {"help",             no_argument,       nullptr, 'h'},
+        {"advanced",         no_argument,       nullptr, 'H'},
         {0,0,0,0}
     };
-    const char* short_opts = "g:c:p:dhH";
+    const char* short_opts = "g:c:p:t:dhH";
 
     int idx = 0;
     int c = 0;
@@ -3056,6 +3064,10 @@ AppConfig main_clean(int argc, char** argv) {
                 break;
             }
 
+            case 't': {
+                cfg.global.threads = std::max(1, std::stoi(optarg));
+                break;
+            }
             case 'd': {
                 cfg.global.debug = true;
                 break;
@@ -3093,6 +3105,7 @@ void help_stat(char** argv) {
     hp.blank();
 
     hp.section("General options");
+    hp.line("-t, --threads", "INT", "number of threads [" + std::to_string(GlobalOpts().threads) + "]");
     hp.line("-h, --help", "", "show basic options");
 
     hp.blank();
@@ -3107,11 +3120,12 @@ AppConfig main_stat(int argc, char** argv) {
     const struct option long_opts[] = {
         {"gfa",      required_argument, nullptr, 'g'},
 
+        {"threads",  required_argument, nullptr, 't'},
         {"help",     no_argument,       nullptr, 'h'},
         {"advanced", no_argument,       nullptr, 'H'},
         {0,0,0,0}
     };
-    const char* short_opts = "g:hH";
+    const char* short_opts = "g:t:hH";
 
     int idx = 0, c;
     while ((c = getopt_long(argc, argv, short_opts, long_opts, &idx)) != -1) {
@@ -3125,6 +3139,10 @@ AppConfig main_stat(int argc, char** argv) {
                 break;
             }
 
+            case 't': {
+                cfg.global.threads = std::max(1, std::stoi(optarg));
+                break;
+            }
             case 'h':
             case 'H': {
                 help_stat(argv);
@@ -3159,6 +3177,7 @@ void help_seq(char** argv) {
     hp.blank();
 
     hp.section("General options");
+    hp.line("-t, --threads", "INT", "number of threads [" + std::to_string(GlobalOpts().threads) + "]");
     hp.line("-h, --help", "", "show basic options");
 
     hp.blank();
@@ -3175,11 +3194,12 @@ AppConfig main_seq(int argc, char** argv) {
         {"path",      required_argument, nullptr, 'p'},
         {"output",    required_argument, nullptr, 'o'},
 
+        {"threads",   required_argument, nullptr, 't'},
         {"help",      no_argument,       nullptr, 'h'},
         {"advanced",  no_argument,       nullptr, 'H'},
         {0,0,0,0}
     };
-    const char* short_opts = "g:p:o:hH";
+    const char* short_opts = "g:p:o:t:hH";
 
     int idx = 0, c;
     while ((c = getopt_long(argc, argv, short_opts, long_opts, &idx)) != -1) {
@@ -3201,6 +3221,10 @@ AppConfig main_seq(int argc, char** argv) {
                 break;
             }
 
+            case 't': {
+                cfg.global.threads = std::max(1, std::stoi(optarg));
+                break;
+            }
             case 'h':
             case 'H': {
                 help_seq(argv);
@@ -3950,6 +3974,7 @@ void help_gfa2fa(char** argv) {
     hp.blank();
 
     hp.section("General options");
+    hp.line("-t, --threads", "INT", "number of threads [" + std::to_string(GlobalOpts().threads) + "]");
     hp.line("-h, --help", "", "show basic options");
 
     hp.blank();
@@ -3970,11 +3995,12 @@ AppConfig main_gfa2fa(int argc, char** argv) {
         {"wrap",        required_argument, nullptr, 1003},
         {"keep_unknown",no_argument,       nullptr, 1004},
 
+        {"threads",     required_argument, nullptr, 't'},
         {"help",        no_argument,       nullptr, 'h'},
         {"advanced",    no_argument,       nullptr, 'H'},
         {0,0,0,0}
     };
-    const char* short_opts = "g:o:hH";
+    const char* short_opts = "g:o:t:hH";
 
     int idx = 0, c;
     while ((c = getopt_long(argc, argv, short_opts, long_opts, &idx)) != -1) {
@@ -4008,6 +4034,10 @@ AppConfig main_gfa2fa(int argc, char** argv) {
                 break;
             }
 
+            case 't': {
+                cfg.global.threads = std::max(1, std::stoi(optarg));
+                break;
+            }
             case 'h':
             case 'H': {
                 help_gfa2fa(argv);
@@ -4423,6 +4453,7 @@ void help_split(char** argv) {
     hp.blank();
 
     hp.section("General options");
+    hp.line("-t, --threads", "INT", "number of threads [" + std::to_string(GlobalOpts().threads) + "]");
     hp.line("-h, --help", "", "show basic options");
 
     hp.blank();
@@ -4438,11 +4469,12 @@ AppConfig main_split(int argc, char** argv) {
         {"gfa",      required_argument, nullptr, 'g'},
         {"name",     required_argument, nullptr, 'n'},
         {"prefix",   required_argument, nullptr, 'p'},
+        {"threads",  required_argument, nullptr, 't'},
         {"help",     no_argument,       nullptr, 'h'},
         {"advanced", no_argument,       nullptr, 'H'},
         {0,0,0,0}
     };
-    const char* short_opts = "g:n:p:hH";
+    const char* short_opts = "g:n:p:t:hH";
 
     int idx = 0, c;
     while ((c = getopt_long(argc, argv, short_opts, long_opts, &idx)) != -1) {
@@ -4465,6 +4497,10 @@ AppConfig main_split(int argc, char** argv) {
             }
             case 'p': {
                 cfg.split.prefix = optarg;
+                break;
+            }
+            case 't': {
+                cfg.global.threads = std::max(1, std::stoi(optarg));
                 break;
             }
             case 'h':

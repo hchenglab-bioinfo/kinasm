@@ -1,4 +1,5 @@
 #include "../include/gfa_seq.hpp"
+#include "../include/gfa_walker.hpp"
 #include "../include/save.hpp"
 #include "../include/logger.hpp"
 #include <fstream>
@@ -38,7 +39,7 @@ bool GfaSeq::parse_open_walk_line_(const std::string& line, OpenWalkRequest& req
 }
 
 std::string GfaSeq::extract_from_path_(const std::string& path) const {
-    std::vector<uint32_t> vertices;
+    std::vector<Vertex> vertices;
     vertices.reserve(16);
 
     const size_t n = path.size();
@@ -78,13 +79,9 @@ std::string GfaSeq::extract_from_path_(const std::string& path) const {
                 use_suffix = true;
             }
 
-            try {
-                const uint32_t sid = static_cast<uint32_t>(getNodeInternalId(token));
-                const bool rev = use_suffix ? suffix_rev : (have_prefix_sign ? prefix_rev : false);
-                vertices.push_back(Vertex(sid, rev).vertex_id());
-            } catch (...) {
-                return "*";
-            }
+            const NodeId sid = node_id(token);
+            if (sid == NodeId::none()) return "*";
+            vertices.emplace_back(sid, use_suffix ? suffix_rev : (have_prefix_sign ? prefix_rev : false));
         }
 
         i = j;
@@ -103,20 +100,16 @@ std::vector<std::string> GfaSeq::extract_from_paths_(const std::vector<std::stri
 }
 
 std::string GfaSeq::extract_open_walk_(const OpenWalkRequest& req) const {
-    uint32_t sid = UINT32_MAX;
-    try {
-        sid = static_cast<uint32_t>(getNodeInternalId(req.segment));
-    } catch (...) {
-        return "*";
-    }
+    const NodeId sid = node_id(req.segment);
+    if (sid == NodeId::none()) return "*";
 
-    const uint32_t src = Vertex(sid, req.rev).vertex_id();
-    const std::unordered_set<uint32_t> region_set;
-    const std::vector<std::vector<uint32_t>> walks = open_walk(
+    const Vertex src(sid, req.rev);
+    const std::unordered_set<Vertex> region_set;
+    const std::vector<std::vector<Vertex>> walks = GfaWalker(*this).open_walk(
         src,
         region_set,
         /*max_depth=*/0,
-        /*skip_comp=*/false,
+        /*skip_complement=*/false,
         /*max_states=*/1000000,
         req.len
     );
@@ -145,7 +138,7 @@ void GfaSeq::extract_from_file(const std::string& path_file, std::vector<std::st
         OpenWalkRequest req;
         if (parse_open_walk_line_(line, req)) {
             if (!topo_ready) {
-                build_vertex_topological_index();
+                build_topo_index();
                 topo_ready = true;
             }
             seqs.push_back(extract_open_walk_(req));

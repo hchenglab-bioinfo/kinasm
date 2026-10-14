@@ -11,7 +11,7 @@
 #include "seq_utils.hpp"
 #include "options.hpp"
 #include "gfa_name.hpp"
-#include "aligner.hpp"
+#include "CIGAR.hpp"
 
 // GfaDeoverlapper
 // ------------------------------------------------------------------
@@ -76,18 +76,18 @@ protected:  // data will be used in rulemap building
         std::uint32_t           end_a;    // alignment end on A (0-based, exclusive)
         std::uint32_t           beg_b;    // alignment start on B (0-based, inclusive), excluded soft-clip
         std::uint32_t           end_b;    // alignment end on B (0-based, exclusive), excluded soft-clip
-        uint32_t                v_a;      // [31:1]=segment id, [0]=rev, A vertex id
-        uint32_t                v_b;      // [31:1]=segment id, [0]=rev, B vertex id
+        Vertex                  v_a;      // A on the aligned strand
+        Vertex                  v_b;      // B on the aligned strand
         std::vector<CIGAR::COp> ops;      // alignment cigar (sega vs segb)
         uint8_t                 mapq;     // mapping quality
-        int32_t                 idx = INT32_MAX;    // Index of this alignment in bubbles, homologous and forks. Used for deduplication.
+        int32_t                 idx = INT32_MAX;    // Index of this alignment in bubbles and homologous paths. Used for deduplication.
         bool                    force_cuts = false; // preserve exact boundaries for externally supplied alignments (augment)
         bool                    min_eq_checked = false; // retained match runs passed min_eq before graph-boundary splitting
         bool                    direct_equal = false;   // complete compared sequences are identical; short exact replacement is safe
 
         BubbleAlignment() = default;
 
-        BubbleAlignment(std::string na, std::string nb, std::uint32_t ba, std::uint32_t ea, std::uint32_t bb, std::uint32_t eb, uint32_t va, uint32_t vb, uint8_t mq, std::vector<CIGAR::COp>&& o, int32_t i = UINT32_MAX)
+        BubbleAlignment(std::string na, std::string nb, std::uint32_t ba, std::uint32_t ea, std::uint32_t bb, std::uint32_t eb, Vertex va, Vertex vb, uint8_t mq, std::vector<CIGAR::COp>&& o, int32_t i = UINT32_MAX)
             : name_a(std::move(na)), name_b(std::move(nb)), beg_a(ba), end_a(ea), beg_b(bb), end_b(eb), v_a(va), v_b(vb), mapq(mq), ops(std::move(o)), idx(i) {}
     };
 
@@ -193,12 +193,6 @@ protected:
         const std::string& w_seq_slice
     );
 
-    std::vector<MmWfaHit> align_wfa_(
-        const std::string& v_name,
-        const std::string& w_name,
-        const std::string& v_seq_slice,
-        const std::string& w_seq_slice
-    );
     std::vector<MmWfaHit> align_short_mm2_(
         const std::string& v_name,
         const std::string& w_name,
@@ -213,8 +207,8 @@ protected:
         const std::string& w_seq_slice
     );
     std::vector<BubbleAlignment> align_and_pack_(
-        uint32_t            v_vertex,           // packed vertex id for A
-        uint32_t            w_vertex,           // packed vertex id for B
+        Vertex              v_vertex,           // A on the aligned strand
+        Vertex              w_vertex,           // B on the aligned strand
         const std::string&  v_name,             // segment name of A
         const std::string&  w_name,             // segment name of B
         const std::string&  v_seq_slice,        // oriented slice sequence of A (already rev-comp if needed)
@@ -249,11 +243,11 @@ protected:
     );
     SegReplace::Expander build_SegReplace_();
 
-    uint32_t materialized_segment_(SegReplace::Seg interval) const;
+    NodeId materialized_segment_(SegReplace::Seg interval) const;
     void rewrite_paths_(const SegReplace::Expander& expander);
 
     // Print/verify expansion index
-    static void rulemap_verify(const std::vector<GfaNode>& nodes, const SegReplace::RuleMap& idx);
+    void rulemap_verify_(const SegReplace::RuleMap& idx) const;
 
     /**
      * @brief Expand segment intervals around each arc and rewire the graph with new edges.
@@ -282,7 +276,7 @@ protected:
     void remove_unused_nodes_();
 
     // Print cut points (use after initialize_cuts_ and propagate_cuts_)
-    static void print_cuts(const std::vector<Cuts>& cuts);
+    static void print_cuts_(const std::vector<Cuts>& cuts);
 
     void build_rules_from_pair_windows_(
         SegReplace::RuleMap& rulemap,
@@ -315,7 +309,7 @@ protected:
      * @param cut_sets    pre-built cut sets for quick lookup during rule generation
      * 
      */
-    void record_rulemap(
+    void record_rulemap_(
         uint32_t v_seg_id, uint32_t w_seg_id,
         bool v_is_rev, bool w_is_rev,
         const std::string& v_name, const std::string& w_name,
@@ -324,31 +318,6 @@ protected:
         std::vector<std::unordered_set<uint32_t>>& cut_sets, 
         PairRuleIndex_& index
     );
-
-    /**
-     * @brief Refine an expansion chain by merging adjacent intervals when possible.
-     *
-     * Example:
-     *
-     *   Input chain:
-     *
-     *       [A:0-10] | [A:10-20] | [A:20-30] | [B:0-10]
-     *
-     *   Suppose:
-     *       - The first three intervals are touchable and form [A:0-30]
-     *       - ex.query(A:0-30) returns a non-identity expansion, e.g.: [X:0-25]
-     *
-     *       Before refinement:
-     *           [A:0-10] | [A:10-20] | [A:20-30] | [B:0-10]
-     *
-     *       After refinement:
-     *           [X:0-25] | [B:0-10]
-     *
-     * @param chain   the input expansion chain to be refined (modified in-place)
-     * @param ex      the expander to query for expansions of merged intervals
-     * 
-     */
-    void refine_chain_(SegReplace::Expansion& chain, const SegReplace::Expander& ex) const;
 
 
 // Used to prevent generating cycle in graph.
@@ -455,10 +424,10 @@ private:
     bool revert_piece_(SegReplace::Seg piece);
     bool mark_piece_original_(SegReplace::Seg piece);
 
-    std::vector<uint32_t> materialize_chain_(const Chain_& chain);
-    uint32_t materialize_segment_(SegReplace::Seg s, const std::vector<uint32_t>& sample_ids, const GfaAux& variant_tags);
+    std::vector<Vertex> materialize_chain_(const Chain_& chain);
+    NodeId materialize_segment_(SegReplace::Seg s, const std::vector<uint32_t>& sample_ids, const GfaAux& variant_tags);
     void emit_chain_edges_(const Chain_& chain);
-    void emit_bridge_edge_(uint32_t from, uint32_t to);
+    void emit_bridge_edge_(Vertex from, Vertex to);
 };
 /* ================================================================================================================
  *                                         EXPAND REWIRER END

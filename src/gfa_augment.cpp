@@ -58,22 +58,19 @@ GfaAugmenter::Stats GfaAugmenter::read_vcfs_(
         std::vector<std::vector<uint32_t>> haplotype_ids;
 
         while (reader.next(rec)) {
-            uint32_t sid = UINT32_MAX;
+            NodeId sid = NodeId::none();
             const auto original_it = original_name_to_id_.find(rec.chrom);
             if (original_it != original_name_to_id_.end()) sid = original_it->second;
-            if (sid == UINT32_MAX) {
-                const auto name_it = name_to_id_map_.find(rec.chrom);
-                if (name_it != name_to_id_map_.end()) sid = static_cast<uint32_t>(name_it->second);
-            }
-            if (sid == UINT32_MAX) {
-                error_stream() << file + ":" + std::to_string(rec.line_no) + ": CHROM '" + rec.chrom + "' is not a GFA segment" << std::endl;
+            if (sid == NodeId::none()) sid = node_id(rec.chrom);
+            if (sid == NodeId::none()) {
+                error_stream() << file + ":" + std::to_string(rec.line_no) + ": CHROM '" + rec.chrom + "' is not a GFA node" << std::endl;
                 std::exit(1);
             }
 
             const GfaNode& node = nodes_[sid];
             if (node.deleted) continue;
             if (node.sequence.empty() || node.sequence == "*") {
-                error_stream() << file + ":" + std::to_string(rec.line_no) + ": segment '" + rec.chrom + "' has no sequence" << std::endl;
+                error_stream() << file + ":" + std::to_string(rec.line_no) + ": node '" + rec.chrom + "' has no sequence" << std::endl;
                 std::exit(1);
             }
             if (!literal_allele(rec.ref)) {
@@ -90,7 +87,7 @@ GfaAugmenter::Stats GfaAugmenter::read_vcfs_(
             const uint64_t beg64 = uint64_t(rec.pos) - 1;
             const uint64_t end64 = beg64 + rec.ref.size();
             if (end64 > node.length || end64 > node.sequence.size()) {
-                error_stream() << file + ":" + std::to_string(rec.line_no) + ": REF interval exceeds segment '" + rec.chrom + "'" << std::endl;
+                error_stream() << file + ":" + std::to_string(rec.line_no) + ": REF interval exceeds node '" + rec.chrom + "'" << std::endl;
                 std::exit(1);
             }
 
@@ -98,7 +95,7 @@ GfaAugmenter::Stats GfaAugmenter::read_vcfs_(
             const uint32_t end = static_cast<uint32_t>(end64);
             const std::string ref = upper(rec.ref);
             if (upper(node.sequence.substr(beg, ref.size())) != ref) {
-                error_stream() << file + ":" + std::to_string(rec.line_no) + ": REF does not match segment '" + rec.chrom + "'" << std::endl;
+                error_stream() << file + ":" + std::to_string(rec.line_no) + ": REF does not match node '" + rec.chrom + "'" << std::endl;
                 std::exit(1);
             }
 
@@ -192,16 +189,16 @@ void GfaAugmenter::create_alt_nodes_() {
 
                 std::string temporary_name;
                 do { temporary_name = "__fuguasm_vcf_" + std::to_string(serial++); }
-                while (name_to_id_map_.find(temporary_name) != name_to_id_map_.end());
+                while (node_id(temporary_name) != NodeId::none());
 
-                const uint32_t alt_sid = add_segment(temporary_name, alt, true, input.sample_ids);
+                const NodeId alt_sid = add_node_(temporary_name, alt, input.sample_ids);
                 if (!input.type.empty()) {
                     GfaAuxParser::append_str_tag(nodes_[alt_sid].aux.aux_data, "VT", input.type);
                 }
                 if (!variant.id.empty() && variant.id != ".") {
                     GfaAuxParser::append_str_tag(nodes_[alt_sid].aux.aux_data, "VI", variant.id);
                 }
-                alt_nodes_.push_back({sid, alt_sid, variant.beg, variant.end});
+                alt_nodes_.push_back({NodeId(sid), alt_sid, variant.beg, variant.end});
             }
         }
     }
@@ -216,34 +213,33 @@ void GfaAugmenter::inject_variant_alignments_() {
         bubble_aligns_.emplace_back(
             nodes_[alt.ref_sid].name, nodes_[alt.alt_sid].name,
             alt.ref_beg, alt.ref_end, 0, nodes_[alt.alt_sid].length,
-            Vertex::make_vertex(alt.ref_sid, false), Vertex::make_vertex(alt.alt_sid, false),
+            alt.ref_sid.forward(), alt.alt_sid.forward(),
             60, std::move(ops)
         );
         bubble_aligns_.back().force_cuts = true;
     }
 }
 
-uint32_t GfaAugmenter::materialized_vertex_(SegReplace::Seg interval) const {
+Vertex GfaAugmenter::materialized_vertex_(SegReplace::Seg interval) const {
     gfaName namer;
-    const uint32_t sid = static_cast<uint32_t>(SegReplace::Interval::seg_id(interval));
+    const NodeId sid(static_cast<uint32_t>(SegReplace::Interval::seg_id(interval)));
     if (sid >= nodes_.size()) {
-        error_stream() << "invalid canonical VCF interval segment" << std::endl;
+        error_stream() << "invalid canonical VCF interval node" << std::endl;
         std::exit(1);
     }
 
-    uint32_t output_sid = sid;
+    NodeId output_sid = sid;
     const uint32_t beg = SegReplace::Interval::beg(interval);
     const uint32_t end = SegReplace::Interval::end(interval);
     if (beg != 0 || end != nodes_[sid].length) {
         const std::string name = namer.format_interval_name(nodes_[sid].name, beg, end, false);
-        const auto it = name_to_id_map_.find(name);
-        if (it == name_to_id_map_.end()) {
+        output_sid = node_id(name);
+        if (output_sid == NodeId::none()) {
             error_stream() << "canonical VCF interval was not materialized: " + name << std::endl;
             std::exit(1);
         }
-        output_sid = static_cast<uint32_t>(it->second);
     }
-    return Vertex::make_vertex(output_sid, SegReplace::Interval::is_reverse(interval));
+    return Vertex(output_sid, SegReplace::Interval::is_reverse(interval));
 }
 
 void GfaAugmenter::annotate_ref_nodes_(const SegReplace::Expander& expander) {
@@ -266,7 +262,7 @@ void GfaAugmenter::annotate_ref_nodes_(const SegReplace::Expander& expander) {
             for (auto cut = first; cut != last; ++cut) {
                 const SegReplace::Seg piece = SegReplace::Interval::pack(sid, *cut, *std::next(cut), false);
                 for (SegReplace::Seg interval : expander.query(piece)) {
-                    GfaNode& node = nodes_[Vertex::get_segment_id(materialized_vertex_(interval))];
+                    GfaNode& node = nodes_[materialized_vertex_(interval).node()];
                     merge_sample_ids_into(node.sample_ids, variant.ref_sample_ids);
                     if (!variant.ref_type.empty()) merge_variant_tags_into(node.aux, tags);
                 }
@@ -300,23 +296,23 @@ void GfaAugmenter::connect_alt_nodes_(const SegReplace::Expander& expander) {
             std::exit(1);
         }
 
-        const uint32_t first = materialized_vertex_(first_expansion.front());
-        const uint32_t last = materialized_vertex_(last_expansion.back());
-        const uint32_t alt_vertex = Vertex::make_vertex(alt.alt_sid, false);
+        const Vertex first = materialized_vertex_(first_expansion.front());
+        const Vertex last = materialized_vertex_(last_expansion.back());
+        const Vertex alt_vertex = alt.alt_sid.forward();
 
-        std::vector<uint32_t> incoming;
-        std::vector<uint32_t> outgoing;
-        for (const GfaArc* arc : getArcsToVertex(first)) incoming.push_back(arc->get_source_vertex_id());
-        for (const GfaArc* arc : getArcsFromVertex(last)) outgoing.push_back(arc->get_target_vertex_id());
+        std::vector<Vertex> incoming;
+        std::vector<Vertex> outgoing;
+        for (const GfaArc* arc : in_arcs(first)) incoming.push_back(arc->source);
+        for (const GfaArc& arc : out_arcs(last)) outgoing.push_back(arc.target);
         std::sort(incoming.begin(), incoming.end());
         incoming.erase(std::unique(incoming.begin(), incoming.end()), incoming.end());
         std::sort(outgoing.begin(), outgoing.end());
         outgoing.erase(std::unique(outgoing.begin(), outgoing.end()), outgoing.end());
 
-        for (uint32_t source : incoming) add_arc(source, alt_vertex, 0, 0, -1, false);
-        for (uint32_t target : outgoing) add_arc(alt_vertex, target, 0, 0, -1, false);
+        for (Vertex source : incoming) add_arc_(source, alt_vertex, 0, 0);
+        for (Vertex target : outgoing) add_arc_(alt_vertex, target, 0, 0);
     }
-    rebuild_after_edits();
+    rebuild_after_edits_();
 }
 
 void GfaAugmenter::rename_alt_nodes_(const std::string& prefix) {
@@ -327,7 +323,7 @@ void GfaAugmenter::rename_alt_nodes_(const std::string& prefix) {
 
         std::string name;
         do { name = prefix + "A" + std::to_string(serial++); }
-        while (name_to_id_map_.find(name) != name_to_id_map_.end());
+        while (node_id(name) != NodeId::none());
         name_to_id_map_.erase(node.name);
         node.name = name;
         name_to_id_map_[name] = alt.alt_sid;
@@ -339,7 +335,6 @@ void GfaAugmenter::run_augment_pipeline_(const std::string& prefix) {
     cuts_.clear();
     rulemap_.clear();
 
-    finalize_();
     prune_overlaps_();
     initialize_cuts_();
     overlaps_align_();
@@ -348,7 +343,7 @@ void GfaAugmenter::run_augment_pipeline_(const std::string& prefix) {
 
     const auto groups = build_align_groups_();
     build_propagate_prune_cuts_(groups);
-    if (DEBUG_ENABLED) print_cuts(cuts_);
+    if (DEBUG_ENABLED) print_cuts_(cuts_);
     build_rulemap_(groups);
 
     SegReplace::Expander expander = build_SegReplace_();

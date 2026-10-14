@@ -35,29 +35,29 @@ protected:
 
 protected:
     struct ReadRec { std::string name; std::string seq; std::string qual; };
-    struct Step { uint32_t seg_id; uint32_t seg_len; uint64_t path_beg; bool rev; };
+    struct Step { NodeId seg_id; uint32_t seg_len; uint64_t path_beg; bool rev; };
 
     void build_segment_offsets_(
-        std::vector<uint32_t>& seg_offsets,
+        std::vector<uint64_t>& seg_offsets,
         uint64_t& total_len
     );
 
 
     void fill_pos_depth_from_index_(
         const mmidx::MinimizerIndex& GIndex,
-        const std::vector<uint32_t>& seg_offsets,
+        const std::vector<uint64_t>& seg_offsets,
         std::vector<uint16_t>& pos_depth,
         std::vector<uint32_t>& pos_freq
     );
     void compute_segment_avg_depth_(
-        const std::vector<uint32_t>& seg_offsets,
+        const std::vector<uint64_t>& seg_offsets,
         const std::vector<uint16_t>& pos_depth,
         const std::vector<uint32_t>& pos_freq,
         std::vector<float>& seg_avg_depth
     );
     void write_kmer_depth_bed_(
         const std::string& out_file,
-        const std::vector<uint32_t>& seg_offsets,
+        const std::vector<uint64_t>& seg_offsets,
         const std::vector<uint16_t>& pos_depth,
         const std::vector<uint32_t>& pos_freq,
         const std::vector<float>&    seg_avg_depth
@@ -74,18 +74,18 @@ protected:
         const std::vector<kgaf::CigarOp>& ops,
         const std::vector<Step>& P,
         const uint64_t path_len,
-        const std::vector<uint32_t>& seg_offsets,
+        const std::vector<uint64_t>& seg_offsets,
         std::vector<uint8_t>& coverage
     );
     void write_gaf_depth_bed_(
         const std::string& out_file,
-        const std::vector<uint32_t>& seg_offsets,
+        const std::vector<uint64_t>& seg_offsets,
         const std::vector<uint8_t>& coverage
     );
 
     void write_A_depth_bed_(
         const std::string& out_file,
-        const std::vector<uint32_t>& seg_offsets,
+        const std::vector<uint64_t>& seg_offsets,
         const std::vector<uint32_t>& depth
     );
 };

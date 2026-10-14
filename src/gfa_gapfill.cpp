@@ -152,17 +152,6 @@ std::string numbered_contig_name(uint8_t hap, const char* kind, size_t number) {
     return name.str();
 }
 
-// P line segments of a walk along the layout; reverse writes it against the layout
-std::vector<PathSegment> to_segments(const std::vector<uint32_t>& walk, bool reverse) {
-    std::vector<PathSegment> segments;
-    segments.reserve(walk.size());
-    for (size_t i = 0; i < walk.size(); ++i) {
-        const uint32_t vertex = reverse ? walk[walk.size() - 1 - i] ^ 1u : walk[i];
-        segments.push_back({Vertex::get_segment_id(vertex), Vertex::get_is_reverse(vertex)});
-    }
-    return segments;
-}
-
 
 // Configure and run the complete gap-fill pipeline.
 GfaGapfill::GfaGapfill(GapfillOpts options) : params_(std::move(options)) {
@@ -231,7 +220,7 @@ size_t GfaGapfill::gapfill(const std::vector<GfaBubble::Bubble>& bubbles) {
 
 std::vector<GfaGapfill::MisassemblyContig> GfaGapfill::prepare_misassemblies() {
     clear_state_();
-    bubble_nodes_.assign(getNumNodes(), 0);
+    bubble_nodes_.assign(node_count(), 0);
     if (params_.haploid_overlap > 0.0) {  // haploid chromosomes move first, so the ends cut off them are named after their new haplotype
         build_fragments_();
         build_graph_order_();
@@ -260,32 +249,32 @@ void GfaGapfill::set_misassemblies(
 // ================================================= Contig preparation and graph layout =================================================
 void GfaGapfill::index_bubble_nodes_(const std::vector<GfaBubble::Bubble>& bubbles) {
     log_stream() << "Finding the bubble nodes used for phasing (--phase_len) ...\n";
-    bubble_nodes_.assign(getNumNodes(), 0);
+    bubble_nodes_.assign(node_count(), 0);
 
-    std::vector<uint8_t> boundary(getNumNodes(), 0);
+    std::vector<uint8_t> boundary(node_count(), 0);
     for (const GfaBubble::Bubble& bubble : bubbles) {
-        const uint32_t source = Vertex::get_segment_id(bubble.get_source());
-        const uint32_t sink = Vertex::get_segment_id(bubble.get_sink());
+        const NodeId source = bubble.get_source().node();
+        const NodeId sink = bubble.get_sink().node();
         if (source < boundary.size()) boundary[source] = 1;
         if (sink < boundary.size()) boundary[sink] = 1;
     }
 
-    std::vector<uint32_t> path_count(getNumNodes(), 0);
-    std::vector<uint32_t> last_path(getNumNodes(), 0);
-    std::vector<uint32_t> touched;
+    std::vector<uint32_t> path_count(node_count(), 0);
+    std::vector<uint32_t> last_path(node_count(), 0);
+    std::vector<NodeId> touched;
     uint32_t path_id = 1;
 
     for (const GfaBubble::Bubble& bubble : bubbles) {
         const auto& paths = bubble.get_paths();
         if (paths.size() < 2) continue;
-        const uint32_t source = Vertex::get_segment_id(bubble.get_source());
-        const uint32_t sink = Vertex::get_segment_id(bubble.get_sink());
+        const NodeId source = bubble.get_source().node();
+        const NodeId sink = bubble.get_sink().node();
         bool eligible = true;
         touched.clear();
-        for (const std::vector<uint32_t>& path : paths) {
+        for (const std::vector<Vertex>& path : paths) {
             uint64_t path_bp = 0;
-            for (uint32_t vertex : path) {
-                const uint32_t segment = Vertex::get_segment_id(vertex);
+            for (Vertex vertex : path) {
+                const NodeId segment = vertex.node();
                 if (segment >= bubble_nodes_.size() || segment == source || segment == sink || last_path[segment] == path_id) continue;
                 last_path[segment] = path_id;
                 path_bp += nodes_[segment].length;
@@ -296,7 +285,7 @@ void GfaGapfill::index_bubble_nodes_(const std::vector<GfaBubble::Bubble>& bubbl
             if (path_bp > params_.phase_len) eligible = false;
             ++path_id;
         }
-        for (uint32_t segment : touched) {
+        for (NodeId segment : touched) {
             if (eligible && path_count[segment] < paths.size()) {
                 bubble_nodes_[segment] = 1;
             }
@@ -322,7 +311,7 @@ void GfaGapfill::build_fragments_() {
 
     // ------------------------------------------------ Index haplotype SN labels ------------------------------------------------
     {
-        const std::vector<std::string>& source_names = getSampleNames();
+        const std::vector<std::string>& source_names = sample_names();
         for (uint32_t id = 0; id < source_names.size(); ++id) {
             const std::string& name = source_names[id];
             source_ids_.emplace(name, id);
@@ -352,7 +341,7 @@ void GfaGapfill::build_fragments_() {
             sample_id_to_name_.push_back(source_name);
         }
         // ------------------------------------------------ Check paths ------------------------------------------------
-        if (path.segments.empty()) {
+        if (path.vertices.empty()) {
             GfaGapfillDebugger::path(path.name, "drop:empty");
             continue;
         }
@@ -360,11 +349,11 @@ void GfaGapfill::build_fragments_() {
         // ------------------------------------------------ Validate path nodes ------------------------------------------------
         fragment.path_id = path_id;
         fragment.trimmed_bp = path.trimmed_bp;
-        std::unordered_set<uint32_t> seen;
-        fragment.vertices.reserve(path.segments.size());
+        std::unordered_set<NodeId> seen;
+        fragment.vertices.reserve(path.vertices.size());
         bool valid = true;
-        for (const PathSegment& segment : path.segments) {
-            const uint32_t sid = static_cast<uint32_t>(segment.node_id);
+        for (Vertex vertex : path.vertices) {
+            const NodeId sid = vertex.node();
             if (sid >= nodes_.size() || nodes_[sid].deleted) {
                 GfaGapfillDebugger::path(path.name, "drop:invalid-segment");
                 valid = false;
@@ -376,14 +365,14 @@ void GfaGapfill::build_fragments_() {
                 break;
             }
 
-            const uint32_t component = segment_components_[sid];
+            const uint32_t component = node_components()[sid];
             if (fragment.component == UINT32_MAX) fragment.component = component;
             else if (fragment.component != component) {
                 GfaGapfillDebugger::path(path.name, "drop:multiple-components");
                 valid = false;
                 break;
             }
-            fragment.vertices.push_back(Vertex::make_vertex(sid, segment.is_reverse));
+            fragment.vertices.push_back(vertex);
             fragment.length += nodes_[sid].length;
         }
         if (!valid) continue;
@@ -391,17 +380,17 @@ void GfaGapfill::build_fragments_() {
         // ------------------------------------------------ Choose path orientation ------------------------------------------------
         uint32_t forward_drops = 0;
         for (size_t i = 1; i < fragment.vertices.size(); ++i) {
-            if (vertex_topo_rank(Vertex(fragment.vertices[i - 1])) > vertex_topo_rank(Vertex(fragment.vertices[i]))) ++forward_drops;
+            if (vertex_topo_rank(fragment.vertices[i - 1]) > vertex_topo_rank(fragment.vertices[i])) ++forward_drops;
         }
-        std::vector<uint32_t> reverse(fragment.vertices.rbegin(), fragment.vertices.rend());
-        for (uint32_t& vertex : reverse) vertex ^= 1u;
+        std::vector<Vertex> reverse = fragment.vertices;
+        reverse_walk(reverse);
         uint32_t reverse_drops = 0;
         for (size_t i = 1; i < reverse.size(); ++i) {
-            if (vertex_topo_rank(Vertex(reverse[i - 1])) > vertex_topo_rank(Vertex(reverse[i]))) ++reverse_drops;
+            if (vertex_topo_rank(reverse[i - 1]) > vertex_topo_rank(reverse[i])) ++reverse_drops;
         }
 
-        const uint32_t forward_start = vertex_topo_rank(Vertex(fragment.vertices.front()));
-        const uint32_t reverse_start = vertex_topo_rank(Vertex(reverse.front()));
+        const uint32_t forward_start = vertex_topo_rank(fragment.vertices.front());
+        const uint32_t reverse_start = vertex_topo_rank(reverse.front());
         if (reverse_drops < forward_drops || (reverse_drops == forward_drops && reverse_start < forward_start)) {
             fragment.vertices = std::move(reverse);
             fragment.reverse = !fragment.reverse;
@@ -428,10 +417,10 @@ void GfaGapfill::build_fragments_() {
             path.name, fragment.eligible ? "keep" : "exclude:short",
             fragment.sample, fragment.hap, fragment.component,
             fragment.vertices.size(), fragment.length,
-            nodes_[Vertex::get_segment_id(fragment.vertices.front())].name,
-            Vertex::get_is_reverse(fragment.vertices.front()),
-            nodes_[Vertex::get_segment_id(fragment.vertices.back())].name,
-            Vertex::get_is_reverse(fragment.vertices.back())
+            nodes_[fragment.vertices.front().node()].name,
+            fragment.vertices.front().is_reverse(),
+            nodes_[fragment.vertices.back().node()].name,
+            fragment.vertices.back().is_reverse()
         );
         fragments_.push_back(std::move(fragment));
     }
@@ -465,7 +454,7 @@ void GfaGapfill::build_graph_order_() {
         // ------------------------------------------------ Build shared-node anchors ------------------------------------------------
         contig.anchors.reserve(fragment.vertices.size());
         for (uint32_t j = 0; j < fragment.vertices.size(); ++j) {
-            const uint32_t segment = Vertex::get_segment_id(fragment.vertices[j]);
+            const NodeId segment = fragment.vertices[j].node();
             contig.anchors.push_back({
                 segment, nodes_[segment].length,
                 fragment.path_bp[j] + nodes_[segment].length / 2
@@ -483,8 +472,7 @@ void GfaGapfill::build_graph_order_() {
         Fragment& fragment = fragments_[contig.id];
         fragment.layout_start = contig.start;
         if (!contig.reverse) continue;
-        std::reverse(fragment.vertices.begin(), fragment.vertices.end());
-        for (uint32_t& vertex : fragment.vertices) vertex ^= 1u;
+        reverse_walk(fragment.vertices);
         fragment.reverse = !fragment.reverse;
         rebuild_fragment_index_(fragment);
     }
@@ -559,8 +547,8 @@ void GfaGapfill::move_haploid_contigs_() {
             path.name = name;
             path.sample = sample + '.' + to_hap;
             fragment.hap = to;
-            for (const PathSegment& segment : path.segments) {
-                std::vector<uint32_t>& ids = nodes_[segment.node_id].sample_ids;
+            for (Vertex vertex : path.vertices) {
+                std::vector<uint32_t>& ids = nodes_[vertex.node()].sample_ids;
                 std::erase(ids, from_id);
                 const auto pos = std::lower_bound(ids.begin(), ids.end(), to_id);
                 if (pos == ids.end() || *pos != to_id) ids.insert(pos, to_id);
@@ -607,9 +595,9 @@ std::pair<size_t, size_t> GfaGapfill::remove_duplicate_copies_(size_t first, siz
             if (!copy.eligible || !kept.eligible || copy.vertices.empty() || kept.vertices.empty()) continue;
             PathOverlap overlap;  // a is the copy, b the contig kept
             for (uint32_t p = 0; p < copy.vertices.size(); ++p) {
-                const uint32_t segment = Vertex::get_segment_id(copy.vertices[p]);
-                const auto it = std::lower_bound(kept.vertex_index.begin(), kept.vertex_index.end(), std::make_pair(Vertex::make_vertex(segment, false), 0u));
-                if (it == kept.vertex_index.end() || Vertex::get_segment_id(it->first) != segment) continue;  // on either strand
+                const NodeId segment = copy.vertices[p].node();
+                const auto it = std::lower_bound(kept.vertex_index.begin(), kept.vertex_index.end(), std::make_pair(segment.forward(), 0u));
+                if (it == kept.vertex_index.end() || it->first.node() != segment) continue;  // on either strand
                 overlap.bp += nodes_[segment].length;
                 ++overlap.nodes;
                 overlap.a_begin = std::min(overlap.a_begin, p);
@@ -633,10 +621,11 @@ std::pair<size_t, size_t> GfaGapfill::remove_duplicate_copies_(size_t first, siz
             if (inside) log_stream() << "    - " << paths_[copy.path_id].name << " (" << format_decimal(copy.length / 1e6, 2) << " Mb) removed: inside " << paths_[kept.path_id].name << " (similarity " << similarity << ")\n";
             else log_stream() << "    - " << paths_[copy.path_id].name << " trimmed by " << duplicate_bp << " bp at its " << (start_bp > 0 ? "start" : "end") << ": overlaps " << paths_[kept.path_id].name << " (similarity " << similarity << ")\n";
 
-            std::vector<uint32_t>& duplicate = duplicate_walks_.emplace_back(copy.vertices.begin(), copy.vertices.begin() + rest_begin);
+            std::vector<Vertex>& duplicate = duplicate_walks_.emplace_back(copy.vertices.begin(), copy.vertices.begin() + rest_begin);
             duplicate.insert(duplicate.end(), copy.vertices.begin() + rest_end, copy.vertices.end());
-            std::vector<uint32_t> rest(copy.vertices.begin() + rest_begin, copy.vertices.begin() + rest_end);
-            paths_[copy.path_id].segments = to_segments(rest, copy.reverse);  // in its own direction, which may run against the layout
+            std::vector<Vertex> rest(copy.vertices.begin() + rest_begin, copy.vertices.begin() + rest_end);
+            paths_[copy.path_id].vertices = rest;
+            if (copy.reverse) reverse_walk(paths_[copy.path_id].vertices);  // in its own direction, which may run against the layout
             copy.trimmed_bp = paths_[copy.path_id].trimmed_bp += start_bp;
             paths_[copy.path_id].trimmed_end_bp += end_bp;
             copy.layout_start += static_cast<int64_t>(copy.path_bp[rest_begin]);
@@ -654,13 +643,13 @@ std::pair<size_t, size_t> GfaGapfill::remove_duplicate_copies_(size_t first, siz
 
     // ------------------------------------------------ SN tags of the duplicates ------------------------------------------------
     // Nodes the haplotype walks no more lose its tag
-    std::unordered_set<uint32_t> walked;
+    std::unordered_set<NodeId> walked;
     for (size_t i = first; i < last; ++i) {
-        for (uint32_t vertex : fragments_[i].vertices) walked.insert(Vertex::get_segment_id(vertex));
+        for (Vertex vertex : fragments_[i].vertices) walked.insert(vertex.node());
     }
     for (size_t w = first_walk; w < duplicate_walks_.size(); ++w) {
-        for (uint32_t vertex : duplicate_walks_[w]) {
-            if (!walked.count(Vertex::get_segment_id(vertex))) std::erase(nodes_[Vertex::get_segment_id(vertex)].sample_ids, to_id);
+        for (Vertex vertex : duplicate_walks_[w]) {
+            if (!walked.count(vertex.node())) std::erase(nodes_[vertex.node()].sample_ids, to_id);
         }
     }
 
@@ -682,10 +671,10 @@ void GfaGapfill::index_source_transitions_() {
 
         path_transitions += fragment.vertices.size() - 1;
         for (size_t i = 1; i < fragment.vertices.size(); ++i) {
-            const uint32_t from = fragment.vertices[i - 1];
-            const uint32_t to = fragment.vertices[i];
-            source_transitions_[(static_cast<uint64_t>(from) << 32) | to].push_back(source->second);
-            source_transitions_[(static_cast<uint64_t>(to ^ 1u) << 32) | (from ^ 1u)].push_back(source->second);
+            const Vertex from = fragment.vertices[i - 1];
+            const Vertex to = fragment.vertices[i];
+            source_transitions_[arc_key(from, to)].push_back(source->second);
+            source_transitions_[arc_key(to.flip(), from.flip())].push_back(source->second);
         }
     }
 
@@ -723,8 +712,8 @@ void GfaGapfill::rebuild_fragment_index_(Fragment& fragment) const {
     fragment.path_bp.assign(fragment.vertices.size() + 1, 0);
     fragment.bubble_bp.assign(fragment.vertices.size() + 1, 0);
     for (uint32_t i = 0; i < fragment.vertices.size(); ++i) {
-        const uint32_t vertex = fragment.vertices[i];
-        const uint32_t segment = Vertex::get_segment_id(vertex);
+        const Vertex vertex = fragment.vertices[i];
+        const NodeId segment = vertex.node();
         fragment.vertex_index.emplace_back(vertex, i);
         fragment.path_bp[i + 1] = fragment.path_bp[i] + nodes_[segment].length;
         fragment.bubble_bp[i + 1] = fragment.bubble_bp[i] + (segment < bubble_nodes_.size() && bubble_nodes_[segment] ? nodes_[segment].length : 0);
@@ -752,18 +741,18 @@ size_t GfaGapfill::lay_contigs_on_backbones_(std::vector<LayoutContig>& contigs)
     std::unordered_map<uint32_t, BackbonePath> backbones;
     for (size_t path_id = 0; path_id < paths_.size(); ++path_id) {
         const GfaPath& path = paths_[path_id];
-        if (!is_global_component_path(path.name) || path.segments.empty()) continue;
+        if (!is_global_component_path(path.name) || path.vertices.empty()) continue;
 
         uint32_t component = UINT32_MAX;
         uint64_t bp = 0;
         bool valid = true;
-        for (const PathSegment& segment : path.segments) {
-            const uint32_t sid = static_cast<uint32_t>(segment.node_id);
+        for (Vertex vertex : path.vertices) {
+            const NodeId sid = vertex.node();
             if (sid >= nodes_.size() || nodes_[sid].deleted) {
                 valid = false;
                 break;
             }
-            const uint32_t node_component = segment_components_[sid];
+            const uint32_t node_component = node_components()[sid];
             if (component == UINT32_MAX) component = node_component;
             else if (component != node_component) {
                 valid = false;
@@ -787,8 +776,8 @@ size_t GfaGapfill::lay_contigs_on_backbones_(std::vector<LayoutContig>& contigs)
         const BackbonePath& backbone = item.second;
         const GfaPath& path = paths_[backbone.path_id];
         uint64_t offset = 0;
-        for (const PathSegment& segment : path.segments) {
-            const uint32_t sid = static_cast<uint32_t>(segment.node_id);
+        for (Vertex vertex : path.vertices) {
+            const NodeId sid = vertex.node();
             BackboneNode& node = backbone_nodes[sid];
             if (node.component == UINT32_MAX) {
                 node.offset = offset + nodes_[sid].length / 2;
@@ -835,18 +824,18 @@ size_t GfaGapfill::lay_contigs_on_backbones_(std::vector<LayoutContig>& contigs)
     // A contig whose few backbone nodes lie in an inversion is laid the wrong way round: it walks most of the bp it shares against the
     // other contigs there
     std::vector<int32_t> net_walks(nodes_.size(), 0);  // node -> laid contigs walking it forward along the layout, minus those walking it reverse
-    const auto way = [](const LayoutContig& contig, uint32_t vertex) { return Vertex::get_is_reverse(vertex) == contig.reverse ? 1 : -1; };  // along the layout
+    const auto way = [](const LayoutContig& contig, Vertex vertex) { return vertex.is_reverse() == contig.reverse ? 1 : -1; };  // along the layout
     for (const LayoutContig& contig : contigs) {
         if (!contig.laid) continue;
-        for (const uint32_t vertex : fragments_[contig.id].vertices) net_walks[Vertex::get_segment_id(vertex)] += way(contig, vertex);
+        for (const Vertex vertex : fragments_[contig.id].vertices) net_walks[vertex.node()] += way(contig, vertex);
     }
     std::vector<size_t> turned;  // the contigs to turn, ascending
     for (size_t i = 0; i < contigs.size(); ++i) {
         const LayoutContig& contig = contigs[i];
         if (!contig.laid) continue;
         int64_t along_bp = 0;  // bp of its nodes the other contigs walk its way, minus those they walk the other way
-        for (const uint32_t vertex : fragments_[contig.id].vertices) {
-            const uint32_t node = Vertex::get_segment_id(vertex);
+        for (const Vertex vertex : fragments_[contig.id].vertices) {
+            const NodeId node = vertex.node();
             const int32_t others = (net_walks[node] - way(contig, vertex)) * way(contig, vertex);  // > 0: most others walk it its way
             if (others != 0) along_bp += others > 0 ? nodes_[node].length : -static_cast<int64_t>(nodes_[node].length);
         }
@@ -856,7 +845,7 @@ size_t GfaGapfill::lay_contigs_on_backbones_(std::vector<LayoutContig>& contigs)
     // ------------------------------------------------ Start turned contigs where the others lay their nodes ------------------------------------------------
     // The backbone nodes of a turned contig give a poor start the other way round: it starts where the contigs it now runs with lay
     // the nodes they share, else at that start
-    std::unordered_map<uint32_t, std::vector<std::pair<int64_t, int>>> laid_by_others;  // node of a turned contig -> (layout bp of its centre, way) on each other laid contig
+    std::unordered_map<NodeId, std::vector<std::pair<int64_t, int>>> laid_by_others;  // node of a turned contig -> (layout bp of its centre, way) on each other laid contig
     for (const size_t i : turned) {
         for (const LayoutAnchor& anchor : contigs[i].anchors) laid_by_others.try_emplace(anchor.segment);
     }
@@ -1071,7 +1060,7 @@ std::vector<GfaGapfill::Candidate> GfaGapfill::build_candidates_(
     }
 
     // ------------------------------------------------ Collect node positions ------------------------------------------------
-    std::vector<std::tuple<uint32_t, uint32_t, uint32_t>> node_paths;  // (segment_id, contig_id, position_in_fragment)
+    std::vector<std::tuple<NodeId, uint32_t, uint32_t>> node_paths;  // (node, contig_id, position_in_fragment)
     size_t path_nodes = 0;
     for (const Fragment& fragment : fragments_) {
         if (!fragment.eligible) continue;
@@ -1082,7 +1071,7 @@ std::vector<GfaGapfill::Candidate> GfaGapfill::build_candidates_(
         if (!fragments_[i].eligible) continue;
         for (uint32_t pos = 0; pos < fragments_[i].vertices.size(); ++pos) {
             node_paths.emplace_back(
-                Vertex::get_segment_id(fragments_[i].vertices[pos]), i, pos
+                fragments_[i].vertices[pos].node(), i, pos
             );
         }
     }
@@ -1095,7 +1084,7 @@ std::vector<GfaGapfill::Candidate> GfaGapfill::build_candidates_(
         while (end < node_paths.size() && std::get<0>(node_paths[end]) == std::get<0>(node_paths[begin])) {
             ++end;
         }
-        const uint32_t sid = std::get<0>(node_paths[begin]);
+        const NodeId sid = std::get<0>(node_paths[begin]);
         for (size_t i = begin; i < end; ++i) {
             for (size_t j = i + 1; j < end; ++j) {
                 const uint32_t a = std::get<1>(node_paths[i]);
@@ -1120,7 +1109,7 @@ std::vector<GfaGapfill::Candidate> GfaGapfill::build_candidates_(
         }
         begin = end;
     }
-    std::vector<std::tuple<uint32_t, uint32_t, uint32_t>>().swap(node_paths);
+    std::vector<std::tuple<NodeId, uint32_t, uint32_t>>().swap(node_paths);
 
     // ------------------------------------------------ Dump overlap details ------------------------------------------------
     if (DEBUG_ENABLED) {
@@ -2176,12 +2165,7 @@ size_t GfaGapfill::resolve_fill_paths_(
         std::vector<std::string> walk_vertices;
         if (DEBUG_ENABLED) {
             walk_vertices.reserve(candidate.fill->vertices.size());
-            for (uint32_t vertex : candidate.fill->vertices) {
-                walk_vertices.push_back(
-                    nodes_[Vertex::get_segment_id(vertex)].name +
-                    (Vertex::get_is_reverse(vertex) ? "-" : "+")
-                );
-            }
+            for (Vertex vertex : candidate.fill->vertices) walk_vertices.push_back(vertex_name(vertex));
         }
         GfaGapfillDebugger::node_walk(
             paths_[left.path_id].name,
@@ -2213,14 +2197,14 @@ size_t GfaGapfill::resolve_sample_fill_paths_(
     for (uint32_t fragment_id : sample_fragments) {
         const Fragment& fragment = fragments_[fragment_id];
         const uint8_t bit = static_cast<uint8_t>(1u << (fragment.hap - 1));
-        for (uint32_t vertex : fragment.vertices) {
-            used[Vertex::get_segment_id(vertex)] |= bit;
+        for (Vertex vertex : fragment.vertices) {
+            used[vertex.node()] |= bit;
         }
     }
 
     const auto add_internal = [](const FillPath& fill, std::vector<uint8_t>& used, uint8_t bit) {
         for (size_t i = 1; i + 1 < fill.vertices.size(); ++i) {
-            used[Vertex::get_segment_id(fill.vertices[i])] |= bit;
+            used[fill.vertices[i].node()] |= bit;
         }
     };
     size_t resolved = 0;
@@ -2259,16 +2243,16 @@ size_t GfaGapfill::resolve_sample_fill_paths_(
             ok = second_hap >= 1 && second_hap <= 2;
             if (ok) {
                 const uint8_t blocked_bit = static_cast<uint8_t>(1u << (2 - second_hap));
-                std::vector<uint32_t> temporary;
+                std::vector<NodeId> temporary;
                 for (size_t pos = 1; pos + 1 < first.fill->vertices.size(); ++pos) {
-                    const uint32_t segment = Vertex::get_segment_id(first.fill->vertices[pos]);
+                    const NodeId segment = first.fill->vertices[pos].node();
                     if (!(used[segment] & blocked_bit)) {
                         used[segment] |= blocked_bit;
                         temporary.push_back(segment);
                     }
                 }
                 ok = resolve_fill_path_(second, used, blocked_bit);
-                for (uint32_t segment : temporary) used[segment] &= static_cast<uint8_t>(~blocked_bit);
+                for (NodeId segment : temporary) used[segment] &= static_cast<uint8_t>(~blocked_bit);
             }
         }
 
@@ -2301,8 +2285,8 @@ bool GfaGapfill::resolve_fill_path_(
     const Fragment& left = fragments_[candidate.left];
     const Fragment& right = fragments_[candidate.right];
     const Fragment& bridge = fragments_[candidate.bridge];
-    const uint32_t source = left.vertices[candidate.left_boundary.target_pos];
-    const uint32_t sink = right.vertices[candidate.right_boundary.target_pos];
+    const Vertex source = left.vertices[candidate.left_boundary.target_pos];
+    const Vertex sink = right.vertices[candidate.right_boundary.target_pos];
 
     // ------------------------------------------------ Configure source-aware walk ------------------------------------------------
     GfaSourceWalker::Options options;
@@ -2319,11 +2303,11 @@ bool GfaGapfill::resolve_fill_path_(
 
     // Use the dominant local SN carried by the real spanning bridge. This is
     // robust when P-path sample names and node provenance names are different.
-    std::vector<double> bridge_source_weight(getSampleNames().size(), 0.0);
+    std::vector<double> bridge_source_weight(sample_names().size(), 0.0);
     for (uint32_t pos = candidate.left_boundary.bridge_pos + 1; pos < candidate.right_boundary.bridge_pos; ++pos) {
-        const uint32_t segment = Vertex::get_segment_id(bridge.vertices[pos]);
+        const NodeId segment = bridge.vertices[pos].node();
         std::vector<uint32_t> sources;
-        for (uint32_t source_id : getNodeSampleIds(segment)) {
+        for (uint32_t source_id : node_sample_ids(segment)) {
             if (scope.empty() || scope.count(source_id)) sources.push_back(source_id);
         }
         if (sources.empty()) continue;
@@ -2351,8 +2335,8 @@ bool GfaGapfill::resolve_fill_path_(
     // ------------------------------------------------ Build node walk sequence ------------------------------------------------
     auto fill = std::make_shared<FillPath>();
     fill->vertices = result.vertices;
-    for (uint32_t vertex : result.vertices) {
-        fill->length += nodes_[Vertex::get_segment_id(vertex)].length;
+    for (Vertex vertex : result.vertices) {
+        fill->length += nodes_[vertex.node()].length;
     }
     fill->sequence = get_path_sequence(result.vertices);
     if (fill->sequence == "*") fill->sequence.clear();
@@ -2362,8 +2346,8 @@ bool GfaGapfill::resolve_fill_path_(
         fill->left_cut = fill->right_cut = fill->length;
         candidate.right_boundary.target_cut_bp = right.path_bp[candidate.right_boundary.target_pos + 1];
     } else {
-        fill->left_cut = nodes_[Vertex::get_segment_id(source)].length;
-        fill->right_cut = fill->length - nodes_[Vertex::get_segment_id(sink)].length;
+        fill->left_cut = nodes_[source.node()].length;
+        fill->right_cut = fill->length - nodes_[sink.node()].length;
     }
     if (fill->left_cut > fill->right_cut || (!coassembled && fill->right_cut - fill->left_cut > params_.max_gap) || fill->right_cut > fill->length || candidate.right_boundary.target_cut_bp > right.length) return false;
 
@@ -2381,14 +2365,14 @@ void GfaGapfill::mark_used_relocations_(const std::vector<Candidate>& selected) 
             if (relocation >= 0) relocations_[relocation].used_for_gap = true;
         }
         if (!candidate.fill) continue;
-        std::unordered_set<uint32_t> fill_segments;
+        std::unordered_set<NodeId> fill_segments;
         for (size_t i = 1; i + 1 < candidate.fill->vertices.size(); ++i) {
-            fill_segments.insert(Vertex::get_segment_id(candidate.fill->vertices[i]));
+            fill_segments.insert(candidate.fill->vertices[i].node());
         }
         for (const Fragment& fragment : fragments_) {
             if (fragment.relocation < 0) continue;
-            for (uint32_t vertex : fragment.vertices) {
-                if (fill_segments.count(Vertex::get_segment_id(vertex))) {
+            for (Vertex vertex : fragment.vertices) {
+                if (fill_segments.count(vertex.node())) {
                     relocations_[fragment.relocation].used_for_gap = true;
                     break;
                 }
@@ -3112,18 +3096,7 @@ void GfaGapfill::save_haplotype_(
         }
 
         // ------------------------------------------------ Choose graph path ------------------------------------------------
-        std::vector<uint32_t> original_vertices;
-        const std::vector<uint32_t>* assembled_vertices = &chain.vertices;
-        if (!gap_filled) {
-            const GfaPath& path = paths_[first_source.path_id];
-            original_vertices.reserve(path.segments.size());
-            for (const PathSegment& segment : path.segments) {
-                original_vertices.push_back(Vertex::make_vertex(
-                    static_cast<uint32_t>(segment.node_id), segment.is_reverse
-                ));
-            }
-            assembled_vertices = &original_vertices;
-        }
+        const std::vector<Vertex>& assembled_vertices = gap_filled ? chain.vertices : paths_[first_source.path_id].vertices;
 
         // ------------------------------------------------ Prepare sequence state ------------------------------------------------
         uint64_t assembled_length = 0;
@@ -3165,12 +3138,12 @@ void GfaGapfill::save_haplotype_(
             }
         } else {
             // ------------------------------------------------ Build unchanged sequence ------------------------------------------------
-            for (size_t i = 0; i < assembled_vertices->size(); ++i) {
-                const uint32_t vertex = (*assembled_vertices)[i];
-                const uint32_t sid = Vertex::get_segment_id(vertex);
-                const uint32_t overlap = i == 0 ? 0 : get_edge_ow((*assembled_vertices)[i - 1], vertex);
+            for (size_t i = 0; i < assembled_vertices.size(); ++i) {
+                const Vertex vertex = assembled_vertices[i];
+                const NodeId sid = vertex.node();
+                const uint32_t overlap = i == 0 ? 0 : get_arc_ow(assembled_vertices[i - 1], vertex);
                 const uint32_t added = nodes_[sid].length > overlap ? nodes_[sid].length - overlap : 0;
-                std::string part = get_oriented_sequence(Vertex(vertex), overlap);
+                std::string part = get_oriented_sequence(vertex, overlap);
                 if (part.size() != added) sequence_available = false;
                 for (char& base : part) {
                     base = static_cast<char>(std::toupper(static_cast<unsigned char>(base)));
@@ -3184,14 +3157,14 @@ void GfaGapfill::save_haplotype_(
         // ------------------------------------------------ Export the exact primary node path ------------------------------------------------
         if (reference_paths) {
             uint64_t path_length = 0;
-            for (size_t i = 0; i < assembled_vertices->size(); ++i) {
-                const uint32_t vertex = (*assembled_vertices)[i];
-                const uint32_t node_length = nodes_[Vertex::get_segment_id(vertex)].length;
-                const uint32_t overlap = i == 0 ? 0 : get_edge_ow((*assembled_vertices)[i - 1], vertex);
+            for (size_t i = 0; i < assembled_vertices.size(); ++i) {
+                const Vertex vertex = assembled_vertices[i];
+                const uint32_t node_length = nodes_[vertex.node()].length;
+                const uint32_t overlap = i == 0 ? 0 : get_arc_ow(assembled_vertices[i - 1], vertex);
                 path_length += node_length > overlap ? node_length - overlap : 0;
             }
             if (path_length == assembled_length) {
-                reference_paths->push_back({name, *assembled_vertices});
+                reference_paths->push_back({name, assembled_vertices});
             } else {
                 warning_stream() << "  ! Primary contig not used as reference: "
                                  << name << " (node path " << path_length
@@ -3281,8 +3254,8 @@ std::string GfaGapfill::fragment_sequence_(
     sequence.reserve(fragment.path_bp[end] - fragment.path_bp[begin]);
     for (uint32_t i = begin; i < end; ++i) {
         const uint32_t overlap = i == begin ? 0 :
-            get_edge_ow(fragment.vertices[i - 1], fragment.vertices[i]);
-        std::string part = get_oriented_sequence(Vertex(fragment.vertices[i]), overlap);
+            get_arc_ow(fragment.vertices[i - 1], fragment.vertices[i]);
+        std::string part = get_oriented_sequence(fragment.vertices[i], overlap);
         if (part.empty()) return {};
         sequence += part;
     }
@@ -3305,7 +3278,7 @@ std::string GfaGapfill::fragment_subsequence_(
     while (pos < fragment.vertices.size() && fragment.path_bp[pos] < end) {
         const uint64_t node_begin = fragment.path_bp[pos];
         const uint64_t node_end = fragment.path_bp[pos + 1];
-        std::string part = get_oriented_sequence(Vertex(fragment.vertices[pos]), 0);
+        std::string part = get_oriented_sequence(fragment.vertices[pos]);
         if (part.empty() || part.size() != node_end - node_begin) return {};
         const uint64_t from = std::max(begin, node_begin) - node_begin;
         const uint64_t to = std::min(end, node_end) - node_begin;
@@ -3323,8 +3296,8 @@ uint64_t GfaGapfill::chain_length_(const Chain& chain) const {
     }
     uint64_t length = 0;
     for (size_t i = 0; i < chain.vertices.size(); ++i) {
-        const uint32_t node_length = nodes_[Vertex::get_segment_id(chain.vertices[i])].length;
-        const uint32_t overlap = i == 0 ? 0 : get_edge_ow(chain.vertices[i - 1], chain.vertices[i]);
+        const uint32_t node_length = nodes_[chain.vertices[i].node()].length;
+        const uint32_t overlap = i == 0 ? 0 : get_arc_ow(chain.vertices[i - 1], chain.vertices[i]);
         length += node_length > overlap ? node_length - overlap : 0;
     }
     return length;
@@ -3423,7 +3396,7 @@ bool GfaGapfillBoundary::find_anchors_(
         if (right_pos == UINT32_MAX) continue;
         left_sum += left_pos;
         right_sum += right_pos;
-        direct_bp += gapfill_.nodes_[Vertex::get_segment_id(left.vertices[left_pos])].length;
+        direct_bp += gapfill_.nodes_[left.vertices[left_pos].node()].length;
         ++direct_matches;
     }
     if (direct_matches > 0) {
@@ -3443,7 +3416,7 @@ bool GfaGapfillBoundary::find_anchors_(
     right_matches.reserve(std::min(right.vertices.size(), bridge.vertices.size()));
 
     for (uint32_t bridge_pos = 0; bridge_pos < bridge.vertices.size(); ++bridge_pos) {
-        const uint32_t vertex = bridge.vertices[bridge_pos];
+        const Vertex vertex = bridge.vertices[bridge_pos];
         const uint32_t left_pos = left.index_of(vertex);
         if (left_pos != UINT32_MAX) left_matches.emplace_back(bridge_pos, left_pos);
         const uint32_t right_pos = right.index_of(vertex);
@@ -3543,17 +3516,17 @@ bool GfaGapfillBoundary::is_cycle_free_(
     const GfaGapfill::Fragment& left = gapfill_.fragments_[left_id];
     const GfaGapfill::Fragment& right = gapfill_.fragments_[right_id];
     const GfaGapfill::Fragment& bridge = gapfill_.fragments_[bridge_id];
-    std::unordered_set<uint32_t> seen;
+    std::unordered_set<NodeId> seen;
     for (uint32_t i = 0; i <= left_boundary.target_pos; ++i) {
-        if (!seen.insert(Vertex::get_segment_id(left.vertices[i])).second) return false;
+        if (!seen.insert(left.vertices[i].node()).second) return false;
     }
     for (uint32_t i = left_boundary.bridge_pos + 1; i < right_boundary.bridge_pos; ++i) {
-        if (!seen.insert(Vertex::get_segment_id(bridge.vertices[i])).second) return false;
+        if (!seen.insert(bridge.vertices[i].node()).second) return false;
     }
     const bool crossover = left_boundary.bridge_pos == right_boundary.bridge_pos;
     const uint32_t right_begin = right_boundary.target_pos + static_cast<uint32_t>(crossover);
     for (uint32_t i = right_begin; i < right.vertices.size(); ++i) {
-        if (!seen.insert(Vertex::get_segment_id(right.vertices[i])).second) return false;
+        if (!seen.insert(right.vertices[i].node()).second) return false;
     }
     return true;
 }
@@ -3640,7 +3613,7 @@ GfaGapfillBoundary::PhaseSupport GfaGapfillBoundary::phase_similarity_(
         const uint32_t pos = *it;
         const uint32_t reference_pos = reference->index_of(query->vertices[pos]);
         if (reference_pos >= reference_region.first && reference_pos < reference_region.second) {
-            support.shared_bp += gapfill_.nodes_[Vertex::get_segment_id(query->vertices[pos])].length;
+            support.shared_bp += gapfill_.nodes_[query->vertices[pos].node()].length;
         }
     }
     const uint64_t compared_bp = std::min(target_bp, bridge_bp);

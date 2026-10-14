@@ -11,15 +11,6 @@ public:
         const std::string& prefix,
         bool write_paths = false,
         bool write_align = false,
-        bool skip_comp = true
+        bool skip_complement = true
     );
-
-private:
-    bool save_component_to_disk_(
-        const std::string& filename,
-        uint32_t component_id,
-        bool write_paths,
-        bool write_align,
-        bool write_seq
-    ) const;
 };

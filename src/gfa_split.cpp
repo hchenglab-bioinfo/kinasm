@@ -1,198 +1,68 @@
 #include "../include/gfa_split.hpp"
 
 #include <algorithm>
-#include <sstream>
-#include <unordered_set>
 #include <vector>
 
 #include "../include/logger.hpp"
 #include "../include/save.hpp"
 
-bool GfaSplitter::save_component_to_disk_(
-    const std::string& filename,
-    uint32_t component_id,
-    bool write_paths,
-    bool write_align,
-    bool write_seq
-) const {
-    auto in_comp = [&](uint32_t sid) -> bool {
-        if (sid >= nodes_.size() || nodes_[sid].deleted) return false;
-        return segment_component(sid) == component_id;
-    };
-
-    SAVE saver(filename);
-    saver.save(graph_header_(""));
-    std::ostringstream oss;
-
-    bool wrote_node = false;
-
-    // 1. S-lines
-    for (uint32_t sid = 0; sid < nodes_.size(); ++sid) {
-        if (!in_comp(sid)) continue;
-
-        const auto& n = nodes_[sid];
-
-        oss << "S\t" << n.name << '\t';
-        if (n.sequence.empty() || n.sequence == "*" || !write_seq) oss << '*';
-        else oss << n.sequence;
-
-        oss << "\tLN:i:" << n.length;
-
-        const std::string sn = sample_ids_to_csv_(n.sample_ids);
-        if (!sn.empty()) oss << "\tSN:Z:" << sn;
-        if (n.is_complex) oss << "\tCX:i:1";
-
-        oss << GfaAuxParser::write_aux_as_text(n.aux.aux_data);
-        oss << '\n';
-
-        saver.save(oss.str());
-        oss.str("");
-        oss.clear();
-
-        wrote_node = true;
-    }
-
-    if (!wrote_node) return false;
-
-    // 2. L-lines
-    for (const auto& a : arcs_) {
-        if (a.get_del() || a.get_comp()) continue;
-
-        const uint32_t v = a.get_source_vertex_id();
-        const uint32_t w = a.get_target_vertex_id();
-
-        const uint32_t vseg = NodeHandle::get_segment_id(v);
-        const uint32_t wseg = NodeHandle::get_segment_id(w);
-
-        if (!in_comp(vseg) || !in_comp(wseg)) continue;
-
-        const bool vrev = NodeHandle::get_is_reverse(v);
-        const bool wrev = NodeHandle::get_is_reverse(w);
-
-        oss << "L\t" << nodes_[vseg].name << '\t' << (vrev ? '-' : '+') << '\t'
-            << nodes_[wseg].name << '\t' << (wrev ? '-' : '+') << '\t'
-            << format_overlap_field(a.ov, a.ow);
-
-        const uint64_t lid = a.get_link_id();
-        if (lid < link_aux_.size()) {
-            oss << GfaAuxParser::write_aux_as_text(link_aux_[lid].aux_data);
-        }
-
-        oss << '\n';
-
-        saver.save(oss.str());
-        oss.str("");
-        oss.clear();
-    }
-
-    // 3. P-lines
-    if (write_paths) {
-        for (const auto& p : paths_) {
-            if (p.segments.empty()) continue;
-
-            bool ok = true;
-            for (const auto& s : p.segments) {
-                if (!in_comp(s.node_id)) {
-                    ok = false;
-                    break;
-                }
-            }
-            if (!ok) continue;
-
-            oss << "P\t" << p.name << '\t';
-
-            for (size_t i = 0; i < p.segments.size(); ++i) {
-                const auto& s = p.segments[i];
-                if (i) oss << ',';
-                oss << nodes_[s.node_id].name << (s.is_reverse ? '-' : '+');
-            }
-
-            oss << "\t*";
-            if (p.trimmed_bp) oss << "\tTB:i:" << p.trimmed_bp;
-            if (p.trimmed_end_bp) oss << "\tTE:i:" << p.trimmed_end_bp;
-            oss << '\n';
-
-            saver.save(oss.str());
-            oss.str("");
-            oss.clear();
-        }
-    }
-
-    // 4. A-lines
-    if (write_align) {
-        for (const auto& a : alignments_) {
-            if (!in_comp(a.unitig_node_id)) continue;
-
-            oss << "A\t"
-                << nodes_[a.unitig_node_id].name << '\t'
-                << a.position_on_unitig << '\t'
-                << (a.read_is_rev ? '-' : '+') << '\t'
-                << a.read_name << '\t'
-                << a.read_start_pos << '\t'
-                << a.read_end_pos;
-
-            if (!a.optional_tags.empty()) oss << '\t' << a.optional_tags;
-            oss << '\n';
-
-            saver.save(oss.str());
-            oss.str("");
-            oss.clear();
-        }
-    }
-
-    return true;
-}
-
+// One GFA (and its noseq copy) per connected component: the lines of every component are gathered in one pass
 uint32_t GfaSplitter::split_by_components(
     const std::string& prefix,
     bool write_paths,
     bool write_align,
-    bool skip_comp
+    bool skip_complement
 ) {
-    build_component_index(skip_comp);
+    build_component_index(skip_complement);
 
     log_stream() << "Splitting the graph into one GFA per component ...\n";
 
-    std::unordered_set<uint32_t> comps;
-    comps.reserve(nodes_.size());
+    // ------ Lines of each component, in file order ------
+    struct ComponentLines {
+        std::vector<uint32_t> nodes, arcs, paths, alignments;
+    };
+    std::vector<ComponentLines> components;
+    const std::vector<uint32_t>& component_of = node_components();  // UINT32_MAX for deleted nodes
 
     for (uint32_t sid = 0; sid < nodes_.size(); ++sid) {
-        if (nodes_[sid].deleted) continue;
-
-        const uint32_t cid = segment_component(sid);
-        if (cid != UINT32_MAX) comps.insert(cid);
+        const uint32_t cid = component_of[sid];
+        if (cid == UINT32_MAX) continue;
+        if (cid >= components.size()) components.resize(cid + 1);
+        components[cid].nodes.push_back(sid);
+    }
+    for (uint32_t i = 0; i < arcs_.size(); ++i) {
+        const GfaArc& arc = arcs_[i];
+        if (arc.deleted || arc.complement) continue;
+        const uint32_t cid = component_of[arc.source.node()];
+        if (cid != UINT32_MAX && component_of[arc.target.node()] == cid) components[cid].arcs.push_back(i);
+    }
+    for (uint32_t i = 0; write_paths && i < paths_.size(); ++i) {
+        const std::vector<Vertex>& vertices = paths_[i].vertices;
+        if (vertices.empty()) continue;
+        const uint32_t cid = component_of[vertices.front().node()];
+        if (cid != UINT32_MAX && std::all_of(vertices.begin(), vertices.end(), [&](Vertex v) { return component_of[v.node()] == cid; })) components[cid].paths.push_back(i);
+    }
+    for (uint32_t i = 0; write_align && i < alignments_.size(); ++i) {
+        const uint32_t cid = component_of[alignments_[i].unitig_node_id];
+        if (cid != UINT32_MAX) components[cid].alignments.push_back(i);
     }
 
-    std::vector<uint32_t> comp_ids(comps.begin(), comps.end());
-    std::sort(comp_ids.begin(), comp_ids.end());
-
+    // ------ Write ------
     uint32_t written = 0;
-
-    for (uint32_t cid : comp_ids) {
-        const std::string out_gfa = prefix + ".comp" + std::to_string(cid) + ".gfa";
-        const std::string out_noseq = prefix + ".comp" + std::to_string(cid) + ".noseq.gfa";
-
-        const bool ok = save_component_to_disk_(
-            out_gfa,
-            cid,
-            write_paths,
-            write_align,
-            true
-        );
-
-        if (ok) {
-            save_component_to_disk_(
-                out_noseq,
-                cid,
-                write_paths,
-                write_align,
-                false
-            );
-            ++written;
+    for (uint32_t cid = 0; cid < components.size(); ++cid) {
+        const ComponentLines& lines = components[cid];
+        if (lines.nodes.empty()) continue;
+        for (const bool write_seq : {true, false}) {
+            SAVE saver(prefix + ".comp" + std::to_string(cid) + (write_seq ? ".gfa" : ".noseq.gfa"));
+            saver.save(graph_header_(""));
+            for (uint32_t sid : lines.nodes) write_node_line_(saver, nodes_[sid], write_seq);
+            for (uint32_t i : lines.arcs) write_link_line_(saver, arcs_[i]);
+            for (uint32_t i : lines.paths) write_path_line_(saver, paths_[i]);
+            for (uint32_t i : lines.alignments) write_alignment_line_(saver, alignments_[i]);
         }
+        ++written;
     }
 
-    log_stream() << "  - Components written: " << written << " / " << comp_ids.size() << "\n\n";
-
+    log_stream() << "  - Components written: " << written << " / " << components.size() << "\n\n";
     return written;
 }

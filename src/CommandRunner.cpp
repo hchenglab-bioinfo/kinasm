@@ -106,7 +106,7 @@ void run_collapse(int argc, char** argv, const std::string& command_line)
         GfaCtgCollapser G(options);
         G.disable_repeat_mask();
         G.set_opts(build_graph_alignment_options(cfg));
-        G.set_complex_marking(false);
+        G.set_threads(cfg.global.threads);
         cur_gfa_files = G.build_ctg_graph(options);
     } else {
         cur_gfa_files = std::move(cfg.collapse.input.utgFiles);
@@ -151,17 +151,17 @@ void run_collapse(int argc, char** argv, const std::string& command_line)
         if (ctg_mode) G.disable_repeat_mask();
 
         G.set_opts(build_graph_alignment_options(cfg));
-        G.set_complex_marking(!ctg_mode && cfg.bubble.check_complex);
+        G.set_threads(cfg.global.threads);
         G.load_from_GFA(cur_gfa_files, cur_gfa_names);
         G.build_component_index();
-        G.build_vertex_topological_index();
+        G.build_topo_index();
         if (!ctg_mode && iter == 0 && cfg.bubble.check_complex) {
             G.detect_complex_regions(
                 cfg.bubble.cx_branch_deg,
                 cfg.bubble.cx_hub_deg,
                 cfg.bubble.cx_min_nodes,
                 cfg.bubble.cx_min_branches,
-                /*skip_comp=*/false
+                /*skip_complement=*/false
             );
         }
 
@@ -184,8 +184,7 @@ void run_collapse(int argc, char** argv, const std::string& command_line)
 
         // Mark complex
         if (!ctg_mode && cfg.bubble.check_complex) {
-            std::vector<uint32_t> complex_segs = finder.collect_orientation_conflict_segments();
-            G.mark_segments_complex(complex_segs);
+            G.mark_nodes_complex(finder.collect_orientation_conflict_nodes());
         }
 
         // Repeat normalization
@@ -201,7 +200,7 @@ void run_collapse(int argc, char** argv, const std::string& command_line)
 
         const std::string tmp_prefix = GfaCtgCollapser::start_step(iter_prefix);
         G.collapse_homologous_seq(bubbles, homologous_paths, tmp_prefix);
-        if (G.getNumPaths() > 0) G.rebuild_component_paths();
+        if (!G.paths().empty()) G.rebuild_component_paths();
 
         if (ctg_mode && is_last_iter) {
             BubbleOpts repeat_bubble_options = build_bubble_options(cfg);
@@ -210,7 +209,7 @@ void run_collapse(int argc, char** argv, const std::string& command_line)
             if (!cfg.collapse.keep_ends) G.trim_unshared_ends();
         }
 
-        const bool write_paths = G.getNumPaths() > 0;
+        const bool write_paths = !G.paths().empty();
         G.save_to_disk(tmp_prefix + ".collapse.gfa", /*write_paths=*/write_paths, /*write_align=*/false, /*write_seq=*/true, command_line);
         G.save_to_disk(tmp_prefix + ".collapse.noseq.gfa", /*write_paths=*/write_paths, /*write_align=*/false, /*write_seq=*/false, command_line);
         finder.save_bubble_as_gfa(tmp_prefix + ".bubbles.noseq.gfa", cfg.bubble.min_bubble_len, cfg.bubble.min_bubble_nodes, /*write_seq=*/false, command_line);
@@ -229,9 +228,10 @@ void run_msreads(int argc, char** argv, const std::string& command_line)
     params.threads = static_cast<uint32_t>(cfg.global.threads);
 
     GfaMsReads G(params);
+    G.set_threads(cfg.global.threads);
     G.load_from_GFA({params.gfa_file});
     G.build_component_index(false);
-    G.build_vertex_topological_index(false);
+    G.build_topo_index(false);
     G.run();
 }
 
@@ -251,10 +251,10 @@ void run_msfix(int argc, char** argv, const std::string& command_line)
     GfaMsFix G(std::move(collapse), std::move(params));
     G.disable_repeat_mask();
     G.set_opts(build_graph_alignment_options(cfg));
-    G.set_complex_marking(false);
+    G.set_threads(cfg.global.threads);
     G.load_from_GFA({cfg.msfix.gfa_file});
     G.build_component_index(false);
-    G.build_vertex_topological_index(false);
+    G.build_topo_index(false);
     G.run(command_line);
 }
 
@@ -322,9 +322,10 @@ void run_gapfill(int argc, char** argv, const std::string& command_line)
     bool gapfill_complete = false;
     {
         GfaGapfill preliminary(params);
+        preliminary.set_threads(cfg.global.threads);
         preliminary.load_from_GFA({input});
         preliminary.build_component_index(false);
-        preliminary.build_vertex_topological_index(false);
+        preliminary.build_topo_index(false);
         misassemblies = preliminary.prepare_misassemblies();
 
         if (misassemblies.empty()) {
@@ -356,20 +357,20 @@ void run_gapfill(int argc, char** argv, const std::string& command_line)
         collapse_params.min_ali_len = 0;
         GfaCtgCollapser collapser(std::move(collapse_params));
         collapser.set_opts(build_graph_alignment_options(cfg));
-        collapser.set_complex_marking(false);
+        collapser.set_threads(cfg.global.threads);
         collapser.load_from_GFA({cfg.gapfill.prefix + ".gapfill.ms.gfa"});
         collapser.build_component_index(false);
         // The component each misassembled end leaves, by its source contig: the reload renumbers the components
-        std::unordered_map<std::string, uint32_t> first_node;  // P line -> its first node
-        for (const GfaPath& path : collapser.getPaths()) {
-            if (!path.segments.empty()) first_node.emplace(path.name, static_cast<uint32_t>(path.segments.front().node_id));
+        std::unordered_map<std::string, NodeId> first_node;  // P line -> its first node
+        for (const GfaPath& path : collapser.paths()) {
+            if (!path.vertices.empty()) first_node.emplace(path.name, path.vertices.front().node());
         }
         std::unordered_map<std::string, uint32_t> source_components;
         for (const GfaGapfill::MisassemblyContig& ms : misassemblies) {
             const auto node = first_node.find(ms.source);
-            source_components.emplace(ms.name, node != first_node.end() ? collapser.segment_components()[node->second] : UINT32_MAX);  // a whole contig leaves none
+            source_components.emplace(ms.name, node != first_node.end() ? collapser.node_components()[node->second] : UINT32_MAX);  // a whole contig leaves none
         }
-        collapser.build_vertex_topological_index(false);
+        collapser.build_topo_index(false);
         collapser.rebuild_component_paths();
         const std::string collapse_prefix = cfg.gapfill.prefix + ".gapfill.recollapse";
         protect_gapfill_input(collapse_prefix + ".gfa");
@@ -382,9 +383,10 @@ void run_gapfill(int argc, char** argv, const std::string& command_line)
     if (!gapfill_complete) {
         GfaGapfill G(params);
         G.set_misassemblies(misassemblies, relocated);
+        G.set_threads(cfg.global.threads);
         G.load_from_GFA({input});
         G.build_component_index(false);
-        G.build_vertex_topological_index(false);
+        G.build_topo_index(false);
         auto finder = find_gapfill_bubbles(G);
         const size_t filled = G.gapfill(finder->get_bubbles());
         const GfaGapfill::PrimaryPaths primary_paths = G.save_samples(
@@ -399,6 +401,7 @@ void run_gapfill(int argc, char** argv, const std::string& command_line)
 void run_file2map(int argc, char** argv, const std::string& command_line)
 {
     AppConfig cfg = main_file2map(argc, argv);
+    cfg.file2map.threads = cfg.global.threads;
     mapconv::file_to_map_auto(cfg.file2map);
 }
 
@@ -434,6 +437,7 @@ void run_clean(int argc, char** argv, const std::string& command_line)
 {
     AppConfig cfg = main_clean(argc, argv);
     GfaCleaner G(cfg.clean);
+    G.set_threads(cfg.global.threads);
     G.load_from_GFA({cfg.clean.utg_file});
     G.clean(cfg.clean.ctg_files);
     G.save_read_placements(cfg.clean.prefix + ".clean.reads.tsv");
@@ -445,6 +449,7 @@ void run_stat(int argc, char** argv, const std::string& command_line)
 {
     AppConfig cfg = main_stat(argc, argv);
     GfaGraph G;
+    G.set_threads(cfg.global.threads);
     G.load_from_GFA(cfg.stat.gfaFiles);
 }
 
@@ -452,6 +457,7 @@ void run_seq(int argc, char** argv, const std::string& command_line)
 {
     AppConfig cfg = main_seq(argc, argv);
     GfaSeq G;
+    G.set_threads(cfg.global.threads);
     G.load_from_GFA(cfg.seq.gfaFiles);
     std::vector<std::string> paths, seqs;
     G.extract_from_file(cfg.seq.pathFile, paths, seqs);
@@ -462,13 +468,14 @@ void run_bubble(int argc, char** argv, const std::string& command_line)
 {
     AppConfig cfg = main_bubble(argc, argv);
     GfaGraph G;
+    G.set_threads(cfg.global.threads);
     G.load_from_GFA(cfg.bubble.gfaFiles, cfg.bubble.gfaNames);
     G.build_component_index();
-    G.build_vertex_topological_index();
+    G.build_topo_index();
     if (cfg.bubble.check_complex) {
         G.detect_complex_regions(
             cfg.bubble.cx_branch_deg, cfg.bubble.cx_hub_deg,
-            cfg.bubble.cx_min_nodes, cfg.bubble.cx_min_branches, /*skip_comp=*/false
+            cfg.bubble.cx_min_nodes, cfg.bubble.cx_min_branches, /*skip_complement=*/false
         );
     }
 
@@ -492,6 +499,7 @@ void run_augment(int argc, char** argv, const std::string& command_line)
     AppConfig cfg = main_augment(argc, argv);
     GfaAugmenter G(cfg.collapse);
     G.set_opts(build_graph_alignment_options(cfg));
+    G.set_threads(cfg.global.threads);
     G.load_from_GFA({cfg.augment.gfa_file});
     G.augment(cfg.augment.vcf_file, cfg.augment.prefix);
     G.save_to_disk(cfg.augment.prefix + ".augment.gfa", /*write_paths=*/false, /*write_align=*/false, /*write_seq=*/true, command_line);
@@ -505,6 +513,7 @@ void run_deoverlap(int argc, char** argv, const std::string& command_line)
     GfaDeoverlapper G(cfg.collapse);
 
     G.set_opts(build_graph_alignment_options(cfg));
+    G.set_threads(cfg.global.threads);
     G.load_from_GFA(cfg.collapse.gfaFiles, cfg.collapse.gfaNames);
 
     G.deoverlap(cfg.collapse.prefix);
@@ -517,6 +526,7 @@ void run_gfa2fa(int argc, char** argv, const std::string& command_line)
 {
     AppConfig cfg = main_gfa2fa(argc, argv);
     Gfa2fa G(cfg.gfa2fa);
+    G.set_threads(cfg.global.threads);
     G.load_from_GFA(cfg.gfa2fa.gfaFiles);
     G.dump_to_file(cfg.gfa2fa.outFile);
 }
@@ -530,10 +540,11 @@ void run_depth(int argc, char** argv, const std::string& command_line)
     DepthOpts params = cfg.depth;
     params.forbid_overlap = !cfg.depth.reads.empty() || !cfg.depth.gafFile.empty();
     GfaDepth G(std::move(params));
+    G.set_threads(cfg.global.threads);
     G.load_from_GFA(cfg.depth.gfaFiles);
 
     if (cfg.depth.reads.size() > 0) {
-        auto name_seqs = G.getSeqVec(cfg.global.kmerLen);
+        auto name_seqs = mmidx::collect_node_sequences(G, cfg.global.kmerLen);
         mmidx::MinimizerIndex GIndex(name_seqs, options);
         GIndex.build_mm(true);
         GIndex.print_index_stats();
@@ -560,9 +571,10 @@ void run_align(int argc, char** argv, const std::string& command_line)
 
     // Build index
     GfaGraph G;
+    G.set_threads(cfg.global.threads);
     G.load_from_GFA(cfg.map.gfaFiles);
     G.build_component_index();
-    auto name_seqs = G.getSeqVec();
+    auto name_seqs = mmidx::collect_node_sequences(G);
     mmidx::MinimizerIndex GIndex(name_seqs, options);
     GIndex.build_mm();
     GIndex.print_index_stats();
@@ -590,13 +602,14 @@ void run_split(int argc, char** argv, const std::string& command_line)
     AppConfig cfg = main_split(argc, argv);
 
     GfaSplitter G;
+    G.set_threads(cfg.global.threads);
     G.load_from_GFA(cfg.split.gfaFiles, cfg.split.gfaNames);
 
     G.split_by_components(
         cfg.split.prefix,
         /*write_paths=*/true,
         /*write_align=*/true,
-        /*skip_comp=*/true
+        /*skip_complement=*/true
     );
 }
 

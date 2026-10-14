@@ -37,7 +37,7 @@ private:
     struct Locus {
         uint32_t id{0}, component{0};
         int64_t layout_begin{0}, layout_end{0};  // the locus on the layout
-        uint32_t left_anchor{UINT32_MAX}, right_anchor{UINT32_MAX};  // the anchor vertices of the table, before the collapse; UINT32_MAX on an open side
+        Vertex left_anchor{Vertex::none()}, right_anchor{Vertex::none()};  // the anchor vertices of the table, before the collapse; none on an open side
         std::vector<Row> rows;  // msreads rows: those of a sample are consecutive, hap1 first
         std::vector<std::string> complete;  // samples whose haplotypes (one on a haploid chromosome) cross it whole (msreads)
         std::vector<std::string> coassembled;  // P lines of its co-assembled contigs
@@ -49,14 +49,14 @@ private:
         const Row* row{nullptr};
         std::string status;  // replaced, unchanged, or why not: gap (a gap lies there too, left to gapfill), no_anchor, no_span, overlap, loop
         std::string source;  // the contig replacing it: a haplotype of a complete sample, or a co-assembled contig
-        std::vector<uint32_t> walk;  // from the shared node before the stretch to the one after it, or to the end of the source on an open side
+        std::vector<Vertex> walk;  // from the shared node before the stretch to the one after it, or to the end of the source on an open side
         size_t from{0}, to{0};  // indices of the first and last vertex it replaces in the layout walk of the contig
         uint64_t old_bp{0}, new_bp{0};  // bp between the shared nodes (to the end on an open side) before and after
     };
 
     // A P line along the layout.
     struct LayoutWalk {
-        std::vector<uint32_t> vertices;
+        std::vector<Vertex> vertices;
         std::vector<uint64_t> path_bp;  // bp before each vertex; the last entry is the length
     };
 
@@ -65,14 +65,14 @@ private:
     std::unordered_set<std::string> placed_;  // co-assembled contigs the collapse placed into a component
     std::unordered_map<std::string, size_t> path_of_;  // P line name -> index in paths_
     std::unordered_map<std::string, LayoutWalk> layout_walks_;  // P line name -> its walk along the layout
-    std::vector<std::vector<uint32_t>> duplicate_walks_;  // the copies the haploid duplicate removal gave up, removed with the replaced stretches
+    std::vector<std::vector<Vertex>> duplicate_walks_;  // the copies the haploid duplicate removal gave up, removed with the replaced stretches
 
     void load_loci_();  // read -a and -l
     void add_coassembly_(Locus& locus, const std::vector<std::string>& gfas);
     void place_coassemblies_();
     void replace_lowconf_(const Locus& locus, std::vector<Replacement>& replacements);
-    std::vector<std::vector<uint32_t>> apply_replacements_(std::vector<Replacement>& replacements);
-    void remove_unused_(const std::vector<std::vector<uint32_t>>& vacated);
+    std::vector<std::vector<Vertex>> apply_replacements_(std::vector<Replacement>& replacements);
+    void remove_unused_(const std::vector<std::vector<Vertex>>& vacated);
     void save_report_(const std::vector<Replacement>& replacements) const;
     std::pair<size_t, size_t> anchor_span_(const Row& row, size_t c);
     const LayoutWalk& layout_walk_(const std::string& contig, bool reverse);

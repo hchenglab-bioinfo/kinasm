@@ -2,6 +2,36 @@
 
 Main work of this branch (v0.1.3 to v0.2): `collapse` gains CTG mode, which collapses the hap1/hap2 contigs of every sample into one graph. `msreads` then extracts the reads of the low-confidence and gap regions, the user co-assembles them, `msfix` brings the co-assemblies into the graph, and `gapfill` fills the contig gaps.
 
+## v0.2-r43 (2026-10-14)
+
+### Added
+
+- `file2map`, `clean`, `stat`, `seq`, `gfa2fa` and `split` take `-t`. Every command now parses GFA files on `-t` threads: loading a whole-genome graph with `-t 4` takes about 1/7 of the time and half the memory. Before, GFA files were read on one thread.
+
+### Changed
+
+- Links in output GFA files come in a fixed order (by source, then target), and a few bubble and collapse choices between equal options change with it. Before, the order of links with the same source depended on the sort.
+- `gfa2fa --extend` and `depth -r` extend a node along the same walk as `seq`.
+- Lines that start with a space or a tab are skipped.
+
+### Fixed
+
+- `collapse` and `deoverlap` left some unbranched chains of nodes unmerged.
+- `deoverlap` stopped with "Invalid interval" on some graphs without bubble alignments.
+- A link from a node to its own reverse complement with equal overlaps (e.g. `L i + i - 0M`) was dropped from the output.
+- `collapse` hung on a cycle of nodes with no other links, and `depth` positions overflowed on graphs longer than 4 Gbp.
+
+### Removed (internal code; restore from v0.2-r42, commit 4457f37)
+
+- `src/gfa_bam_loader.cpp`, `include/gfa_bam_loader.hpp`: the whole `GfaBamLoader`.
+- `src/gfa_parser.cpp`: `getSeqVec`, `extend_left_from`, `extend_right_from` (now `mmidx::collect_node_sequences` and `GfaWalker::get_sequence_after`), `get_or_add_segment`, `shortest_distance_between_offsets`, `nodes_connected`.
+- `include/gfa_parser_types.hpp`: `NodeHandle`, `PathSegment`, the static helpers of the old `Vertex`, and the `GfaArc::v_lv` sort key.
+- `src/mmidx.cpp`: the chaining along graph links that used the two distance functions above.
+- `src/gfa_bubble.cpp`: `find_forks`, `get_forks`, `print_forks` and `ForkGroup`.
+- `src/gfa_collapser.cpp`: `LocalGraphComplexity`, `collect_candidate_region_`, `set_complex_marking`, and `build_safe_expander_` (merged into `collapse_homologous_seq`).
+- `src/gfa_deoverlapper.cpp`: `align_wfa_`, `refine_chain_`, `touchable_`.
+- `src/gfa_gfa2fa.cpp`: `node_good_`, `extend_left_seq_`, `extend_right_seq_`.
+
 ## v0.2-r42 (2026-10-12)
 
 ### Added

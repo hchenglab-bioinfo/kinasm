@@ -9,11 +9,6 @@ HomologousPathEnumeratorLogger::HomologousPathEnumeratorLogger(const GfaGraph& g
     : graph_(graph)
 {}
 
-std::string HomologousPathEnumeratorLogger::fmt(Vertex v) const
-{
-    return graph_.getNodeName(v.segment_id()) + (v.is_reverse() ? "-" : "+");
-}
-
 void HomologousPathEnumeratorLogger::header(const std::vector<Vertex>& srcs) const
 {
     if (!DEBUG_ENABLED) return;
@@ -22,7 +17,7 @@ void HomologousPathEnumeratorLogger::header(const std::vector<Vertex>& srcs) con
     debug_stream() << "  - srcs:\n";
 
     for (Vertex s : srcs) {
-        debug_stream() << "    - " << fmt(s) << "\n";
+        debug_stream() << "    - " << graph_.vertex_name(s) << "\n";
     }
 }
 
@@ -33,7 +28,7 @@ void HomologousPathEnumeratorLogger::starts(const std::vector<Vertex>& starts) c
     debug_stream() << "  - starts:\n";
 
     for (Vertex s : starts) {
-        debug_stream() << "    - " << fmt(s) << "\n";
+        debug_stream() << "    - " << graph_.vertex_name(s) << "\n";
     }
 }
 
@@ -46,7 +41,7 @@ void HomologousPathEnumeratorLogger::compressed_starts(
     debug_stream() << "  - compressed starts by bubble groups: " << before << " -> " << starts.size() << "\n";
 
     for (Vertex s : starts) {
-        debug_stream() << "    - " << fmt(s) << "\n";
+        debug_stream() << "    - " << graph_.vertex_name(s) << "\n";
     }
 }
 
@@ -102,25 +97,25 @@ void HomologousPathEnumeratorLogger::kept(
     for (size_t i = 0; i < starts.size(); ++i) {
         if (!keep[i]) continue;
 
-        debug_stream() << "    - " << fmt(starts[i]) << " -> " << fmt(ends[i]) << " len: " << lens[i] << "\n";
+        debug_stream() << "    - " << graph_.vertex_name(starts[i]) << " -> " << graph_.vertex_name(ends[i]) << " len: " << lens[i] << "\n";
     }
 }
 
 void HomologousPathEnumeratorLogger::enumerate(
     Vertex start,
     Vertex end,
-    const std::vector<std::vector<uint32_t>>& paths
+    const std::vector<std::vector<Vertex>>& paths
 ) const {
     if (!DEBUG_ENABLED) return;
 
     debug_stream() << "  - enumerate:\n";
-    debug_stream() << "    - " << fmt(start) << " -> " << fmt(end) << " paths: " << paths.size() << "\n";
+    debug_stream() << "    - " << graph_.vertex_name(start) << " -> " << graph_.vertex_name(end) << " paths: " << paths.size() << "\n";
 
-    for (const std::vector<uint32_t>& path : paths) {
+    for (const std::vector<Vertex>& path : paths) {
         std::string s;
 
-        for (uint32_t vid : path) {
-            s += fmt(Vertex(vid));
+        for (Vertex v : path) {
+            s += graph_.vertex_name(v);
             s += " ";
         }
 

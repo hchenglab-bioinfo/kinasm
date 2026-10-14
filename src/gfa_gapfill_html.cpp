@@ -463,10 +463,8 @@ void GfaGapfill::write_html_(const std::vector<Candidate>& candidates) const {
             backbone == backbone_bp_.end() ? 0 : backbone->second, fragment.trimmed_bp,
             fragment.layout_start, fragment.reverse,
             paths_[fragment.path_id].name, fragment.sample,
-            nodes_[Vertex::get_segment_id(fragment.vertices.front())].name +
-                (Vertex::get_is_reverse(fragment.vertices.front()) ? "-" : "+"),
-            nodes_[Vertex::get_segment_id(fragment.vertices.back())].name +
-                (Vertex::get_is_reverse(fragment.vertices.back()) ? "-" : "+"),
+            vertex_name(fragment.vertices.front()),
+            vertex_name(fragment.vertices.back()),
             is_coassembly_relay(paths_[fragment.path_id].name)
         });
     }

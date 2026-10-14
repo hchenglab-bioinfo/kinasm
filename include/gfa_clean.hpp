@@ -6,13 +6,14 @@
 #include <cstdint>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 class GfaCleaner : public GfaGraph {
 public:
     struct ReadPlacement {
         uint32_t component{UINT32_MAX};
-        uint32_t contig_id{UINT32_MAX};
+        NodeId contig_id{NodeId::none()};
         std::string contig_name;
         uint32_t contig_position{0};
         bool is_reverse{false};

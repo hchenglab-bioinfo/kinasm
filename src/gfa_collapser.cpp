@@ -10,7 +10,6 @@
 #include <cstdint>
 #include <numeric>
 #include <unordered_set>
-#include <deque>
 
 // ------------------------------------------------ GFA collapser ------------------------------------------------
 static inline void append_cop_(std::vector<CIGAR::COp>& out, uint32_t len, char op) {
@@ -255,8 +254,8 @@ void GfaCollapser::normalize_homopolymer_bubbles(
     log_stream() << "Evening out tandem repeat lengths in bubbles (--repeat_norm_len) ...\n";
 
     struct Branch {
-        uint32_t vertex{UINT32_MAX};
-        uint32_t segment{UINT32_MAX};
+        Vertex vertex{Vertex::none()};
+        NodeId segment{NodeId::none()};
         std::string seq;
         std::vector<uint64_t> mask;
     };
@@ -266,14 +265,14 @@ void GfaCollapser::normalize_homopolymer_bubbles(
         std::string seq;
     };
 
-    auto trim_path = [](const std::vector<uint32_t>& path, uint32_t source, uint32_t sink) {
+    auto trim_path = [](const std::vector<Vertex>& path, Vertex source, Vertex sink) {
         size_t beg = 0;
         size_t end = path.size();
 
         if (beg < end && path[beg] == source) ++beg;
         if (beg < end && path[end - 1] == sink) --end;
 
-        return std::vector<uint32_t>(path.begin() + beg, path.begin() + end);
+        return std::vector<Vertex>(path.begin() + beg, path.begin() + end);
     };
 
     auto mask_all = [](const std::vector<uint64_t>& mask, uint32_t beg, uint32_t end) {
@@ -349,7 +348,7 @@ void GfaCollapser::normalize_homopolymer_bubbles(
 
     uint64_t clean_id = next_clean_id();
 
-    auto rename_if_needed = [&](uint32_t sid, uint32_t len) {
+    auto rename_if_needed = [&](NodeId sid, uint32_t len) {
         if (sid >= nodes_.size()) return;
 
         if (!coord_like_name(nodes_[sid].name)) return;
@@ -359,7 +358,7 @@ void GfaCollapser::normalize_homopolymer_bubbles(
         while (true) {
             std::string new_name = "clean" + std::to_string(clean_id++) + ":0-" + std::to_string(len);
 
-            if (name_to_id_map_.find(new_name) == name_to_id_map_.end()) {
+            if (node_id(new_name) == NodeId::none()) {
                 nodes_[sid].name = std::move(new_name);
                 name_to_id_map_[nodes_[sid].name] = sid;
                 return;
@@ -367,19 +366,19 @@ void GfaCollapser::normalize_homopolymer_bubbles(
         }
     };
 
-    auto build_branch = [&](const std::vector<uint32_t>& raw_path, uint32_t source, uint32_t sink, Branch& b) {
-        const std::vector<uint32_t> inner = trim_path(raw_path, source, sink);
+    auto build_branch = [&](const std::vector<Vertex>& raw_path, Vertex source, Vertex sink, Branch& b) {
+        const std::vector<Vertex> inner = trim_path(raw_path, source, sink);
 
         if (inner.size() != 1) return false;
 
         b.vertex = inner.front();
-        b.segment = NodeHandle::get_segment_id(b.vertex);
+        b.segment = b.vertex.node();
 
         if (b.segment >= nodes_.size()) return false;
         if (nodes_[b.segment].deleted || nodes_[b.segment].is_complex) return false;
         if (nodes_[b.segment].sequence.empty() || nodes_[b.segment].sequence == "*") return false;
 
-        b.seq = get_oriented_sequence(Vertex(b.vertex));
+        b.seq = get_oriented_sequence(b.vertex);
 
         if (b.seq.empty() || b.seq == "*") return false;
         if (b.seq.size() > max_path_len) return false;
@@ -459,8 +458,8 @@ void GfaCollapser::normalize_homopolymer_bubbles(
     ) {
         // const auto hits = align_short_mm2_(
         const auto hits = align_short_wfa_(
-            getNodeName(ref.segment),
-            getNodeName(query.segment),
+            node_name(ref.segment),
+            node_name(query.segment),
             ref.seq,
             query.seq
         );
@@ -639,7 +638,7 @@ void GfaCollapser::normalize_homopolymer_bubbles(
 
         const uint32_t old_len = nodes_[b.segment].length;
 
-        if (NodeHandle::get_is_reverse(b.vertex)) {
+        if (b.vertex.is_reverse()) {
             nodes_[b.segment].sequence = seqUtils::revcomp(oriented_seq);
         } else {
             nodes_[b.segment].sequence = oriented_seq;
@@ -649,7 +648,7 @@ void GfaCollapser::normalize_homopolymer_bubbles(
 
         if (nodes_[b.segment].length <= old_len) return false;
 
-        total_segment_length_ += nodes_[b.segment].length - old_len;
+        total_node_length_ += nodes_[b.segment].length - old_len;
 
         rename_if_needed(b.segment, nodes_[b.segment].length);
 
@@ -665,10 +664,10 @@ void GfaCollapser::normalize_homopolymer_bubbles(
     for (const GfaBubble::Bubble& bubble : bubbles) {
         prog.hit();
 
-        const uint32_t source = bubble.get_source();
-        const uint32_t sink = bubble.get_sink();
+        const Vertex source = bubble.get_source();
+        const Vertex sink = bubble.get_sink();
 
-        if (source == UINT32_MAX || sink == UINT32_MAX) continue;
+        if (source == Vertex::none() || sink == Vertex::none()) continue;
 
         const auto& paths = bubble.get_paths();
 
@@ -724,7 +723,7 @@ void GfaCollapser::normalize_homopolymer_bubbles(
 
             if (!new_ref_seq.empty() && new_ref_seq.size() <= max_path_len) {
                 const uint32_t old_len = static_cast<uint32_t>(tmpl.seq.size());
-                const std::string old_name = getNodeName(tmpl.segment);
+                const std::string old_name = node_name(tmpl.segment);
                 const std::string old_seq = tmpl.seq;
 
                 if (apply_oriented_seq(tmpl, new_ref_seq)) {
@@ -735,7 +734,7 @@ void GfaCollapser::normalize_homopolymer_bubbles(
                     changed_this_bubble = true;
 
                     if (DEBUG_ENABLED) {
-                        debug_stream() << "  - change: " << old_name << " -> " << getNodeName(tmpl.segment) << "\n";
+                        debug_stream() << "  - change: " << old_name << " -> " << node_name(tmpl.segment) << "\n";
                         debug_stream() << "  - cigar: " << cigar << "\n";
                         print_alignment_with_mask_(old_seq, target.seq, tmpl.mask, target.mask, cigar);
                         debug_stream() << "  - n_seq: " << new_ref_seq << "\n";
@@ -745,7 +744,7 @@ void GfaCollapser::normalize_homopolymer_bubbles(
 
             if (!new_query_seq.empty() && new_query_seq.size() <= max_path_len) {
                 const uint32_t old_len = static_cast<uint32_t>(target.seq.size());
-                const std::string old_name = getNodeName(target.segment);
+                const std::string old_name = node_name(target.segment);
                 const std::string old_seq = target.seq;
 
                 if (apply_oriented_seq(target, new_query_seq)) {
@@ -756,7 +755,7 @@ void GfaCollapser::normalize_homopolymer_bubbles(
                     changed_this_bubble = true;
 
                     if (DEBUG_ENABLED) {
-                        debug_stream() << "  - change: " << old_name << " -> " << getNodeName(target.segment) << "\n";
+                        debug_stream() << "  - change: " << old_name << " -> " << node_name(target.segment) << "\n";
                         debug_stream() << "  - cigar: " << cigar << "\n";
                         print_alignment_with_mask_(tmpl.seq, old_seq, tmpl.mask, target.mask, cigar);
                         debug_stream() << "  - n_seq: " << new_query_seq << "\n";
@@ -775,7 +774,7 @@ void GfaCollapser::normalize_homopolymer_bubbles(
     }
 
     if (extended_nodes > 0) {
-        rebuild_after_edits();
+        rebuild_after_edits_();
     }
 
     log_stream() << "  - Bubbles evened out: " << normalized_bubbles << "\n";
@@ -785,46 +784,48 @@ void GfaCollapser::normalize_homopolymer_bubbles(
 
 
 /* -------------------------------------------- collapse unitigs -------------------------------------------- */
+// The linear chain through start (one arc out, one arc in, same samples); false for a lone vertex or an isolated cycle
 bool GfaCollapser::try_build_chain_(
-    uint32_t start,
-    std::vector<uint32_t>& chain,
+    Vertex start,
+    std::vector<Vertex>& chain,
     std::vector<size_t>& edge_idx_seq
 ) {
     chain.clear();
     edge_idx_seq.clear();
 
-    uint32_t head = start;
+    Vertex head = start;
 
     for (;;) {
-        auto in_idxs = getArcsIdxToVertex(head, true);
+        auto in_idxs = in_arc_ids_(head, true);
         if (in_idxs.size() != 1) break;
 
         const GfaArc& in_e = arcs_[in_idxs[0]];
-        const uint32_t pred = in_e.get_source_vertex_id();
+        const Vertex pred = in_e.source;
 
-        if (getArcsIdxFromVertex(pred, true).size() != 1) break;
-        if (!same_vertex_sample(pred, head)) break;
+        if (out_arc_ids_(pred, true).size() != 1) break;
+        if (!same_node_sample(pred.node(), head.node())) break;
 
         head = pred;
+        if (head == start) return false;
     }
 
     chain.push_back(head);
-    uint32_t cur = head;
+    Vertex cur = head;
 
     while (true) {
-        auto out_idxs = getArcsIdxFromVertex(cur, true);
+        auto out_idxs = out_arc_ids_(cur, true);
         if (out_idxs.size() != 1) break;
 
         const GfaArc& arc = arcs_[out_idxs[0]];
-        const uint32_t w = arc.get_target_vertex_id();
+        const Vertex w = arc.target;
 
-        if (getArcsIdxToVertex(w, true).size() != 1) break;
-        if (!same_vertex_sample(cur, w)) break;
+        if (in_arc_ids_(w, true).size() != 1) break;
+        if (!same_node_sample(cur.node(), w.node())) break;
 
         edge_idx_seq.push_back(out_idxs[0]);
         chain.push_back(w);
 
-        if (getArcsIdxFromVertex(w, true).size() != 1) break;
+        if (out_arc_ids_(w, true).size() != 1) break;
 
         cur = w;
     }
@@ -837,7 +838,7 @@ void GfaCollapser::merge_linear_chains() {
 
     bool has_overlap = false;
     for (const auto& a : arcs_) {
-        if (a.get_del()) continue;
+        if (a.deleted) continue;
         if ((a.ov != INT32_MAX && a.ov > 0) || (a.ow != INT32_MAX && a.ow > 0)) {
             has_overlap = true;
             break;
@@ -860,65 +861,64 @@ void GfaCollapser::merge_linear_chains() {
     struct Pending {
         std::string new_name;
         std::string merged_seq;
-        std::vector<uint32_t> chain_vtx;
+        std::vector<Vertex>   chain_vtx;
         std::vector<size_t>   edge_idx_seq;
         std::vector<uint32_t> sample_ids;
-        std::vector<uint32_t> in_src_vs;
+        std::vector<Vertex>   in_src_vs;
         std::vector<size_t>   in_del_idxs;
-        std::vector<uint32_t> out_dst_ws;
+        std::vector<Vertex>   out_dst_ws;
         std::vector<size_t>   out_del_idxs;
-        uint32_t head_forward = UINT32_MAX;
-        uint32_t tail_forward = UINT32_MAX;
+        Vertex head = Vertex::none();
+        Vertex tail = Vertex::none();
     };
 
     std::vector<Pending> pendings;
     pendings.reserve(1024);
 
-    auto outdeg = [&](uint32_t v){ return getArcsIdxFromVertex(v).size(); };
-    auto indeg  = [&](uint32_t v){ return getArcsIdxToVertex(v).size(); };
+    auto outdeg = [&](Vertex v){ return std::ranges::distance(out_arcs(v)); };
 
     // 2. Traverse all segments and collect candidate chains by "true chain head"
     for (uint32_t seg_id = 0; seg_id < nodes_.size(); ++seg_id) {
         prog.hit();
         if (used[seg_id] || nodes_[seg_id].deleted) continue;
 
-        uint32_t vf = (seg_id << 1) | 0;
-        uint32_t vr = vf ^ 1;
+        Vertex vf = NodeId(seg_id).forward();
+        Vertex vr = vf.flip();
 
-        std::vector<uint32_t> candidates;
+        std::vector<Vertex> candidates;
         if (outdeg(vf) == 1) candidates.push_back(vf);
         if (outdeg(vr) == 1) candidates.push_back(vr);
         if (candidates.empty()) continue;
 
-        std::vector<uint32_t> chain;
-        std::vector<size_t>   edge_idx_seq;
+        std::vector<Vertex> chain;
+        std::vector<size_t> edge_idx_seq;
         bool built = false;
-        for (uint32_t cand : candidates) {
+        for (Vertex cand : candidates) {
             if (try_build_chain_(cand, chain, edge_idx_seq)) { built = true; break; }
         }
         if (!built) continue;
 
         bool conflict = false;
-        for (uint32_t vtx : chain) {
-            uint32_t sid = NodeHandle::get_segment_id(vtx);
+        for (Vertex vtx : chain) {
+            NodeId sid = vtx.node();
             if (sid < used.size() && (used[sid] || nodes_[sid].deleted) || nodes_[sid].is_complex) { conflict = true; break; }
         }
         if (conflict) continue;
 
-        std::string merged = get_oriented_sequence(Vertex(chain.front()));
+        std::string merged = get_oriented_sequence(chain.front());
         for (size_t i = 0; i < edge_idx_seq.size(); ++i) {
             const GfaArc& a = arcs_[edge_idx_seq[i]];
-            uint32_t w = a.get_target_vertex_id();
-            std::string wseq = get_oriented_sequence(Vertex(w));
+            Vertex w = a.target;
+            std::string wseq = get_oriented_sequence(w);
             uint32_t ow = (a.ow == INT32_MAX ? 0u : (uint32_t)std::max(0, a.ow));
             if (ow < wseq.size()) merged.append(wseq.begin() + ow, wseq.end());
         }
 
         std::vector<std::string> oriented_parts;
         oriented_parts.reserve(chain.size());
-        for (uint32_t vtx : chain) {
-            uint32_t sid = NodeHandle::get_segment_id(vtx);
-            bool  is_rev = NodeHandle::get_is_reverse(vtx);
+        for (Vertex vtx : chain) {
+            NodeId sid = vtx.node();
+            bool  is_rev = vtx.is_reverse();
             std::string base = nodes_[sid].name;
             if (is_rev) base = namer.force_name_dir(base, is_rev);
             oriented_parts.push_back(base);
@@ -927,8 +927,8 @@ void GfaCollapser::merge_linear_chains() {
 
         // sample IDs
         std::vector<uint32_t> merged_sample_ids;
-        for (uint32_t vtx : chain) {
-            uint32_t sid = NodeHandle::get_segment_id(vtx);
+        for (Vertex vtx : chain) {
+            NodeId sid = vtx.node();
             if (sid < nodes_.size()) {
                 merge_sample_ids_into(merged_sample_ids, nodes_[sid].sample_ids);
             }
@@ -941,25 +941,21 @@ void GfaCollapser::merge_linear_chains() {
         P.edge_idx_seq = edge_idx_seq;
         P.sample_ids = std::move(merged_sample_ids);
 
-        // Record head/tail forward vertices
-        P.head_forward = chain.front();
-        P.tail_forward = chain.back();
+        // Record head/tail vertices
+        P.head = chain.front();
+        P.tail = chain.back();
 
-        for (size_t ei : getArcsIdxToVertex(P.head_forward)) {
-            const auto &e = arcs_[ei];
-            if (e.get_del()) continue;
-            P.in_src_vs.push_back(e.get_source_vertex_id());
+        for (size_t ei : in_arc_ids_(P.head)) {
+            P.in_src_vs.push_back(arcs_[ei].source);
             P.in_del_idxs.push_back(ei);
         }
-        for (size_t ei : getArcsIdxFromVertex(P.tail_forward)) {
-            const auto &e = arcs_[ei];
-            if (e.get_del()) continue;
-            P.out_dst_ws.push_back(e.get_target_vertex_id());
+        for (size_t ei : out_arc_ids_(P.tail)) {
+            P.out_dst_ws.push_back(arcs_[ei].target);
             P.out_del_idxs.push_back(ei);
         }
 
-        for (uint32_t vtx : P.chain_vtx) {
-            uint32_t sid = NodeHandle::get_segment_id(vtx);
+        for (Vertex vtx : P.chain_vtx) {
+            NodeId sid = vtx.node();
             if (sid < used.size()) used[sid] = 1;
         }
         pendings.emplace_back(std::move(P));
@@ -967,105 +963,100 @@ void GfaCollapser::merge_linear_chains() {
     }
 
     // First create all new segments and establish the mapping from "old endpoints -> new vertices"
-    std::vector<uint32_t> new_vertices; new_vertices.reserve(pendings.size());
+    std::vector<Vertex> new_vertices; new_vertices.reserve(pendings.size());
     // Mapping: the "head/tail (directed vertex)" of a chain -> the new_vertex after merging
-    std::unordered_map<uint32_t,uint32_t> bound2new; bound2new.reserve(pendings.size()*2);
+    std::unordered_map<Vertex, Vertex> bound2new; bound2new.reserve(pendings.size()*2);
 
     // Add all new segments
     for (auto &P : pendings) {
-        uint32_t new_seg_id = add_segment(P.new_name, P.merged_seq, true, P.sample_ids);
-        for (uint32_t vtx : P.chain_vtx) {
-            const uint32_t sid = NodeHandle::get_segment_id(vtx);
+        NodeId new_seg_id = add_node_(P.new_name, P.merged_seq, P.sample_ids);
+        for (Vertex vtx : P.chain_vtx) {
+            const NodeId sid = vtx.node();
             merge_variant_tags_into(nodes_[new_seg_id].aux, nodes_[sid].aux);
         }
-        uint32_t new_vertex = (new_seg_id << 1) | 0;
+        Vertex new_vertex = new_seg_id.forward();
         new_vertices.push_back(new_vertex);
     }
     // Build head/tail to new_vertex maps
     for (size_t i = 0; i < pendings.size(); ++i) {
-        bound2new[pendings[i].head_forward] = new_vertices[i];
-        bound2new[pendings[i].tail_forward] = new_vertices[i];
-        auto head_rev = pendings[i].head_forward ^ 1;
-        auto tail_rev = pendings[i].tail_forward ^ 1;
-        bound2new[head_rev] = new_vertices[i] ^ 1;
-        bound2new[tail_rev] = new_vertices[i] ^ 1;
+        bound2new[pendings[i].head] = new_vertices[i];
+        bound2new[pendings[i].tail] = new_vertices[i];
+        auto head_rev = pendings[i].head.flip();
+        auto tail_rev = pendings[i].tail.flip();
+        bound2new[head_rev] = new_vertices[i].flip();
+        bound2new[tail_rev] = new_vertices[i].flip();
     }
 
-    std::unordered_map<uint32_t, uint32_t> path_replacements;
+    std::unordered_map<Vertex, Vertex> path_replacements;
     path_replacements.reserve(nodes_merged_num * 2);
     for (size_t i = 0; i < pendings.size(); ++i) {
-        for (uint32_t vertex : pendings[i].chain_vtx) {
+        for (Vertex vertex : pendings[i].chain_vtx) {
             path_replacements[vertex] = new_vertices[i];
-            path_replacements[vertex ^ 1u] = new_vertices[i] ^ 1u;
+            path_replacements[vertex.flip()] = new_vertices[i].flip();
         }
     }
     for (GfaPath& path : paths_) {
-        std::vector<PathSegment> rewritten;
-        rewritten.reserve(path.segments.size());
-        for (const PathSegment& segment : path.segments) {
-            uint32_t vertex = Vertex::make_vertex(static_cast<uint32_t>(segment.node_id), segment.is_reverse);
+        std::vector<Vertex> rewritten;
+        rewritten.reserve(path.vertices.size());
+        for (Vertex vertex : path.vertices) {
             const auto found = path_replacements.find(vertex);
             if (found != path_replacements.end()) vertex = found->second;
-            const PathSegment mapped{Vertex::get_segment_id(vertex), Vertex::get_is_reverse(vertex)};
-            if (!rewritten.empty() && rewritten.back().node_id == mapped.node_id && rewritten.back().is_reverse == mapped.is_reverse) continue;
-            rewritten.push_back(mapped);
+            if (!rewritten.empty() && rewritten.back() == vertex) continue;
+            rewritten.push_back(vertex);
         }
-        path.segments.swap(rewritten);
+        path.vertices.swap(rewritten);
     }
 
-    auto enc = [](uint32_t s, uint32_t t) -> uint64_t {
-        return (uint64_t(s) << 32) | t;
-    };
     std::unordered_set<uint64_t> edge_seen;
     edge_seen.reserve(pendings.size() * 8);
 
     // Reconnect
     for (size_t i = 0; i < pendings.size(); ++i) {
         auto &P = pendings[i];
-        uint32_t newv = new_vertices[i];
+        Vertex newv = new_vertices[i];
 
         // v -> newv
-        for (uint32_t v : P.in_src_vs) {
-            uint32_t src = v;
+        for (Vertex v : P.in_src_vs) {
+            Vertex src = v;
             auto it = bound2new.find(v);
             if (it != bound2new.end()) src = it->second;
 
             if (src == newv) continue;  // avoid self-loop
-            uint64_t k = enc(src, newv);
+            uint64_t k = arc_key(src, newv);
             if (edge_seen.insert(k).second) {  // deduplicate
-                add_arc(src, newv, 0, 0, -1, /*comp=*/false);
+                add_arc_(src, newv, 0, 0);
             }
         }
 
         // newv -> w
-        for (uint32_t w : P.out_dst_ws) {
-            uint32_t dst = w;
+        for (Vertex w : P.out_dst_ws) {
+            Vertex dst = w;
             auto it = bound2new.find(w);
             if (it != bound2new.end()) dst = it->second;
 
             if (dst == newv) continue;  // avoid self-loop
-            uint64_t k = enc(newv, dst);
+            uint64_t k = arc_key(newv, dst);
             if (edge_seen.insert(k).second) {  // deduplicate
-                add_arc(newv, dst, 0, 0, -1, /*comp=*/false);
+                add_arc_(newv, dst, 0, 0);
             }
         }
 
         // Mark old edges for deletion
-        for (size_t ei : P.in_del_idxs)   if (ei < arcs_.size()) arcs_[ei].set_del(true);
-        for (size_t ei : P.out_del_idxs)  if (ei < arcs_.size()) arcs_[ei].set_del(true);
-        for (size_t ei : P.edge_idx_seq)  if (ei < arcs_.size()) arcs_[ei].set_del(true);
+        for (size_t ei : P.in_del_idxs)  arcs_[ei].deleted = true;
+        for (size_t ei : P.out_del_idxs) arcs_[ei].deleted = true;
+        for (size_t ei : P.edge_idx_seq) arcs_[ei].deleted = true;
     }
 
     for (auto &P : pendings) {
         if (P.chain_vtx.size() >= 2) {
-            for (uint32_t vtx : P.chain_vtx) {
-                uint32_t sid = NodeHandle::get_segment_id(vtx);
-                delete_segment(sid);
+            for (Vertex vtx : P.chain_vtx) {
+                NodeId sid = vtx.node();
+                delete_node_(sid);
             }
         }
     }
 
-    rebuild_after_edits();
+    rebuild_after_edits_();
     log_stream() << "  - Nodes merged: " << nodes_merged_num << "\n" << "\n";
 }
 
@@ -1109,36 +1100,36 @@ void GfaCollapser::filter_short_homologous_alignments_(
 }
 
 std::vector<GfaCollapser::BubbleAlignment> GfaCollapser::align_subpaths_(
-    const std::vector<uint32_t>& subA,
-    const std::vector<uint32_t>& subB,
+    const std::vector<Vertex>& subA,
+    const std::vector<Vertex>& subB,
     const path_pair_split::Span& spanA,
     const path_pair_split::Span& spanB
 ) {
     // ------------------------------------------------ Structure ------------------------------------------------
     struct Piece {
-        uint32_t vtx = 0;
+        Vertex   vtx;
         uint32_t cb = 0, ce = 0; // concat coords in sliced sequence
         uint32_t ob = 0, oe = 0; // oriented node coords
     };
 
     // ------------------------------------------------ Helper functions ------------------------------------------------
-    auto len_of = [this](uint32_t v) {
-        return getNodeLength(NodeHandle::get_segment_id(v));
+    auto len_of = [this](Vertex v) {
+        return node_length(v.node());
     };
-    auto rev_of = [](uint32_t v) {
-        return NodeHandle::get_is_reverse(v);
+    auto rev_of = [](Vertex v) {
+        return v.is_reverse();
     };
 
-    auto build = [&](const std::vector<uint32_t>& path, const path_pair_split::Span& span, std::string& seq, std::vector<Piece>& pieces) -> bool {
+    auto build = [&](const std::vector<Vertex>& path, const path_pair_split::Span& span, std::string& seq, std::vector<Piece>& pieces) -> bool {
         seq.clear();
         pieces.clear();
         if (path.empty()) return false;
 
-        auto overlap_of = [this](uint32_t v, uint32_t w) {
-            return get_edge_ow(v, w);
+        auto overlap_of = [this](Vertex v, Vertex w) {
+            return get_arc_ow(v, w);
         };
 
-        path_pair_split::PathLayout<uint32_t, decltype(len_of), decltype(rev_of), decltype(overlap_of)> layout(path, len_of, rev_of, overlap_of);
+        path_pair_split::PathLayout<Vertex, decltype(len_of), decltype(rev_of), decltype(overlap_of)> layout(path, len_of, rev_of, overlap_of);
 
         uint32_t cur = layout.abs(span.beg);
         const uint32_t end = layout.abs(span.end);
@@ -1148,16 +1139,16 @@ std::vector<GfaCollapser::BubbleAlignment> GfaCollapser::align_subpaths_(
             auto p = layout.pos(cur);
             if (p.node >= path.size()) break;
 
-            uint32_t vtx = path[p.node];
-            uint32_t sid = NodeHandle::get_segment_id(vtx);
-            uint32_t L = getNodeLength(sid);
+            Vertex vtx = path[p.node];
+            NodeId sid = vtx.node();
+            uint32_t L = node_length(sid);
 
             uint32_t ob = p.off;
             const uint32_t take = ob < L ? std::min<uint32_t>(L - ob, end - cur) : 0;
             const uint32_t oe = ob + take;
 
             if (ob < oe) {
-                std::string s = get_oriented_sequence(Vertex(vtx));
+                std::string s = get_oriented_sequence(vtx);
                 if (s.empty() || s == "*" || oe > s.size()) {
                     seq.clear();
                     pieces.clear();
@@ -1213,13 +1204,13 @@ std::vector<GfaCollapser::BubbleAlignment> GfaCollapser::align_subpaths_(
                 return;
             }
 
-            uint32_t sid_a = NodeHandle::get_segment_id(x.vtx);
-            uint32_t sid_b = NodeHandle::get_segment_id(y.vtx);
-            uint32_t len_a = getNodeLength(sid_a);
-            uint32_t len_b = getNodeLength(sid_b);
+            NodeId sid_a = x.vtx.node();
+            NodeId sid_b = y.vtx.node();
+            uint32_t len_a = node_length(sid_a);
+            uint32_t len_b = node_length(sid_b);
 
             // If either of the two segments is complex, ignore the alignment result (2026-06-21, 0.1.3-r12)
-            if (getNodeComplex(sid_a) || getNodeComplex(sid_b)) {
+            if (node_is_complex(sid_a) || node_is_complex(sid_b)) {
                 ops.clear();
                 started = false;
                 ba = pa;
@@ -1232,8 +1223,8 @@ std::vector<GfaCollapser::BubbleAlignment> GfaCollapser::align_subpaths_(
                 std::vector<std::string> roots_a;
                 std::vector<std::string> roots_b;
 
-                gfaName::collect_roots_from_name(getNodeName(sid_a), roots_a);
-                gfaName::collect_roots_from_name(getNodeName(sid_b), roots_b);
+                gfaName::collect_roots_from_name(node_name(sid_a), roots_a);
+                gfaName::collect_roots_from_name(node_name(sid_b), roots_b);
 
                 if (gfaName::roots_intersect(roots_a, roots_b)) {
                     ops.clear();
@@ -1258,7 +1249,7 @@ std::vector<GfaCollapser::BubbleAlignment> GfaCollapser::align_subpaths_(
             }
 
             uint32_t fa0, fa1, fb0, fb1;
-            if (NodeHandle::get_is_reverse(x.vtx)) {
+            if (x.vtx.is_reverse()) {
                 fa0 = len_a - oa1;
                 fa1 = len_a - oa0;
             } else {
@@ -1266,7 +1257,7 @@ std::vector<GfaCollapser::BubbleAlignment> GfaCollapser::align_subpaths_(
                 fa1 = oa1;
             }
 
-            if (NodeHandle::get_is_reverse(y.vtx)) {
+            if (y.vtx.is_reverse()) {
                 fb0 = len_b - ob1;
                 fb1 = len_b - ob0;
             } else {
@@ -1275,8 +1266,8 @@ std::vector<GfaCollapser::BubbleAlignment> GfaCollapser::align_subpaths_(
             }
 
             out.emplace_back(
-                getNodeName(sid_a),
-                getNodeName(sid_b),
+                node_name(sid_a),
+                node_name(sid_b),
                 fa0, fa1,
                 fb0, fb1,
                 x.vtx, y.vtx,
@@ -1362,11 +1353,11 @@ std::vector<GfaCollapser::BubbleAlignment> GfaCollapser::align_subpaths_(
     std::string name_a, name_b;
     for (const auto& p : piecesA) {
         if (!name_a.empty()) name_a += ";";
-        name_a += getNodeName(NodeHandle::get_segment_id(p.vtx));
+        name_a += node_name(p.vtx.node());
     }
     for (const auto& p : piecesB) {
         if (!name_b.empty()) name_b += ";";
-        name_b += getNodeName(NodeHandle::get_segment_id(p.vtx));
+        name_b += node_name(p.vtx.node());
     }
 
     if (seq_a.size() <= k_w_max || seq_b.size() <= k_w_max) {
@@ -1384,8 +1375,8 @@ std::vector<GfaCollapser::BubbleAlignment> GfaCollapser::align_subpaths_(
     }
 
     auto big = align_and_pack_(
-        (NodeHandle::get_segment_id(piecesA.front().vtx) << 1) | 0u,
-        (NodeHandle::get_segment_id(piecesB.front().vtx) << 1) | 0u,
+        piecesA.front().vtx.node().forward(),
+        piecesB.front().vtx.node().forward(),
         name_a, name_b,
         seq_a, seq_b,
         0, static_cast<uint32_t>(seq_a.size()),
@@ -1409,7 +1400,7 @@ std::vector<GfaCollapser::BubbleAlignment> GfaCollapser::align_subpaths_(
         std::remove_if(
             outs.begin(), outs.end(),
             [](const BubbleAlignment& aln) {
-                return NodeHandle::get_segment_id(aln.v_a) == NodeHandle::get_segment_id(aln.v_b);
+                return aln.v_a.node() == aln.v_b.node();
             }
         ),
         outs.end()
@@ -1422,8 +1413,8 @@ std::vector<GfaCollapser::BubbleAlignment> GfaCollapser::align_subpaths_(
             uint32_t db_beg = out.beg_b;
             uint32_t db_end = out.end_b;
 
-            if (NodeHandle::get_is_reverse(out.v_a)) { std::swap(da_beg, da_end); }
-            if (NodeHandle::get_is_reverse(out.v_b)) { std::swap(db_beg, db_end); }
+            if (out.v_a.is_reverse()) { std::swap(da_beg, da_end); }
+            if (out.v_b.is_reverse()) { std::swap(db_beg, db_end); }
 
             debug_stream() << "        - " << out.name_a << " vs " << out.name_b << " | " << da_beg << "-" << da_end << " vs " << db_beg << "-" << db_end << " | " << CIGAR::pack(out.ops) << "\n";
         }
@@ -1433,7 +1424,7 @@ std::vector<GfaCollapser::BubbleAlignment> GfaCollapser::align_subpaths_(
 }
 
 std::vector<GfaCollapser::BubbleAlignment> GfaCollapser::align_paths_(
-    const std::vector<std::vector<uint32_t>>& paths, 
+    const std::vector<std::vector<Vertex>>& paths,
     const std::vector<uint32_t>& clusters,
     GfaBubble::Type path_type,
     const bool skip_same_start,
@@ -1441,20 +1432,20 @@ std::vector<GfaCollapser::BubbleAlignment> GfaCollapser::align_paths_(
     uint32_t idx
 ) {
     // ------------------------------------------------ Helper functions ------------------------------------------------
-    auto name_of = [this](uint32_t v) {
-        return getNodeName(NodeHandle::get_segment_id(v));
+    auto name_of = [this](Vertex v) {
+        return node_name(v.node());
     };
-    auto len_of = [this](uint32_t v) {
-        return getNodeLength(NodeHandle::get_segment_id(v));
+    auto len_of = [this](Vertex v) {
+        return node_length(v.node());
     };
-    auto rev_of = [](uint32_t v) {
-        return NodeHandle::get_is_reverse(v);
+    auto rev_of = [](Vertex v) {
+        return v.is_reverse();
     };
-    auto overlap_of = [this](uint32_t v, uint32_t w) {
-        return get_edge_ow(v, w);
+    auto overlap_of = [this](Vertex v, Vertex w) {
+        return get_arc_ow(v, w);
     };
 
-    auto path_len = [&](const std::vector<uint32_t>& p) -> uint64_t {
+    auto path_len = [&](const std::vector<Vertex>& p) -> uint64_t {
         uint64_t L = 0;
         for (size_t i = 0; i < p.size(); ++i) {
             uint32_t x = len_of(p[i]);
@@ -1467,10 +1458,6 @@ std::vector<GfaCollapser::BubbleAlignment> GfaCollapser::align_paths_(
         return L;
     };
 
-    auto pair_key = [](uint32_t a, uint32_t b) -> uint64_t {
-        return (uint64_t(a) << 32) | uint64_t(b);
-    };
-
     auto pick_longest = [&](const std::vector<size_t>& xs, const std::vector<uint64_t>& lens) -> size_t {
         size_t best = xs.front();
         for (size_t x : xs) {
@@ -1481,8 +1468,8 @@ std::vector<GfaCollapser::BubbleAlignment> GfaCollapser::align_paths_(
 
     // ------------------------------------------------ Structure ------------------------------------------------
     struct ComparedSpan {
-        uint32_t v_a = 0;
-        uint32_t v_b = 0;
+        Vertex   v_a;
+        Vertex   v_b;
         uint32_t beg_a = UINT32_MAX;
         uint32_t end_a = 0;
         uint32_t beg_b = UINT32_MAX;
@@ -1501,12 +1488,12 @@ std::vector<GfaCollapser::BubbleAlignment> GfaCollapser::align_paths_(
     for (size_t i = 0; i < paths.size(); ++i) {
         if (paths[i].empty()) continue;
 
-        const std::vector<uint32_t> comparable = GfaBubble::GfaBubbleFinder::trim_path_cluster_anchors(paths[i], path_type);
+        const std::vector<Vertex> comparable = GfaBubble::GfaBubbleFinder::trim_path_cluster_anchors(paths[i], path_type);
         if (comparable.empty()) continue;
 
         const bool all_complex = std::all_of(
             comparable.begin(), comparable.end(),
-            [this](uint32_t v) { return getNodeComplex(NodeHandle::get_segment_id(v)); }
+            [this](Vertex v) { return node_is_complex(v.node()); }
         );
         if (all_complex) continue;
 
@@ -1524,7 +1511,7 @@ std::vector<GfaCollapser::BubbleAlignment> GfaCollapser::align_paths_(
         if (pathA.empty() || pathB.empty()) return false;
         if (skip_same_start && pathA[0] == pathB[0]) return false;
 
-        std::vector<path_pair_split::SplitTask<uint32_t>> tasks;
+        std::vector<path_pair_split::SplitTask<Vertex>> tasks;
 
         tasks = path_pair_split::split_path_pair(
             pathA, pathB,
@@ -1557,7 +1544,7 @@ std::vector<GfaCollapser::BubbleAlignment> GfaCollapser::align_paths_(
         bool produced = false;
 
         for (const auto& t : tasks) {
-            if (t.type == path_pair_split::SplitTask<uint32_t>::Type::ComparedAnchor) {
+            if (t.type == path_pair_split::SplitTask<Vertex>::Type::ComparedAnchor) {
                 continue;
             }
 
@@ -1567,7 +1554,7 @@ std::vector<GfaCollapser::BubbleAlignment> GfaCollapser::align_paths_(
             for (auto& aln : alns) {
                 if (!CIGAR::has_match(aln.ops)) continue;
 
-                const uint64_t key = pair_key(aln.v_a, aln.v_b);
+                const uint64_t key = arc_key(aln.v_a, aln.v_b);
                 auto& s = compared_spans[key];
 
                 if (s.beg_a == UINT32_MAX) {
@@ -1591,8 +1578,8 @@ std::vector<GfaCollapser::BubbleAlignment> GfaCollapser::align_paths_(
                 const ComparedSpan& s = kv.second;
                 if (s.beg_a >= s.end_a || s.beg_b >= s.end_b) continue;
 
-                const std::string& name_a = getNodeName(NodeHandle::get_segment_id(s.v_a));
-                const std::string& name_b = getNodeName(NodeHandle::get_segment_id(s.v_b));
+                const std::string& name_a = node_name(s.v_a.node());
+                const std::string& name_b = node_name(s.v_b.node());
                 if (name_a == name_b) continue;
 
                 compared.add(name_a, s.beg_a, s.end_a, name_b, s.beg_b, s.end_b);
@@ -1681,76 +1668,6 @@ std::vector<GfaCollapser::BubbleAlignment> GfaCollapser::align_paths_(
     return outs;
 }
 
-std::vector<uint32_t> GfaCollapser::collect_candidate_region_(
-    const std::vector<std::vector<uint32_t>>& paths
-) const {
-    std::unordered_set<uint32_t> region;
-    size_t path_vertices = 0;
-    for (const auto& path : paths) path_vertices += path.size();
-    region.reserve(path_vertices * 2 + 1);
-
-    std::unordered_map<uint32_t, CandidateTopoSpan_> spans;
-    spans.reserve(paths.size() + 1);
-
-    for (const auto& path : paths) {
-        for (uint32_t vertex : path) {
-            const uint32_t sid = NodeHandle::get_segment_id(vertex);
-            if (sid >= nodes_.size() || nodes_[sid].deleted) continue;
-            region.insert(vertex);
-
-            if (sid >= segment_components_.size() || vertex >= topo_index_.size()) continue;
-            const uint32_t component = segment_components_[sid];
-            const uint32_t rank = topo_index_[vertex].topo_rank;
-            if (component == UINT32_MAX || rank == UINT32_MAX) continue;
-
-            CandidateTopoSpan_& span = spans[component];
-            span.component = component;
-            span.begin = std::min(span.begin, rank);
-            span.end = std::max(span.end, rank);
-        }
-    }
-
-    if (spans.empty()) {
-        std::vector<uint32_t> result(region.begin(), region.end());
-        std::sort(result.begin(), result.end());
-        return result;
-    }
-
-    std::deque<uint32_t> queue(region.begin(), region.end());
-    while (!queue.empty()) {
-        const uint32_t vertex = queue.front();
-        queue.pop_front();
-        if (vertex >= arc_indexs_.size()) continue;
-
-        const uint64_t packed = arc_indexs_[vertex];
-        const size_t arc_begin = packed >> 32;
-        const uint32_t arc_count = static_cast<uint32_t>(packed);
-        for (uint32_t i = 0; i < arc_count; ++i) {
-            const GfaArc& arc = arcs_[arc_begin + i];
-            if (arc.get_del()) continue;
-
-            const uint32_t next = arc.get_target_vertex_id();
-            const uint32_t sid = NodeHandle::get_segment_id(next);
-            if (sid >= nodes_.size() || nodes_[sid].deleted) continue;
-            if (sid >= segment_components_.size() || next >= topo_index_.size()) continue;
-
-            const uint32_t component = segment_components_[sid];
-            const auto span_it = spans.find(component);
-            if (span_it == spans.end()) continue;
-
-            const uint32_t rank = topo_index_[next].topo_rank;
-            const CandidateTopoSpan_& span = span_it->second;
-            if (rank == UINT32_MAX || rank < span.begin || rank > span.end) continue;
-
-            if (region.insert(next).second) queue.push_back(next);
-        }
-    }
-
-    std::vector<uint32_t> result(region.begin(), region.end());
-    std::sort(result.begin(), result.end());
-    return result;
-}
-
 std::vector<GfaCollapser::AlignmentCandidate_> GfaCollapser::build_alignment_candidates_(
     const std::vector<GfaBubble::Bubble>& bubbles,
     const std::vector<GfaBubble::HomologousPath>& homologous_paths
@@ -1767,28 +1684,17 @@ std::vector<GfaCollapser::AlignmentCandidate_> GfaCollapser::build_alignment_can
         candidate.source_index = source;
         candidate.type = GfaBubble::Type::Normal;
         candidate.idx = idx++;
-        candidate.input_paths = static_cast<uint32_t>(paths.size());
 
-        std::unordered_map<uint32_t, CandidateTopoSpan_> spans;
-        std::unordered_set<uint32_t> segments;
+        std::unordered_set<NodeId> segments;
         for (const auto& path : paths) {
             for (size_t pos = 0; pos < path.size(); ++pos) {
-                const uint32_t vertex = path[pos];
-                const uint32_t sid = NodeHandle::get_segment_id(vertex);
+                const NodeId sid = path[pos].node();
                 if (sid >= nodes_.size() || nodes_[sid].deleted) continue;
                 if (segments.insert(sid).second) candidate.priority += nodes_[sid].length;
 
                 // Shared source/sink boundaries must not join adjacent bubbles.
                 if (pos == 0 || pos + 1 == path.size()) continue;
                 candidate.conflict_nodes.push_back(sid);
-
-                uint32_t component = sid < segment_components_.size() ? segment_components_[sid] : sid;
-                if (component == UINT32_MAX) component = sid;
-                const uint32_t rank = vertex < topo_index_.size() && topo_index_[vertex].topo_rank != UINT32_MAX ? topo_index_[vertex].topo_rank : sid;
-                auto& span = spans[component];
-                span.component = component;
-                span.begin = std::min(span.begin, rank);
-                span.end = std::max(span.end, rank);
             }
         }
         std::sort(candidate.conflict_nodes.begin(), candidate.conflict_nodes.end());
@@ -1796,8 +1702,6 @@ std::vector<GfaCollapser::AlignmentCandidate_> GfaCollapser::build_alignment_can
             std::unique(candidate.conflict_nodes.begin(), candidate.conflict_nodes.end()),
             candidate.conflict_nodes.end()
         );
-        for (const auto& item : spans) candidate.spans.push_back(item.second);
-        if (candidate.spans.size() == 1) candidate.region_vertices = collect_candidate_region_(paths);  // only one-component candidates are checked for local complexity
         candidates.push_back(std::move(candidate));
     }
 
@@ -1811,14 +1715,11 @@ std::vector<GfaCollapser::AlignmentCandidate_> GfaCollapser::build_alignment_can
         candidate.type = homologous_paths[source].type;
         candidate.skip_same_start = candidate.type == GfaBubble::Type::DiffSource;
         candidate.idx = idx++;
-        candidate.input_paths = static_cast<uint32_t>(paths.size());
 
-        std::unordered_map<uint32_t, CandidateTopoSpan_> spans;
-        std::unordered_set<uint32_t> segments;
+        std::unordered_set<NodeId> segments;
         for (const auto& path : paths) {
             for (size_t pos = 0; pos < path.size(); ++pos) {
-                const Vertex vertex = path[pos];
-                const uint32_t sid = vertex.segment_id();
+                const NodeId sid = path[pos].node();
                 if (sid >= nodes_.size() || nodes_[sid].deleted) continue;
                 if (segments.insert(sid).second) candidate.priority += nodes_[sid].length;
 
@@ -1826,15 +1727,6 @@ std::vector<GfaCollapser::AlignmentCandidate_> GfaCollapser::build_alignment_can
                 // no shared boundary, so all their nodes define conflicts.
                 if (candidate.type == GfaBubble::Type::SameSource && pos == 0) continue;
                 candidate.conflict_nodes.push_back(sid);
-
-                uint32_t component = sid < segment_components_.size() ? segment_components_[sid] : sid;
-                if (component == UINT32_MAX) component = sid;
-                const uint32_t vid = vertex.vertex_id();
-                const uint32_t rank = vid < topo_index_.size() && topo_index_[vid].topo_rank != UINT32_MAX ? topo_index_[vid].topo_rank : sid;
-                auto& span = spans[component];
-                span.component = component;
-                span.begin = std::min(span.begin, rank);
-                span.end = std::max(span.end, rank);
             }
         }
         std::sort(candidate.conflict_nodes.begin(), candidate.conflict_nodes.end());
@@ -1842,8 +1734,6 @@ std::vector<GfaCollapser::AlignmentCandidate_> GfaCollapser::build_alignment_can
             std::unique(candidate.conflict_nodes.begin(), candidate.conflict_nodes.end()),
             candidate.conflict_nodes.end()
         );
-        for (const auto& item : spans) candidate.spans.push_back(item.second);
-        if (candidate.spans.size() == 1) candidate.region_vertices = collect_candidate_region_(homologous_paths[source].get_paths_u32());  // as above
         candidates.push_back(std::move(candidate));
     }
 
@@ -1876,7 +1766,7 @@ std::vector<std::vector<size_t>> GfaCollapser::group_alignment_candidates_(
     // Candidates conflict only when they use the same non-boundary segment.
     std::vector<uint32_t> owner(nodes_.size(), UINT32_MAX);
     for (size_t candidate = 0; candidate < candidates.size(); ++candidate) {
-        for (uint32_t sid : candidates[candidate].conflict_nodes) {
+        for (NodeId sid : candidates[candidate].conflict_nodes) {
             if (sid >= owner.size()) continue;
             if (owner[sid] == UINT32_MAX) {
                 owner[sid] = static_cast<uint32_t>(candidate);
@@ -1933,7 +1823,7 @@ std::vector<GfaCollapser::BubbleAlignment> GfaCollapser::align_candidate_group_(
         if (candidate.homologous) {
             const auto& source = homologous_paths[candidate.source_index];
             alignments = align_paths_(
-                source.get_paths_u32(), source.get_path_clusters(), candidate.type,
+                source.get_paths(), source.get_path_clusters(), candidate.type,
                 candidate.skip_same_start, compared, candidate.idx
             );
         } else {
@@ -1954,17 +1844,13 @@ std::vector<GfaCollapser::BubbleAlignment> GfaCollapser::align_candidate_group_(
 }
 
 void GfaCollapser::reset_collapse_cuts_() {
-    cuts_.assign(nodes_.size(), Cuts{});
-    for (uint32_t sid = 0; sid < nodes_.size(); ++sid) {
-        cuts_[sid].name = nodes_[sid].name;
-        cuts_[sid].v = {0, nodes_[sid].length};
-    }
+    initialize_cuts_();
 
     for (const GfaArc& arc : arcs_) {
-        if (arc.get_del() || arc.get_comp()) continue;
+        if (arc.deleted || arc.complement) continue;
 
-        const uint32_t v_sid = arc.get_source_segment_id();
-        const uint32_t w_sid = arc.get_target_segment_id();
+        const NodeId v_sid = arc.source.node();
+        const NodeId w_sid = arc.target.node();
         if (v_sid >= nodes_.size() || w_sid >= nodes_.size()) continue;
 
         const uint32_t v_len = nodes_[v_sid].length;
@@ -1973,7 +1859,7 @@ void GfaCollapser::reset_collapse_cuts_() {
         const uint32_t ow = arc.ow == INT32_MAX ? 0 : static_cast<uint32_t>(std::clamp<int64_t>(arc.ow, 0, w_len));
         if (std::min(ov, ow) == 0) continue;
 
-        if (arc.get_source_is_reverse()) {
+        if (arc.source.is_reverse()) {
             cuts_[v_sid].v.push_back(0);
             cuts_[v_sid].v.push_back(ov);
         } else {
@@ -1981,7 +1867,7 @@ void GfaCollapser::reset_collapse_cuts_() {
             cuts_[v_sid].v.push_back(v_len);
         }
 
-        if (arc.get_target_is_reverse()) {
+        if (arc.target.is_reverse()) {
             cuts_[w_sid].v.push_back(w_len - ow);
             cuts_[w_sid].v.push_back(w_len);
         } else {
@@ -1991,49 +1877,13 @@ void GfaCollapser::reset_collapse_cuts_() {
     }
 }
 
-SegReplace::Expander GfaCollapser::build_safe_expander_(size_t alignment_begin) {
-    log_stream() << "Planning how aligned sequence is merged ...\n\n";
-
-    size_t round = 0;
-    while (true) {
-        ++round;
-
-        reset_collapse_cuts_();
-        const auto align_groups = build_align_groups_();
-        build_propagate_prune_cuts_(align_groups);
-        if (DEBUG_ENABLED) print_cuts(cuts_);
-        build_rulemap_(align_groups);
-
-        SegReplace::Expander expander = build_SegReplace_();
-
-        // Disabled on v0.1.3-r26 (2026-08-24) because the complexity check can leave valid regions incompletely collapsed.
-        return expander;
-
-        // LocalGraphComplexity checker(*this, alignment_begin);
-        // const std::unordered_set<int32_t> bad = checker.find_increasing_candidates();
-        // if (bad.empty()) {
-        //     log_stream() << "Stable after round " << round << ": no complexity-increasing candidates\n\n";
-        //     return expander;
-        // }
-        //
-        // const size_t removed = checker.reject_candidates(bad);
-        //
-        // log_stream() << "Round " << round << ": removed " << bad.size() << " complexity-increasing candidates (" << removed << " alignments)\n\n";
-        // if (removed == 0) {
-        //     log_stream() << "Stopped after round " << round << ": no matching alignment could be removed\n\n";
-        //     return expander;
-        // }
-    }
-}
-
 void GfaCollapser::homologous_align_(
     const std::vector<GfaBubble::Bubble>& bubbles,
     const std::vector<GfaBubble::HomologousPath>& homologous_paths
 ) {
     log_stream() << "Aligning the paths of bubbles and homologous path sets ...\n";
 
-    alignment_candidates_ = build_alignment_candidates_(bubbles, homologous_paths);
-    const std::vector<AlignmentCandidate_>& candidates = alignment_candidates_;
+    const std::vector<AlignmentCandidate_> candidates = build_alignment_candidates_(bubbles, homologous_paths);
     const std::vector<std::vector<size_t>> groups = group_alignment_candidates_(candidates);
 
     log_stream() << "  - Bubbles and homologous path sets to align: " << candidates.size() << "\n";
@@ -2051,9 +1901,9 @@ void GfaCollapser::homologous_align_(
 
     for (std::vector<BubbleAlignment>& alignments : group_alignments) {
         for (BubbleAlignment& alignment : alignments) {
-            const uint32_t sid_a = NodeHandle::get_segment_id(alignment.v_a);
-            const uint32_t sid_b = NodeHandle::get_segment_id(alignment.v_b);
-            if (getNodeComplex(sid_a) || getNodeComplex(sid_b) || alignment.ops.empty()) continue;
+            const NodeId sid_a = alignment.v_a.node();
+            const NodeId sid_b = alignment.v_b.node();
+            if (node_is_complex(sid_a) || node_is_complex(sid_b) || alignment.ops.empty()) continue;
             bubble_aligns_.emplace_back(std::move(alignment));
         }
     }
@@ -2074,7 +1924,6 @@ void GfaCollapser::collapse_homologous_seq(
     cuts_.clear();
     rulemap_.clear();
 
-    finalize_();
     prune_overlaps_();
     initialize_cuts_();
     overlaps_align_();
@@ -2082,8 +1931,14 @@ void GfaCollapser::collapse_homologous_seq(
     homologous_align_(bubbles, homologous_paths);
     dedup_aligns_(homologous_align_begin);
 
-    SegReplace::Expander ex = build_safe_expander_(homologous_align_begin);
-    std::vector<AlignmentCandidate_>().swap(alignment_candidates_);  // read only while building the expander
+    log_stream() << "Planning how aligned sequence is merged ...\n\n";
+    reset_collapse_cuts_();
+    const auto align_groups = build_align_groups_();
+    build_propagate_prune_cuts_(align_groups);
+    if (DEBUG_ENABLED) print_cuts_(cuts_);
+    build_rulemap_(align_groups);
+
+    SegReplace::Expander ex = build_SegReplace_();
     GfaPathCycleGuard(*this).filter_path_rules(ex);
     ex.save_map(prefix + ".collapse.map");
     expand_and_rewire_edges_(ex);
@@ -2092,389 +1947,6 @@ void GfaCollapser::collapse_homologous_seq(
     merge_linear_chains();
 }
 
-
-/* ================================================================================================================
- *                                          LOCAL GRAPH COMPLEXITY START
- * ================================================================================================================ */
-LocalGraphComplexity::LocalGraphComplexity(
-    GfaCollapser& collapser,
-    size_t alignment_begin
-)
-    : collapser_(collapser),
-      alignment_begin_(alignment_begin) {}
-
-size_t LocalGraphComplexity::reject_candidates(
-    const std::unordered_set<int32_t>& candidates
-) {
-    if (collapser_.mark_rejected_complex_) {
-        std::vector<uint32_t> segments;
-        for (size_t i = alignment_begin_; i < collapser_.bubble_aligns_.size(); ++i) {
-            const auto& alignment = collapser_.bubble_aligns_[i];
-            if (!candidates.contains(alignment.idx)) continue;
-            segments.push_back(NodeHandle::get_segment_id(alignment.v_a));
-            segments.push_back(NodeHandle::get_segment_id(alignment.v_b));
-        }
-        std::sort(segments.begin(), segments.end());
-        segments.erase(std::unique(segments.begin(), segments.end()), segments.end());
-        collapser_.mark_segments_complex(segments);
-    }
-
-    const size_t old_size = collapser_.bubble_aligns_.size();
-    collapser_.bubble_aligns_.erase(
-        std::remove_if(
-            collapser_.bubble_aligns_.begin() + alignment_begin_,
-            collapser_.bubble_aligns_.end(),
-            [this, &candidates](const auto& alignment) {
-                if (candidates.contains(alignment.idx)) return true;
-                const uint32_t sid_a = NodeHandle::get_segment_id(alignment.v_a);
-                const uint32_t sid_b = NodeHandle::get_segment_id(alignment.v_b);
-                return collapser_.getNodeComplex(sid_a) || collapser_.getNodeComplex(sid_b);
-            }
-        ),
-        collapser_.bubble_aligns_.end()
-    );
-    return old_size - collapser_.bubble_aligns_.size();
-}
-
-std::unordered_set<int32_t> LocalGraphComplexity::find_increasing_candidates() const {
-    std::unordered_set<int32_t> active;
-    for (size_t i = alignment_begin_; i < collapser_.bubble_aligns_.size(); ++i) {
-        active.insert(collapser_.bubble_aligns_[i].idx);
-    }
-
-    std::vector<size_t> work;
-    work.reserve(active.size());
-    for (size_t i = 0; i < collapser_.alignment_candidates_.size(); ++i) {
-        if (active.contains(static_cast<int32_t>(collapser_.alignment_candidates_[i].idx))) {
-            work.push_back(i);
-        }
-    }
-
-    std::unordered_set<int32_t> bad;
-    if (work.empty()) return bad;
-
-    std::vector<std::vector<uint32_t>> affected_segments(collapser_.alignment_candidates_.size());
-    for (size_t i = alignment_begin_; i < collapser_.bubble_aligns_.size(); ++i) {
-        const auto& alignment = collapser_.bubble_aligns_[i];
-        if (alignment.idx < 0 || static_cast<size_t>(alignment.idx) >= affected_segments.size()) {
-            continue;
-        }
-        affected_segments[alignment.idx].push_back(NodeHandle::get_segment_id(alignment.v_a));
-        affected_segments[alignment.idx].push_back(NodeHandle::get_segment_id(alignment.v_b));
-    }
-    for (std::vector<uint32_t>& segments : affected_segments) {
-        std::sort(segments.begin(), segments.end());
-        segments.erase(std::unique(segments.begin(), segments.end()), segments.end());
-    }
-
-    using Rule = std::pair<SegReplace::Seg, SegReplace::Expansion>;
-    std::unordered_map<uint32_t, std::vector<Rule>> rules_by_segment;
-    rules_by_segment.reserve(std::min(collapser_.rulemap_.size(), collapser_.nodes_.size()));
-    for (const auto& rule : collapser_.rulemap_) {
-        const uint32_t sid = static_cast<uint32_t>(SegReplace::Interval::seg_id(rule.first));
-        rules_by_segment[sid].push_back(rule);
-    }
-
-    ThreadPool pool(collapser_.alignment_options_.align.threads);
-    std::vector<std::pair<int32_t, bool>> results(work.size());
-    pool.parallel_for(work.size(), [this, &work, &affected_segments, &rules_by_segment, &results](size_t job) {
-        const size_t candidate_id = work[job];
-        const auto& candidate = collapser_.alignment_candidates_[candidate_id];
-        SegReplace::RuleMap local_rules;
-        for (uint32_t sid : affected_segments[candidate.idx]) {
-            const auto found = rules_by_segment.find(sid);
-            if (found == rules_by_segment.end()) continue;
-            for (const auto& rule : found->second) {
-                local_rules.emplace(rule.first, rule.second);
-            }
-        }
-
-        SegReplace::Expander expander(
-            local_rules,
-            {},
-            collapser_.params_.min_trans_len
-        );
-        expander.build_index();
-        expander.filter_nonmonotonic_index();
-        results[job] = {
-            static_cast<int32_t>(candidate.idx),
-            candidate_increases_(candidate_id, expander)
-        };
-    });
-
-    for (const auto& result : results) {
-        if (result.second) bad.insert(result.first);
-    }
-
-    pool.stop();
-    return bad;
-}
-
-LocalGraphComplexity::LocalGraph LocalGraphComplexity::build_local_graph_(
-    const std::vector<uint32_t>& vertices,
-    const SegReplace::Expander* expander
-) const {
-    using Seg = SegReplace::Seg;
-
-    std::unordered_map<Seg, uint32_t, SegReplace::U128Hash, SegReplace::U128Eq> node_ids;
-    std::unordered_map<uint32_t, std::pair<uint32_t, uint32_t>> endpoints;
-    std::unordered_set<uint32_t> region(vertices.begin(), vertices.end());
-    std::unordered_set<uint64_t> directed_edges;
-    node_ids.reserve(vertices.size() * 2 + 8);
-    endpoints.reserve(vertices.size());
-    directed_edges.reserve(vertices.size() * 4 + 8);
-
-    for (uint32_t vertex : vertices) {
-        const uint32_t sid = NodeHandle::get_segment_id(vertex);
-        const bool reverse = NodeHandle::get_is_reverse(vertex);
-        if (sid >= collapser_.nodes_.size() || collapser_.nodes_[sid].deleted) continue;
-
-        std::vector<uint32_t> fallback;
-        const std::vector<uint32_t>* boundaries = nullptr;
-        if (sid < collapser_.cuts_.size() && collapser_.cuts_[sid].v.size() >= 2) {
-            boundaries = &collapser_.cuts_[sid].v;
-        } else {
-            fallback = {0, collapser_.nodes_[sid].length};
-            boundaries = &fallback;
-        }
-
-        uint32_t first = UINT32_MAX;
-        uint32_t previous = UINT32_MAX;
-        for (size_t step = 0; step + 1 < boundaries->size(); ++step) {
-            const size_t piece_index = reverse ? boundaries->size() - step - 2 : step;
-            const Seg piece = SegReplace::Interval::pack(
-                sid,
-                (*boundaries)[piece_index],
-                (*boundaries)[piece_index + 1],
-                reverse
-            );
-            const SegReplace::Expansion expansion = expander ? expander->query(piece) : SegReplace::Expansion{piece};
-
-            for (Seg mapped : expansion) {
-                mapped = SegReplace::Interval::canonical(mapped);
-                const auto inserted = node_ids.emplace(
-                    mapped,
-                    static_cast<uint32_t>(node_ids.size())
-                );
-                const uint32_t current = inserted.first->second;
-                if (current == previous) continue;
-                if (first == UINT32_MAX) first = current;
-                if (previous != UINT32_MAX) {
-                    directed_edges.insert((uint64_t(previous) << 32) | current);
-                }
-                previous = current;
-            }
-        }
-
-        if (first != UINT32_MAX) {
-            endpoints.emplace(vertex, std::make_pair(first, previous));
-        }
-    }
-
-    for (uint32_t vertex : vertices) {
-        const auto from = endpoints.find(vertex);
-        if (from == endpoints.end() || vertex >= collapser_.arc_indexs_.size()) continue;
-
-        const uint64_t packed = collapser_.arc_indexs_[vertex];
-        const size_t arc_begin = packed >> 32;
-        const uint32_t arc_count = static_cast<uint32_t>(packed);
-        for (uint32_t i = 0; i < arc_count; ++i) {
-            const GfaArc& arc = collapser_.arcs_[arc_begin + i];
-            if (arc.get_del()) continue;
-
-            const uint32_t target = arc.get_target_vertex_id();
-            if (!region.contains(target)) continue;
-
-            const auto to = endpoints.find(target);
-            if (to == endpoints.end()) continue;
-            directed_edges.insert(
-                (uint64_t(from->second.second) << 32) | to->second.first
-            );
-        }
-    }
-
-    return {
-        static_cast<uint32_t>(node_ids.size()),
-        std::move(directed_edges)
-    };
-}
-
-bool LocalGraphComplexity::candidate_increases_(
-    size_t candidate_id,
-    const SegReplace::Expander& expander
-) const {
-    const auto& candidate = collapser_.alignment_candidates_[candidate_id];
-    if (candidate.region_vertices.empty() || candidate.spans.size() > 1) return false;
-
-    const LocalGraph before = build_local_graph_(candidate.region_vertices, nullptr);
-    const LocalGraph after = build_local_graph_(candidate.region_vertices, &expander);
-    const bool increases = increases_(candidate.input_paths, before, after);
-    if (increases && DEBUG_ENABLED) {
-        const Metrics old_metrics = measure_(
-            before.node_count,
-            before.directed_edges
-        );
-        const Metrics new_metrics = measure_(
-            after.node_count,
-            after.directed_edges
-        );
-        debug_stream()
-            << "  - Complexity candidate " << candidate.idx
-            << ": paths=" << candidate.input_paths
-            << ", nodes=" << before.node_count << "->" << after.node_count
-            << ", block_cycles=" << old_metrics.max_block_cycle_excess
-            << "->" << new_metrics.max_block_cycle_excess
-            << ", block_branches=" << old_metrics.max_block_branch_excess
-            << "->" << new_metrics.max_block_branch_excess << "\n";
-    }
-    return increases;
-}
-
-bool LocalGraphComplexity::increases_(
-    uint32_t input_paths,
-    const LocalGraph& before_graph,
-    const LocalGraph& after_graph
-) const {
-    const Metrics before = measure_(
-        before_graph.node_count,
-        before_graph.directed_edges
-    );
-    const Metrics after = measure_(
-        after_graph.node_count,
-        after_graph.directed_edges
-    );
-
-    const uint64_t path_budget = uint64_t(std::max<uint32_t>(1, input_paths)) * MAX_COMPLEXITY_GROWTH_;
-    const uint64_t allowed_block_cycles = std::max<uint64_t>(before.max_block_cycle_excess * MAX_COMPLEXITY_GROWTH_, path_budget);
-    const uint64_t allowed_block_branches = std::max(before.max_block_branch_excess * MAX_COMPLEXITY_GROWTH_, path_budget);
-
-    return after.max_block_cycle_excess > allowed_block_cycles && after.max_block_branch_excess > allowed_block_branches;
-}
-
-LocalGraphComplexity::Metrics LocalGraphComplexity::measure_(
-    uint32_t node_count,
-    const std::unordered_set<uint64_t>& directed_edges
-) const {
-    Metrics result;
-    if (node_count == 0) return result;
-
-    std::vector<std::pair<uint32_t, uint32_t>> edges;
-    edges.reserve(directed_edges.size());
-    for (uint64_t edge : directed_edges) {
-        uint32_t from = static_cast<uint32_t>(edge >> 32);
-        uint32_t to = static_cast<uint32_t>(edge);
-        if (from == to) continue;
-        if (from > to) std::swap(from, to);
-        edges.emplace_back(from, to);
-    }
-    std::sort(edges.begin(), edges.end());
-    edges.erase(std::unique(edges.begin(), edges.end()), edges.end());
-
-    std::vector<std::vector<uint32_t>> adjacency(node_count);
-    for (uint32_t edge_id = 0; edge_id < edges.size(); ++edge_id) {
-        const auto [from, to] = edges[edge_id];
-        adjacency[from].push_back(edge_id);
-        adjacency[to].push_back(edge_id);
-    }
-
-    struct DfsFrame {
-        uint32_t node;
-        size_t next_edge;
-    };
-
-    std::vector<uint32_t> discovery(node_count, 0);
-    std::vector<uint32_t> low(node_count, 0);
-    std::vector<uint32_t> parent_edge(node_count, UINT32_MAX);
-    std::vector<uint32_t> edge_stack;
-    std::vector<uint32_t> block_edges;
-    std::vector<DfsFrame> frames;
-    edge_stack.reserve(edges.size());
-    block_edges.reserve(64);
-    frames.reserve(node_count);
-    uint32_t timer = 0;
-
-    for (uint32_t start = 0; start < node_count; ++start) {
-        if (discovery[start] != 0) continue;
-        discovery[start] = low[start] = ++timer;
-        frames.push_back({start, 0});
-
-        while (!frames.empty()) {
-            DfsFrame& frame = frames.back();
-            const uint32_t node = frame.node;
-            if (frame.next_edge < adjacency[node].size()) {
-                const uint32_t edge_id = adjacency[node][frame.next_edge++];
-                if (edge_id == parent_edge[node]) continue;
-
-                const auto [left, right] = edges[edge_id];
-                const uint32_t target = left == node ? right : left;
-                if (discovery[target] == 0) {
-                    parent_edge[target] = edge_id;
-                    discovery[target] = low[target] = ++timer;
-                    edge_stack.push_back(edge_id);
-                    frames.push_back({target, 0});
-                } else if (discovery[target] < discovery[node]) {
-                    low[node] = std::min(low[node], discovery[target]);
-                    edge_stack.push_back(edge_id);
-                }
-                continue;
-            }
-
-            frames.pop_back();
-            const uint32_t tree_edge = parent_edge[node];
-            if (tree_edge == UINT32_MAX) continue;
-
-            const auto [left, right] = edges[tree_edge];
-            const uint32_t parent = left == node ? right : left;
-            low[parent] = std::min(low[parent], low[node]);
-            if (low[node] < discovery[parent]) continue;
-
-            block_edges.clear();
-            while (!edge_stack.empty()) {
-                const uint32_t edge_id = edge_stack.back();
-                edge_stack.pop_back();
-                block_edges.push_back(edge_id);
-                if (edge_id == tree_edge) break;
-            }
-            measure_block_(edges, block_edges, result);
-        }
-    }
-
-    return result;
-}
-
-void LocalGraphComplexity::measure_block_(
-    const std::vector<std::pair<uint32_t, uint32_t>>& edges,
-    const std::vector<uint32_t>& block_edges,
-    Metrics& metrics
-) {
-    if (block_edges.empty()) return;
-
-    std::vector<uint32_t> vertices;
-    vertices.reserve(block_edges.size() * 2);
-    for (uint32_t edge_id : block_edges) {
-        vertices.push_back(edges[edge_id].first);
-        vertices.push_back(edges[edge_id].second);
-    }
-    std::sort(vertices.begin(), vertices.end());
-
-    uint64_t branch_excess = 0;
-    uint64_t vertex_count = 0;
-    for (size_t begin = 0; begin < vertices.size();) {
-        size_t end = begin + 1;
-        while (end < vertices.size() && vertices[end] == vertices[begin]) ++end;
-        const uint64_t degree = end - begin;
-        if (degree > 2) branch_excess += degree - 2;
-        ++vertex_count;
-        begin = end;
-    }
-
-    const uint64_t cycle_excess = block_edges.size() >= vertex_count ? block_edges.size() - vertex_count + 1 : 0;
-    metrics.max_block_cycle_excess = std::max(metrics.max_block_cycle_excess, cycle_excess);
-    metrics.max_block_branch_excess = std::max(metrics.max_block_branch_excess, branch_excess);
-}
-/* ================================================================================================================
- *                                          LOCAL GRAPH COMPLEXITY END
- * ================================================================================================================ */
 
 /* ================================================================================================================
  *                                         PATH CYCLE GUARD START
@@ -2489,7 +1961,7 @@ size_t GfaPathCycleGuard::filter_rules(
     std::vector<const GfaPath*> paths;
     paths.reserve(source_paths.size());
     for (const GfaPath& path : source_paths) {
-        if (!path.segments.empty()) paths.push_back(&path);
+        if (!path.vertices.empty()) paths.push_back(&path);
     }
     return filter_(paths, expander);
 }
@@ -2592,8 +2064,8 @@ GfaPathCycleGuard::PathScan GfaPathCycleGuard::scan_path_(
     PathScan result;
     std::vector<std::pair<size_t, size_t>> bad_ranges;
 
-    for (const PathSegment& segment : path.segments) {
-        const uint32_t sid = static_cast<uint32_t>(segment.node_id);
+    for (Vertex vertex : path.vertices) {
+        const NodeId sid = vertex.node();
         if (sid >= graph_.nodes_.size() || graph_.nodes_[sid].deleted) continue;
 
         const std::vector<uint32_t>* boundaries = nullptr;
@@ -2606,9 +2078,9 @@ GfaPathCycleGuard::PathScan GfaPathCycleGuard::scan_path_(
         }
 
         for (size_t step = 0; step + 1 < boundaries->size(); ++step) {
-            const size_t i = segment.is_reverse ? boundaries->size() - step - 2 : step;
+            const size_t i = vertex.is_reverse() ? boundaries->size() - step - 2 : step;
             const SegReplace::Seg owner = SegReplace::Interval::pack(
-                sid, (*boundaries)[i], (*boundaries)[i + 1], segment.is_reverse
+                sid, (*boundaries)[i], (*boundaries)[i + 1], vertex.is_reverse()
             );
             const SegReplace::Expansion expansion = expander.query(owner);
             const bool replaced = expansion.size() != 1 || expansion.front() != owner;

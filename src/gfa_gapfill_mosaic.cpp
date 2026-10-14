@@ -77,12 +77,12 @@ public:
         const std::vector<GfaBubble::ReferencePath>& primary_paths
     ) : graph_(graph), bubbles_(bubbles)
     {
-        std::unordered_set<uint32_t> anchors;
+        std::unordered_set<Vertex> anchors;
         anchors.reserve(bubbles.size() * 2);
         for (const auto& bubble : bubbles) {
-            if (bubble.get_source() == UINT32_MAX || bubble.get_sink() == UINT32_MAX) continue;
+            if (bubble.get_source() == Vertex::none() || bubble.get_sink() == Vertex::none()) continue;
             anchors.insert(bubble.get_source());
-            anchors.insert(bubble.get_sink() ^ 1u);
+            anchors.insert(bubble.get_sink().flip());
         }
         occurrences_.reserve(anchors.size());
 
@@ -95,16 +95,16 @@ public:
             uint64_t assembled = 0;
             bool valid = !path.vertices.empty();
             for (uint32_t i = 0; valid && i < path.vertices.size(); ++i) {
-                const uint32_t vertex = path.vertices[i];
-                const uint32_t sid = Vertex::get_segment_id(vertex);
-                if (sid >= graph.getNumNodes() || graph.getNodeDeleted(sid)) {
+                const Vertex vertex = path.vertices[i];
+                const NodeId sid = vertex.node();
+                if (sid >= graph.node_count() || graph.node_deleted(sid)) {
                     valid = false;
                     break;
                 }
 
-                const uint64_t length = graph.getNodeLength(sid);
+                const uint64_t length = graph.node_length(sid);
                 const uint64_t overlap = i == 0 ? 0 : std::min<uint64_t>(
-                    graph.get_edge_ow(path.vertices[i - 1], vertex), length
+                    graph.get_arc_ow(path.vertices[i - 1], vertex), length
                 );
                 if (overlap > assembled) {
                     valid = false;
@@ -124,7 +124,7 @@ public:
             const uint32_t path_id = static_cast<uint32_t>(paths_.size());
             paths_.push_back(std::move(indexed));
             for (uint32_t position = 0; position < path.vertices.size(); ++position) {
-                const uint32_t vertex = path.vertices[position];
+                const Vertex vertex = path.vertices[position];
                 if (anchors.contains(vertex)) occurrences_[vertex].push_back({path_id, position});
             }
         }
@@ -148,7 +148,7 @@ public:
                 if (allele.size() < 2) continue;
 
                 for (bool reverse : {false, true}) {
-                    const uint32_t first = reverse ? allele.back() ^ 1u : allele.front();
+                    const Vertex first = reverse ? allele.back().flip() : allele.front();
                     const auto occurrence = occurrences_.find(first);
                     if (occurrence == occurrences_.end()) continue;
 
@@ -158,7 +158,7 @@ public:
 
                         bool equal = true;
                         for (uint32_t i = 0; i < allele.size(); ++i) {
-                            const uint32_t expected = reverse ? allele[allele.size() - i - 1] ^ 1u : allele[i];
+                            const Vertex expected = reverse ? allele[allele.size() - i - 1].flip() : allele[i];
                             if (path.path->vertices[hit.position + i] != expected) {
                                 equal = false;
                                 break;
@@ -168,7 +168,7 @@ public:
 
                         const uint32_t end = hit.position + static_cast<uint32_t>(allele.size()) - 1;
                         const uint64_t first_pos = path.begins[hit.position]
-                            + graph_.getNodeLength(Vertex::get_segment_id(path.path->vertices[hit.position])) - 1;
+                            + graph_.node_length(path.path->vertices[hit.position].node()) - 1;
                         const uint64_t last_pos = path.begins[end];
                         const uint64_t source_pos = reverse ? last_pos : first_pos;
                         const uint64_t sink_pos = reverse ? first_pos : last_pos;
@@ -202,7 +202,7 @@ private:
     const GfaGraph& graph_;
     const std::vector<GfaBubble::Bubble>& bubbles_;
     std::vector<IndexedPath> paths_;
-    std::unordered_map<uint32_t, std::vector<Occurrence>> occurrences_;
+    std::unordered_map<Vertex, std::vector<Occurrence>> occurrences_;
 };
 
 static std::vector<std::vector<Block>> build_blocks(
@@ -256,13 +256,13 @@ static bool overlaps_block(const Placement& placement, const std::vector<Block>&
     return false;
 }
 
-static std::string sample_names(const GfaGraph& graph, uint32_t sid)
+static std::string node_sample_csv(const GfaGraph& graph, NodeId sid)
 {
     std::string out;
-    for (uint32_t sample : graph.getNodeSampleIds(sid)) {
-        if (sample >= graph.getSampleNames().size()) continue;
+    for (uint32_t sample : graph.node_sample_ids(sid)) {
+        if (sample >= graph.sample_names().size()) continue;
         if (!out.empty()) out.push_back(',');
-        out += graph.getSampleNames()[sample];
+        out += graph.sample_names()[sample];
     }
     return out;
 }
@@ -297,18 +297,18 @@ void GfaGapfillMosaic::save(const std::string& prefix, const std::string& comman
     }
 
     OutputGraph output;
-    std::unordered_map<uint32_t, uint32_t> original_nodes;
+    std::unordered_map<NodeId, uint32_t> original_nodes;
     original_nodes.reserve(bubbles_.size());
 
-    auto add_original_node = [&](uint32_t sid) {
+    auto add_original_node = [&](NodeId sid) {
         const auto found = original_nodes.find(sid);
         if (found != original_nodes.end()) return found->second;
 
-        const GfaNode* node = graph_.getNode(sid);
+        const GfaNode* node = graph_.find_node(sid);
         if (!node || node->deleted) return UINT32_MAX;
 
         std::string tags;
-        const std::string samples = sample_names(graph_, sid);
+        const std::string samples = node_sample_csv(graph_, sid);
         if (!samples.empty()) tags += "\tSN:Z:" + samples;
         if (node->is_complex) tags += "\tCX:i:1";
         tags += GfaAuxParser::write_aux_as_text(node->aux.aux_data);
@@ -373,30 +373,23 @@ void GfaGapfillMosaic::save(const std::string& prefix, const std::string& comman
             for (uint32_t allele_id = 0; allele_id < alleles.size(); ++allele_id) {
                 if (allele_id == placement.primary_allele || alleles[allele_id].size() < 2) continue;
 
-                std::vector<uint32_t> allele = alleles[allele_id];
-                if (placement.reverse) {
-                    std::reverse(allele.begin(), allele.end());
-                    for (uint32_t& vertex : allele) vertex ^= 1u;
-                }
+                std::vector<Vertex> allele = alleles[allele_id];
+                if (placement.reverse) reverse_walk(allele);
 
                 PathRecord route;
                 route.name = "m" + std::to_string(placement.bubble) + ".p" + std::to_string(allele_id);
                 const auto& bubble = bubbles_[placement.bubble];
-                const uint32_t source = bubble.get_source();
-                const uint32_t sink = bubble.get_sink();
                 route.tags = "\tBI:i:" + std::to_string(placement.bubble)
                     + "\tPI:i:" + std::to_string(allele_id)
-                    + "\tSR:Z:" + graph_.getNodeName(Vertex::get_segment_id(source))
-                    + (Vertex::get_is_reverse(source) ? "-" : "+")
-                    + "\tSK:Z:" + graph_.getNodeName(Vertex::get_segment_id(sink))
-                    + (Vertex::get_is_reverse(sink) ? "-" : "+");
+                    + "\tSR:Z:" + graph_.vertex_name(bubble.get_source())
+                    + "\tSK:Z:" + graph_.vertex_name(bubble.get_sink());
                 route.segments.push_back({backbone[left_index], false});
 
                 for (size_t i = 1; i + 1 < allele.size(); ++i) {
-                    const uint32_t sid = Vertex::get_segment_id(allele[i]);
+                    const NodeId sid = allele[i].node();
                     const uint32_t segment = add_original_node(sid);
                     if (segment == UINT32_MAX) continue;
-                    route.segments.push_back({segment, Vertex::get_is_reverse(allele[i])});
+                    route.segments.push_back({segment, allele[i].is_reverse()});
                 }
                 route.segments.push_back({backbone[right_index], false});
 

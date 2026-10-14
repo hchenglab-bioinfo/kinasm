@@ -19,8 +19,6 @@ class GfaGapfillMisassembly;
 
 // Contig name written by gapfill and msfix: h<hap><kind><6-digit number>l, e.g. h1gf000001l.
 std::string numbered_contig_name(uint8_t hap, const char* kind, size_t number);
-// P line segments of a walk along the layout; reverse writes it against the layout
-std::vector<PathSegment> to_segments(const std::vector<uint32_t>& walk, bool reverse);
 
 
 /* =================================================================================================================
@@ -95,7 +93,8 @@ protected:
 
     /* Graph layout records used to order contigs without reference coordinates. */
     struct LayoutAnchor {
-        uint32_t segment{0}, length{0}; // graph node
+        NodeId segment;                 // graph node
+        uint32_t length{0};
         uint64_t offset{0};             // position on contig
     };
 
@@ -121,8 +120,8 @@ protected:
         bool eligible{true};  // long enough for gapfill
         bool redundant{false};  // covered by a selected gap
         int32_t relocation{-1};  // relocation record id
-        std::vector<uint32_t> vertices;  // oriented path nodes
-        std::vector<std::pair<uint32_t, uint32_t>> vertex_index;  // oriented vertex -> its index on the path, sorted
+        std::vector<Vertex> vertices;  // oriented path nodes
+        std::vector<std::pair<Vertex, uint32_t>> vertex_index;  // oriented vertex -> its index on the path, sorted
         std::vector<uint32_t> bubble_positions;  // bubble node positions
         std::vector<uint64_t> path_bp;  // cumulative path bp
         std::vector<uint64_t> bubble_bp;  // cumulative bubble bp
@@ -132,7 +131,7 @@ protected:
         uint64_t contig_to_path_bp(uint64_t bp) const { return reverse ? length - (bp - trimmed_bp) : bp - trimmed_bp; }
 
         // The index of an oriented vertex on the path; UINT32_MAX when the path does not walk it
-        uint32_t index_of(uint32_t vertex) const {
+        uint32_t index_of(Vertex vertex) const {
             const auto it = std::lower_bound(vertex_index.begin(), vertex_index.end(), std::make_pair(vertex, 0u));
             return it != vertex_index.end() && it->first == vertex ? it->second : UINT32_MAX;
         }
@@ -157,7 +156,7 @@ protected:
 
     // Node-level sequence selected between the two Boundary anchors.
     struct FillPath {
-        std::vector<uint32_t> vertices; // complete source-to-sink walk
+        std::vector<Vertex> vertices;   // complete source-to-sink walk
         std::string sequence;           // walk sequence
         uint64_t length{0}, left_cut{0}, right_cut{0}; // full walk and copied interval
     };
@@ -229,7 +228,7 @@ protected:
         std::string sample; // sample name
         uint8_t hap{0}; // assigned haplotype
         uint32_t component{UINT32_MAX}; // graph component
-        std::vector<uint32_t> vertices; // assembled graph path
+        std::vector<Vertex> vertices; // assembled graph path
         std::vector<uint32_t> source_fragments; // fragments used by this chain
         std::vector<Part> parts; // bp pieces used for output
         std::vector<Candidate> gaps; // gap connections in this chain
@@ -262,7 +261,7 @@ protected:
     std::vector<Fragment> fragments_;
     std::unordered_map<std::string, std::string> moved_names_;  // contig moved onto the other haplotype -> its new name
     std::unordered_set<uint32_t> haploid_components_;  // components where a haploid chromosome was moved onto one haplotype
-    std::vector<std::vector<uint32_t>> duplicate_walks_;  // the copies the haploid duplicate removal gave up, along the layout
+    std::vector<std::vector<Vertex>> duplicate_walks_;  // the copies the haploid duplicate removal gave up, along the layout
     std::unordered_map<uint32_t, uint64_t> backbone_bp_;  // component -> backbone path length
     std::map<std::string, std::array<std::vector<Chain>, 2>> sample_chains_;  // sample -> haplotype -> chains
     std::vector<GapRecord> records_;
@@ -365,7 +364,7 @@ private:
 
     uint32_t source_id_(const GfaGapfill::Fragment& fragment) const;
     uint32_t compute_min_haps_(uint32_t component) const;
-    uint32_t node_support_(const GfaGapfill::Fragment& fragment, uint32_t segment) const;
+    uint32_t node_support_(const GfaGapfill::Fragment& fragment, NodeId segment) const;
     void index_haplotypes_();
     void find_terminals_();
     std::vector<uint32_t> select_references_() const;

@@ -3,6 +3,7 @@
 #include "gfa_name_check.hpp"
 
 #include "../include/ThreadPool.hpp"
+#include "GZ_chunk_reader.hpp"
 #include "logger.hpp"
 
 #include <algorithm>
@@ -225,12 +226,12 @@ void GfaMsReads::index_support_() {
         if (found == source_ids_.end() || fragment.component == UINT32_MAX) continue;
         const uint32_t source = found->second;
         if (fragment.eligible) component_haps_[fragment.component].push_back(source);  // To record the haplotypes of each component (need to large than --min_contig)
-        for (uint32_t vertex : fragment.vertices) {
-            const uint32_t node = Vertex::get_segment_id(vertex);
+        for (Vertex vertex : fragment.vertices) {
+            const NodeId node = vertex.node();
             std::vector<uint32_t>& ids = nodes_[node].sample_ids;
             const auto pos = std::lower_bound(ids.begin(), ids.end(), source);
             if (pos == ids.end() || *pos != source) ids.insert(pos, source);
-            if (fragment.eligible) strands[node] |= Vertex::get_is_reverse(vertex) ? 2 : 1;
+            if (fragment.eligible) strands[node] |= vertex.is_reverse() ? 2 : 1;
         }
     }
     // ------------------------------------------ 2. Deduplicate Component Haplotypes ------------------------------------------
@@ -243,7 +244,7 @@ void GfaMsReads::index_support_() {
     support_.assign(nodes_.size(), 0);
     std::vector<uint8_t> is_shared(nodes_.size(), 0);  // node -> every haplotype of its component walks through it, one way, and it is >= --min_node
     for (uint32_t segment = 0; segment < nodes_.size(); ++segment) {
-        const auto found = component_haps_.find(segment_component(segment));
+        const auto found = component_haps_.find(node_component(NodeId(segment)));
         if (nodes_[segment].deleted || found == component_haps_.end()) continue;
         const std::vector<uint32_t>& haps = found->second;
         const std::vector<uint32_t>& ids = nodes_[segment].sample_ids;
@@ -266,19 +267,19 @@ void GfaMsReads::index_support_() {
     // Where the backbone of the component walks a shared node, else as many bp from a placed one as the longest contig walking both
     // has between them; oriented as the contigs walk it (as the backbone when none does)
     shared_index_.assign(nodes_.size(), UINT32_MAX);
-    const auto place = [&](uint32_t component, uint32_t vertex, int64_t layout_begin) {
+    const auto place = [&](uint32_t component, Vertex vertex, int64_t layout_begin) {
         std::vector<SharedNode>& shared = shared_nodes_[component];
-        const uint32_t node = Vertex::get_segment_id(vertex);
+        const NodeId node = vertex.node();
         shared_index_[node] = static_cast<uint32_t>(shared.size());
         shared.push_back({layout_begin, layout_begin + static_cast<int64_t>(nodes_[node].length), vertex});
     };
     for (const GfaPath& path : paths_) {
-        if (!is_global_component_path(path.name) || path.segments.empty()) continue;
-        const uint32_t component = segment_component(static_cast<uint32_t>(path.segments.front().node_id));
+        if (!is_global_component_path(path.name) || path.vertices.empty()) continue;
+        const uint32_t component = node_component(path.vertices.front().node());
         int64_t layout_bp = 0;  // of the backbone before the segment
-        for (const PathSegment& segment : path.segments) {
-            const uint32_t node = static_cast<uint32_t>(segment.node_id);
-            if (is_shared[node] && shared_index_[node] == UINT32_MAX) place(component, Vertex::make_vertex(node, strands[node] ? strands[node] == 2 : segment.is_reverse), layout_bp);
+        for (Vertex vertex : path.vertices) {
+            const NodeId node = vertex.node();
+            if (is_shared[node] && shared_index_[node] == UINT32_MAX) place(component, Vertex(node, strands[node] ? strands[node] == 2 : vertex.is_reverse()), layout_bp);
             layout_bp += nodes_[node].length;
         }
     }
@@ -291,7 +292,7 @@ void GfaMsReads::index_support_() {
         const Fragment& fragment = fragments_[contig];
         const std::vector<SharedNode>& shared = shared_nodes_[fragment.component];
         const auto placed_layout_begin = [&](size_t k) -> std::optional<int64_t> {  // of vertex k when it is placed
-            const uint32_t index = shared_index_[Vertex::get_segment_id(fragment.vertices[k])];
+            const uint32_t index = shared_index_[fragment.vertices[k].node()];
             if (index == UINT32_MAX) return std::nullopt;
             return shared[index].layout_begin;
         };
@@ -302,7 +303,7 @@ void GfaMsReads::index_support_() {
             int64_t last_layout_begin = *placed_layout_begin(from);
             uint64_t last_path_bp = fragment.path_bp[from];
             for (size_t k = from + step; k < fragment.vertices.size(); k += step) {
-                const uint32_t node = Vertex::get_segment_id(fragment.vertices[k]);
+                const NodeId node = fragment.vertices[k].node();
                 if (const std::optional<int64_t> layout_begin = placed_layout_begin(k)) {
                     last_layout_begin = *layout_begin;
                     last_path_bp = fragment.path_bp[k];
@@ -318,7 +319,7 @@ void GfaMsReads::index_support_() {
         std::sort(shared.begin(), shared.end(), [](const SharedNode& a, const SharedNode& b) {
             return std::tie(a.layout_begin, a.layout_end, a.vertex) < std::tie(b.layout_begin, b.layout_end, b.vertex);
         });
-        for (uint32_t i = 0; i < shared.size(); ++i) shared_index_[Vertex::get_segment_id(shared[i].vertex)] = i;
+        for (uint32_t i = 0; i < shared.size(); ++i) shared_index_[shared[i].vertex.node()] = i;
     }
 }
 
@@ -345,7 +346,7 @@ GfaMsReads::Anchor GfaMsReads::nearest_anchor_(const Fragment& fragment, int64_t
     // ------------------------------------------ 1. On the Contig ------------------------------------------
     const int64_t count = static_cast<int64_t>(fragment.vertices.size());
     for (int64_t k = i; k >= 0 && k < count; k += leftward ? -1 : 1) {
-        const uint32_t index = shared_index_[Vertex::get_segment_id(fragment.vertices[k])];
+        const uint32_t index = shared_index_[fragment.vertices[k].node()];
         if (index == UINT32_MAX) continue;
         const Anchor nearest = anchor(shared[index]);
         if (is_beyond(nearest.layout_bp)) return nearest;
@@ -402,7 +403,7 @@ void GfaMsReads::add_lowconf_(uint32_t contig) {
     const std::vector<uint64_t>& path_bp = fragment.path_bp;
     std::vector<uint64_t> low_bp(count + 1, 0);  // untrusted bp before each node, aligned with path_bp
     for (uint32_t i = 0; i < count; ++i) {
-        const uint32_t segment = Vertex::get_segment_id(fragment.vertices[i]);
+        const NodeId segment = fragment.vertices[i].node();
         low_bp[i + 1] = low_bp[i] + (support_[segment] < min_haps ? nodes_[segment].length : 0);
     }
     if (low_bp[count] == 0) return;
@@ -485,7 +486,7 @@ void GfaMsReads::anchor_loci_() {
         if (nearest.open()) return nearest;
         const std::vector<SharedNode>& shared = shared_nodes_.at(component);
         uint64_t shared_bp = 0;  // of the shared nodes passed
-        for (size_t index = shared_index_[Vertex::get_segment_id(nearest.vertex)]; index < shared.size(); index += leftward ? -1 : 1) {
+        for (size_t index = shared_index_[nearest.vertex.node()]; index < shared.size(); index += leftward ? -1 : 1) {
             const SharedNode& node = shared[index];
             const uint64_t length = static_cast<uint64_t>(node.layout_end - node.layout_begin);
             if (shared_bp + length < options_.flank) {
@@ -663,17 +664,18 @@ void GfaMsReads::load_reads_from_ctg_(const std::vector<std::string>& paths) {
 
 // Load reads from the unitig graph (A-lines).
 void GfaMsReads::load_reads_from_utg_(size_t index, Sample& sample) {
+    sample.unitigs.set_threads(options_.threads);
     sample.unitigs.load_from_GFA({options_.input.utgFiles[index]});
 
     // Reads on unitigs from the A-lines
-    sample.unitig_reads.assign(sample.unitigs.getNumNodes(), {});
-    for (const GfaAlignment& alignment : sample.unitigs.getAlignments()) {
+    sample.unitig_reads.assign(sample.unitigs.node_count(), {});
+    for (const GfaAlignment& alignment : sample.unitigs.alignments()) {
         const auto [item, inserted] = sample.read_ids.try_emplace(gfa_name_check::normalize_name(alignment.read_name), sample.read_names.size());
         if (inserted) {
             sample.read_names.push_back(alignment.read_name);
             sample.read_unitigs.emplace_back();
         }
-        const uint32_t read = item->second, unitig = static_cast<uint32_t>(alignment.unitig_node_id);
+        const uint32_t read = item->second, unitig = alignment.unitig_node_id;
         const uint32_t begin = alignment.position_on_unitig;
         const uint32_t end = begin + (alignment.read_end_pos > alignment.read_start_pos ? alignment.read_end_pos - alignment.read_start_pos : 0);
         /**
@@ -712,8 +714,8 @@ void GfaMsReads::load_reads_from_utg_(size_t index, Sample& sample) {
 // anchor on collapsed graph -> anchor on haplotype ctg -> reads -> anchor on utg
 GfaMsReads::Lift GfaMsReads::lift_(const Anchor& anchor, const Sample& sample, uint8_t hap) const {
     Lift lift;
-    const uint32_t segment = Vertex::get_segment_id(anchor.vertex);
-    const bool node_reverse = Vertex::get_is_reverse(anchor.vertex);
+    const NodeId segment = anchor.vertex.node();
+    const bool node_reverse = anchor.vertex.is_reverse();
     const std::string& node = nodes_[segment].name;
     const uint32_t length = nodes_[segment].length;
 
@@ -764,7 +766,7 @@ GfaMsReads::Lift GfaMsReads::lift_(const Anchor& anchor, const Sample& sample, u
         uint32_t forward{0}, reverse{0};
         std::vector<uint32_t> centres;  // on the unitig forward strand
     };
-    std::unordered_map<uint32_t, Ballot> ballots;
+    std::unordered_map<NodeId, Ballot> ballots;
     for (const Piece& piece : lifted) {
         const bool contig_forward = node_reverse == piece.reverse;  // contig runs along the layout
         lift.contigs.push_back({piece.contig, piece.begin, piece.end, !contig_forward});
@@ -775,7 +777,7 @@ GfaMsReads::Lift GfaMsReads::lift_(const Anchor& anchor, const Sample& sample, u
             if (it->end <= piece.begin) continue;
             const bool read_forward = contig_forward != it->reverse;
             for (const Placement& unitig : sample.read_unitigs[it->id]) {
-                Ballot& ballot = ballots[unitig.id];
+                Ballot& ballot = ballots[NodeId(unitig.id)];
                 ++(read_forward != unitig.reverse ? ballot.forward : ballot.reverse);
                 ballot.centres.push_back((unitig.begin + unitig.end) / 2);
             }
@@ -789,9 +791,9 @@ GfaMsReads::Lift GfaMsReads::lift_(const Anchor& anchor, const Sample& sample, u
         const uint32_t votes = ballot.forward + ballot.reverse;
         if (votes < options_.min_reads && votes < best) continue;
         std::nth_element(ballot.centres.begin(), ballot.centres.begin() + ballot.centres.size() / 2, ballot.centres.end());
-        const uint32_t centre = std::min(ballot.centres[ballot.centres.size() / 2], sample.unitigs.getNodeLength(unitig));
+        const uint32_t centre = std::min(ballot.centres[ballot.centres.size() / 2], sample.unitigs.node_length(unitig));
         const bool reverse = ballot.reverse > ballot.forward;
-        lift.unitigs.push_back({Vertex::make_vertex(unitig, reverse), reverse ? sample.unitigs.getNodeLength(unitig) - centre : centre});
+        lift.unitigs.push_back({Vertex(unitig, reverse), reverse ? sample.unitigs.node_length(unitig) - centre : centre});
     }
     std::sort(lift.unitigs.begin(), lift.unitigs.end(), [](const AnchorUnitig& a, const AnchorUnitig& b) { return a.vertex < b.vertex; });
     return lift;
@@ -810,14 +812,14 @@ GfaMsReads::Walk GfaMsReads::walk_(const Locus& locus, size_t index, const Sampl
     }
 
     // ------------------------------------------ 2. Shortest Walk from Left to Right Anchor ------------------------------------------
-    const auto length = [&](uint32_t vertex) { return static_cast<int64_t>(sample.unitigs.getNodeLength(Vertex::get_segment_id(vertex))); };
+    const auto length = [&](Vertex vertex) { return static_cast<int64_t>(sample.unitigs.node_length(vertex.node())); };
     std::vector<AnchorUnitig> reversed;
     for (const AnchorUnitig& unitig : walk.right.unitigs) {
-        reversed.push_back({unitig.vertex ^ 1u, static_cast<uint32_t>(length(unitig.vertex)) - unitig.head});
+        reversed.push_back({unitig.vertex.flip(), static_cast<uint32_t>(length(unitig.vertex)) - unitig.head});
     }
     const int64_t slack = static_cast<int64_t>(options_.slack);
     int64_t limit = locus.reads_right.layout_bp - locus.reads_left.layout_bp + slack;
-    std::unordered_map<uint32_t, int64_t> forward = reach_(sample.unitigs, walk.left.unitigs, limit);
+    std::unordered_map<Vertex, int64_t> forward = reach_(sample.unitigs, walk.left.unitigs, limit);
 
     walk.shortest = INT64_MAX;
     for (const AnchorUnitig& unitig : walk.right.unitigs) {
@@ -834,38 +836,37 @@ GfaMsReads::Walk GfaMsReads::walk_(const Locus& locus, size_t index, const Sampl
     // ------------------------------------------ 3. Unitigs on Walks at Most --slack Longer ------------------------------------------
     if (walk.shortest + slack > limit) forward = reach_(sample.unitigs, walk.left.unitigs, walk.shortest + slack);
     limit = walk.shortest + slack;
-    const std::unordered_map<uint32_t, int64_t> backward = reach_(sample.unitigs, reversed, limit);
-    const auto through = [&](uint32_t vertex, int64_t bp) {
-        const auto back = backward.find(vertex ^ 1u);
+    const std::unordered_map<Vertex, int64_t> backward = reach_(sample.unitigs, reversed, limit);
+    const auto through = [&](Vertex vertex, int64_t bp) {
+        const auto back = backward.find(vertex.flip());
         return back == backward.end() ? INT64_MAX : bp + length(vertex) + back->second;
     };
 
     // ------------------------------------------ 4. Reads Between the Two Anchors ------------------------------------------
     for (const auto& [vertex, bp] : forward) {
         if (through(vertex, bp) > limit) continue;
-        const uint32_t unitig = Vertex::get_segment_id(vertex);
-        const int64_t len = length(vertex), back = backward.at(vertex ^ 1u);
+        const NodeId unitig = vertex.node();
+        const int64_t len = length(vertex), back = backward.at(vertex.flip());
         walk.unitigs.push_back(unitig);
         for (const Placement& read : sample.unitig_reads[unitig]) {
-            const int64_t begin = Vertex::get_is_reverse(vertex) ? len - read.end : read.begin;  // on the walked strand
-            const int64_t end = Vertex::get_is_reverse(vertex) ? len - read.begin : read.end;
+            const int64_t begin = vertex.is_reverse() ? len - read.end : read.begin;  // on the walked strand
+            const int64_t end = vertex.is_reverse() ? len - read.begin : read.end;
             if (bp + end > 0 && back + len - begin > 0) walk.reads.push_back(read.id);
         }
     }
-    for (std::vector<uint32_t>* ids : {&walk.unitigs, &walk.reads}) {
-        std::sort(ids->begin(), ids->end());
-        ids->erase(std::unique(ids->begin(), ids->end()), ids->end());
-    }
+    const auto sort_unique = [](auto& ids) { std::sort(ids.begin(), ids.end()); ids.erase(std::unique(ids.begin(), ids.end()), ids.end()); };
+    sort_unique(walk.unitigs);
+    sort_unique(walk.reads);
     return walk;
 }
 
 // Dijkstra: anchor points -> bp to the start of every unitig within limit
-std::unordered_map<uint32_t, int64_t> GfaMsReads::reach_(const GfaGraph& unitigs, const std::vector<AnchorUnitig>& starts, int64_t limit) {
+std::unordered_map<Vertex, int64_t> GfaMsReads::reach_(const GfaGraph& unitigs, const std::vector<AnchorUnitig>& starts, int64_t limit) {
     // ------------------------------------------ 1. Start from the Anchor Points ------------------------------------------
-    using Item = std::pair<int64_t, uint32_t>;  // bp walked, oriented unitig
+    using Item = std::pair<int64_t, Vertex>;  // bp walked, oriented unitig
     std::priority_queue<Item, std::vector<Item>, std::greater<Item>> queue;
-    std::unordered_map<uint32_t, int64_t> distance;
-    const auto relax = [&](uint32_t vertex, int64_t bp) {
+    std::unordered_map<Vertex, int64_t> distance;
+    const auto relax = [&](Vertex vertex, int64_t bp) {
         if (bp > limit) return;
         const auto found = distance.find(vertex);
         if (found != distance.end() && found->second <= bp) return;
@@ -879,8 +880,8 @@ std::unordered_map<uint32_t, int64_t> GfaMsReads::reach_(const GfaGraph& unitigs
         const auto [bp, vertex] = queue.top();
         queue.pop();
         if (bp > distance[vertex]) continue;
-        for (const GfaArc* arc : unitigs.getArcsFromVertex(vertex)) {
-            relax(arc->get_target_vertex_id(), bp + arc->get_source_segment_len());  // source length minus the overlap
+        for (const GfaArc& arc : unitigs.out_arcs(vertex)) {
+            relax(arc.target, bp + arc.lv);  // source length minus the overlap
         }
     }
     return distance;
@@ -973,15 +974,15 @@ void GfaMsReads::save_walk_(Tables& tables, size_t locus, size_t index, uint8_t 
     const auto unitig_names = [&](const Lift& lift) {
         std::vector<std::string> names;
         for (const AnchorUnitig& unitig : lift.unitigs) {
-            names.push_back(sample.unitigs.getNodeName(Vertex::get_segment_id(unitig.vertex)) + (Vertex::get_is_reverse(unitig.vertex) ? '-' : '+'));
+            names.push_back(sample.unitigs.vertex_name(unitig.vertex));
         }
         return join(names);
     };
 
     uint64_t bp = 0;
-    for (uint32_t unitig : walk.unitigs) {
-        bp += sample.unitigs.getNodeLength(unitig);
-        tables.unitigs.save(key + sample.unitigs.getNodeName(unitig) + '\t' + std::to_string(sample.unitigs.getNodeLength(unitig)) + '\n');
+    for (NodeId unitig : walk.unitigs) {
+        bp += sample.unitigs.node_length(unitig);
+        tables.unitigs.save(key + sample.unitigs.node_name(unitig) + '\t' + std::to_string(sample.unitigs.node_length(unitig)) + '\n');
     }
     const bool spanned = walk.status == "spanned";
     tables.samples.save(
@@ -993,7 +994,7 @@ void GfaMsReads::save_walk_(Tables& tables, size_t locus, size_t index, uint8_t 
 
 std::string GfaMsReads::anchor_name_(const Anchor& anchor) const {
     if (anchor.open()) return ".";
-    return nodes_[Vertex::get_segment_id(anchor.vertex)].name + (Vertex::get_is_reverse(anchor.vertex) ? '-' : '+');
+    return vertex_name(anchor.vertex);
 }
 
 // Where a locus begins (or ends) on a contig, in path bp: next to the nearest anchor, past the other on an open side, or the contig end

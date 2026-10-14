@@ -6,10 +6,13 @@
 #include <algorithm>
 #include <ostream>
 #include <cstring>
+#include <fstream>
+#include <iostream>
 
 #include "CommandOptions.hpp"
 #include "kpaf.hpp"
 #include "gfa_parser.hpp"
+#include "logger.hpp"
 
 namespace mapconv {
 
@@ -39,22 +42,24 @@ static inline void write_one_map(std::ostream& out, const std::string& unitig, u
 }
 
 // ---------- GFA2map ----------
-static inline void gfa_to_map(std::vector<std::string> gfaFiles, std::ostream& out) {
+static inline void gfa_to_map(std::vector<std::string> gfaFiles, uint32_t threads, std::ostream& out) {
     log_stream() << "Converting GFA alignments to map format ..." << "\n";
     for (const auto& gfaFile : gfaFiles) {
         log_stream() << "  - Input GFA: " << gfaFile << "\n";
     }
     std::cerr << '\n';
 
-    GfaGraph g; g.load_from_GFA(gfaFiles);
-    const auto& aligns = g.getAlignments();
+    GfaGraph g;
+    g.set_threads(threads);
+    g.load_from_GFA(gfaFiles);
+    const auto& aligns = g.alignments();
 
     std::vector<MapRec> rows;
     rows.reserve(aligns.size());
 
     for (const auto& a : aligns) {
         MapRec r;
-        r.unitig = g.getNodeName(a.unitig_node_id);
+        r.unitig = g.node_name(a.unitig_node_id);
         const uint32_t pos  = a.position_on_unitig;
         const uint32_t rlen = (a.read_end_pos >= a.read_start_pos) ? (a.read_end_pos - a.read_start_pos) : 0u;
         r.u_beg = pos; r.u_end = pos + rlen;
@@ -185,7 +190,7 @@ static inline void file_to_map_auto(const File2mapOpts& params) {
     }
 
     if (!gfa_files.empty()) {
-        gfa_to_map(gfa_files, *out);
+        gfa_to_map(gfa_files, params.threads, *out);
     }
 
     if (!paf_files.empty()) {

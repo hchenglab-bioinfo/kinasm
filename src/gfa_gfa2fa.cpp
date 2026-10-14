@@ -1,4 +1,5 @@
 #include "../include/gfa_gfa2fa.hpp"
+#include "../include/gfa_walker.hpp"
 #include "../include/save.hpp"
 #include <fstream>
 #include <algorithm>
@@ -27,46 +28,30 @@ void Gfa2fa::write_fasta_record_(
     }
 }
 
-bool Gfa2fa::node_good_(uint32_t seg) const {
-    const GfaNode* nd = getNode(seg);
-    return nd && !nd->deleted;
-}
-
-/* ---------- left/right extensions: return extension only ---------- */
-
-std::string Gfa2fa::extend_left_seq_(uint32_t v_forward, uint32_t need_ybp) const {
-    PathSequence p = extend_left_from(v_forward, need_ybp, /*max_steps=*/0);
-    return std::move(p.sequence);
-}
-
-std::string Gfa2fa::extend_right_seq_(uint32_t v_forward, uint32_t need_ybp) const {
-    PathSequence p = extend_right_from(v_forward, need_ybp, /*max_steps=*/0);
-    return std::move(p.sequence);
-}
-
 /* ---------- public I/O ---------- */
 
 void Gfa2fa::dump_to_stream(std::ostream& out) const {
-    const uint32_t N = static_cast<uint32_t>(getNumNodes());
-    for (uint32_t seg = 0; seg < N; ++seg) {
-        const GfaNode* nd = getNode(seg);
-        if (!nd || nd->deleted) continue;
+    const uint32_t N = static_cast<uint32_t>(node_count());
+    const GfaWalker walker(*this);
+    for (uint32_t i = 0; i < N; ++i) {
+        const NodeId node(i);
+        const GfaNode& nd = nodes_[node];
+        if (nd.deleted) continue;
 
-        const uint32_t core_len = real_len_of_(*nd);
+        const uint32_t core_len = real_len_of_(nd);
         if (params_.skip_unknown && core_len == 0) continue;
 
         std::string core;
-        if (!nd->sequence.empty() && nd->sequence != "*") {
-            core.assign(nd->sequence.data(), core_len);
+        if (!nd.sequence.empty() && nd.sequence != "*") {
+            core.assign(nd.sequence.data(), core_len);
         }
 
         const bool do_extend = (params_.extend_ybp > 0) && (core_len < static_cast<uint32_t>(params_.min_len_xbp));
 
         std::string left, right;
         if (do_extend) {
-            const uint32_t v_fw = (seg << 1) | 0; // forward vertex of this segment
-            left  = extend_left_seq_( v_fw, static_cast<uint32_t>(params_.extend_ybp) );
-            right = extend_right_seq_(v_fw, static_cast<uint32_t>(params_.extend_ybp) );
+            left  = seqUtils::revcomp(walker.get_sequence_after(node.forward().flip(), static_cast<uint32_t>(params_.extend_ybp)));
+            right = walker.get_sequence_after(node.forward(), static_cast<uint32_t>(params_.extend_ybp));
         }
 
         std::string all; all.reserve(left.size() + core.size() + right.size());
@@ -74,7 +59,7 @@ void Gfa2fa::dump_to_stream(std::ostream& out) const {
         all.append(core);
         all.append(right);
 
-        write_fasta_record_(out, nd->name, all, static_cast<uint32_t>(params_.wrap_width));
+        write_fasta_record_(out, nd.name, all, static_cast<uint32_t>(params_.wrap_width));
     }
 }
 

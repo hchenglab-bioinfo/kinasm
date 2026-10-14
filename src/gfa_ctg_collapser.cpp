@@ -1,5 +1,6 @@
 #include "../include/gfa_ctg_collapser.hpp"
 
+#include "../include/GZ_chunk_reader.hpp"
 #include "../include/ThreadPool.hpp"
 #include "../include/gfa_name_check.hpp"
 #include "../include/logger.hpp"
@@ -25,17 +26,17 @@ extern "C" {
 
 namespace {
 
-using IntervalIndex = std::unordered_map<uint32_t, std::map<uint32_t, uint32_t>>;
+using IntervalIndex = std::unordered_map<NodeId, std::map<uint32_t, uint32_t>>;
 using ScopedIntervalIndex = std::unordered_map<uint64_t, std::map<uint32_t, uint32_t>>;
 
 struct CtgPathEdge {
-    uint32_t next{UINT32_MAX};
+    Vertex next{Vertex::none()};
     bool enabled{true};
 };
 
-using CtgPathGraph = std::unordered_map<uint32_t, std::vector<CtgPathEdge>>;
+using CtgPathGraph = std::unordered_map<Vertex, std::vector<CtgPathEdge>>;
 
-bool interval_free(const IntervalIndex& index, uint32_t sid, uint32_t beg, uint32_t end) {
+bool interval_free(const IntervalIndex& index, NodeId sid, uint32_t beg, uint32_t end) {
     const auto found = index.find(sid);
     if (found == index.end()) return true;
 
@@ -45,7 +46,7 @@ bool interval_free(const IntervalIndex& index, uint32_t sid, uint32_t beg, uint3
     return next == intervals.begin() || std::prev(next)->second <= beg;
 }
 
-void add_interval(IntervalIndex& index, uint32_t sid, uint32_t beg, uint32_t end) {
+void add_interval(IntervalIndex& index, NodeId sid, uint32_t beg, uint32_t end) {
     index[sid].emplace(beg, end);
 }
 
@@ -111,7 +112,7 @@ void merge_component_groups(std::vector<uint32_t>& groups, uint32_t a, uint32_t 
     if (a != b) groups[b] = a;
 }
 
-uint32_t left_boundary(const IntervalIndex& index, uint32_t sid, uint32_t pos) {
+uint32_t left_boundary(const IntervalIndex& index, NodeId sid, uint32_t pos) {
     const auto found = index.find(sid);
     if (found == index.end()) return 0;
 
@@ -120,7 +121,7 @@ uint32_t left_boundary(const IntervalIndex& index, uint32_t sid, uint32_t pos) {
     return next == intervals.begin() ? 0 : std::prev(next)->second;
 }
 
-uint32_t right_boundary(const IntervalIndex& index, uint32_t sid, uint32_t pos, uint32_t length) {
+uint32_t right_boundary(const IntervalIndex& index, NodeId sid, uint32_t pos, uint32_t length) {
     const auto found = index.find(sid);
     if (found == index.end()) return length;
 
@@ -128,11 +129,7 @@ uint32_t right_boundary(const IntervalIndex& index, uint32_t sid, uint32_t pos, 
     return next == found->second.end() ? length : next->first;
 }
 
-uint32_t path_vertex(const PathSegment& segment) {
-    return Vertex::make_vertex(static_cast<uint32_t>(segment.node_id), segment.is_reverse);
-}
-
-void add_path_edge(CtgPathGraph& graph, uint32_t from, uint32_t to) {
+void add_path_edge(CtgPathGraph& graph, Vertex from, Vertex to) {
     auto& edges = graph[from];
     for (const CtgPathEdge& edge : edges) {
         if (edge.next == to) return;
@@ -140,20 +137,12 @@ void add_path_edge(CtgPathGraph& graph, uint32_t from, uint32_t to) {
     edges.push_back({to, true});
 }
 
-uint64_t path_length(const GfaPath& path, const std::vector<GfaNode>& nodes) {
-    uint64_t length = 0;
-    for (const PathSegment& segment : path.segments) {
-        if (segment.node_id < nodes.size()) length += nodes[segment.node_id].length;
-    }
-    return length;
-}
-
 GfaPath longest_component_path(
     CtgPathGraph& graph,
     const std::vector<GfaNode>& nodes,
     uint64_t& removed_cycle_edges
 ) {
-    std::vector<uint32_t> vertices;
+    std::vector<Vertex> vertices;
     vertices.reserve(graph.size());
     for (auto& item : graph) {
         vertices.push_back(item.first);
@@ -163,15 +152,15 @@ GfaPath longest_component_path(
     }
     std::sort(vertices.begin(), vertices.end());
 
-    struct DfsFrame { uint32_t vertex; size_t edge_index; };
-    std::unordered_map<uint32_t, uint8_t> color;
+    struct DfsFrame { Vertex vertex; size_t edge_index; };
+    std::unordered_map<Vertex, uint8_t> color;
     color.reserve(vertices.size() * 2 + 1);
-    std::vector<uint32_t> postorder;
+    std::vector<Vertex> postorder;
     postorder.reserve(vertices.size());
     std::vector<DfsFrame> stack;
 
     removed_cycle_edges = 0;
-    for (uint32_t root : vertices) {
+    for (Vertex root : vertices) {
         if (color[root] != 0) continue;
         color[root] = 1;
         stack.push_back({root, 0});
@@ -198,42 +187,42 @@ GfaPath longest_component_path(
         }
     }
 
-    std::unordered_map<uint32_t, uint64_t> best_length;
+    std::unordered_map<Vertex, uint64_t> best_length;
     best_length.reserve(vertices.size() * 2 + 1);
-    uint32_t start = UINT32_MAX;
+    Vertex start = Vertex::none();
     uint64_t longest = 0;
-    for (uint32_t vertex : postorder) {
-        const uint32_t sid = Vertex::get_segment_id(vertex);
+    for (Vertex vertex : postorder) {
+        const NodeId sid = vertex.node();
         const uint64_t node_length = sid < nodes.size() ? nodes[sid].length : 0;
         uint64_t score = node_length;
         for (const CtgPathEdge& edge : graph[vertex]) {
             if (edge.enabled) score = std::max(score, node_length + best_length[edge.next]);
         }
         best_length[vertex] = score;
-        if (start == UINT32_MAX || score > longest || (score == longest && vertex < start)) {
+        if (start == Vertex::none() || score > longest || (score == longest && vertex < start)) {
             start = vertex;
             longest = score;
         }
     }
 
     GfaPath path;
-    if (start == UINT32_MAX) return path;
+    if (start == Vertex::none()) return path;
 
-    std::unordered_set<uint32_t> visited;
+    std::unordered_set<NodeId> visited;
     visited.reserve(vertices.size() / 2 + 1);
-    uint32_t current = start;
-    while (current != UINT32_MAX) {
-        const uint32_t sid = Vertex::get_segment_id(current);
+    Vertex current = start;
+    while (current != Vertex::none()) {
+        const NodeId sid = current.node();
         if (sid >= nodes.size() || nodes[sid].deleted || !visited.insert(sid).second) break;
-        path.segments.push_back({sid, Vertex::get_is_reverse(current)});
+        path.vertices.push_back(current);
 
-        uint32_t next = UINT32_MAX;
+        Vertex next = Vertex::none();
         uint64_t next_length = 0;
         for (const CtgPathEdge& edge : graph[current]) {
-            const uint32_t next_sid = Vertex::get_segment_id(edge.next);
+            const NodeId next_sid = edge.next.node();
             if (!edge.enabled || visited.count(next_sid)) continue;
             const uint64_t score = best_length[edge.next];
-            if (next == UINT32_MAX || score > next_length || (score == next_length && edge.next < next)) {
+            if (next == Vertex::none() || score > next_length || (score == next_length && edge.next < next)) {
                 next = edge.next;
                 next_length = score;
             }
@@ -330,8 +319,8 @@ void GfaCtgCollapser::namespace_segment_names_(const std::string& prefix) {
 
     for (uint32_t sid = 0; sid < nodes_.size(); ++sid) {
         GfaNode& node = nodes_[sid];
-        node.name = plan.register_segment_name(node.name, name_to_id_map_);
-        name_to_id_map_.emplace(node.name, sid);
+        node.name = plan.register_node_name(node.name, name_to_id_map_);
+        name_to_id_map_.emplace(node.name, NodeId(sid));
     }
 }
 
@@ -343,7 +332,7 @@ void GfaCtgCollapser::initialize_backbones_() {
         if (nodes_[sid].deleted || origins_[sid].hap == 0) continue;
         const SegmentOrigin& origin = origins_[sid];
         const std::string& sample = sample_names_[origin.sample];
-        backbones_.push_back({sample + "." + nodes_[sid].name, sid});
+        backbones_.push_back({sample + "." + nodes_[sid].name, NodeId(sid)});
     }
 }
 
@@ -375,8 +364,8 @@ std::vector<GfaCtgCollapser::Anchor> GfaCtgCollapser::collect_unique_shared_anch
 
         const GfaAlignment& hap1 = *occurrence.hap1;
         const GfaAlignment& hap2 = *occurrence.hap2;
-        const uint32_t a_sid = static_cast<uint32_t>(hap1.unitig_node_id);
-        const uint32_t b_sid = static_cast<uint32_t>(hap2.unitig_node_id);
+        const NodeId a_sid = hap1.unitig_node_id;
+        const NodeId b_sid = hap2.unitig_node_id;
         const uint32_t a_span = alignment_span_(hap1, nodes_[a_sid].length);
         const uint32_t b_span = alignment_span_(hap2, nodes_[b_sid].length);
         if (a_span == 0 || b_span == 0) continue;
@@ -478,18 +467,18 @@ std::vector<GfaCtgCollapser::AnchorBlock> GfaCtgCollapser::select_nonconflicting
         uint64_t anchors{0};
         uint64_t span{0};
     };
-    std::map<std::pair<uint32_t, uint32_t>, PairScore> scores;
+    std::map<std::pair<NodeId, NodeId>, PairScore> scores;
     for (const AnchorBlock& block : blocks) {
         PairScore& score = scores[{block.a_sid, block.b_sid}];
         score.anchors += block.anchors;
         score.span += uint64_t(block.a_end - block.a_beg) + (block.b_end - block.b_beg);
     }
 
-    std::unordered_map<uint32_t, uint32_t> best_b;
-    std::unordered_map<uint32_t, uint32_t> best_a;
+    std::unordered_map<NodeId, NodeId> best_b;
+    std::unordered_map<NodeId, NodeId> best_a;
     for (const auto& item : scores) {
-        const uint32_t a_sid = item.first.first;
-        const uint32_t b_sid = item.first.second;
+        const NodeId a_sid = item.first.first;
+        const NodeId b_sid = item.first.second;
         const PairScore& score = item.second;
 
         const auto a_it = best_b.find(a_sid);
@@ -508,8 +497,8 @@ std::vector<GfaCtgCollapser::AnchorBlock> GfaCtgCollapser::select_nonconflicting
     }
 
     for (const auto& item : scores) {
-        const uint32_t a_sid = item.first.first;
-        const uint32_t b_sid = item.first.second;
+        const NodeId a_sid = item.first.first;
+        const NodeId b_sid = item.first.second;
         CtgCollapseDebugger::pair_score(
             *this, a_sid, b_sid, item.second.anchors, item.second.span,
             best_b[a_sid] == b_sid || best_a[b_sid] == a_sid
@@ -517,16 +506,16 @@ std::vector<GfaCtgCollapser::AnchorBlock> GfaCtgCollapser::select_nonconflicting
     }
 
     struct PairCandidate {
-        uint32_t a_sid{0};
-        uint32_t b_sid{0};
+        NodeId a_sid;
+        NodeId b_sid;
         uint64_t anchors{0};
         uint64_t span{0};
     };
     std::vector<PairCandidate> candidates;
     candidates.reserve(scores.size());
     for (const auto& item : scores) {
-        const uint32_t a_sid = item.first.first;
-        const uint32_t b_sid = item.first.second;
+        const NodeId a_sid = item.first.first;
+        const NodeId b_sid = item.first.second;
         if (best_b[a_sid] != b_sid && best_a[b_sid] != a_sid) continue;
         candidates.push_back({a_sid, b_sid, item.second.anchors, item.second.span});
     }
@@ -536,7 +525,7 @@ std::vector<GfaCtgCollapser::AnchorBlock> GfaCtgCollapser::select_nonconflicting
         return std::tie(a.a_sid, a.b_sid) < std::tie(b.a_sid, b.b_sid);
     });
 
-    std::unordered_map<uint32_t, uint32_t> short_partner;
+    std::unordered_map<NodeId, NodeId> short_partner;
     std::unordered_set<uint64_t> accepted_pairs;
     accepted_pairs.reserve(candidates.size() * 2 + 1);
     for (const PairCandidate& pair : candidates) {
@@ -603,7 +592,7 @@ std::vector<GfaCtgCollapser::AnchorBlock> GfaCtgCollapser::filter_spanning_block
         uint32_t a_beg{UINT32_MAX}, a_end{0};
         uint32_t b_beg{UINT32_MAX}, b_end{0};
     };
-    using Key = std::tuple<uint32_t, uint32_t, bool>;
+    using Key = std::tuple<NodeId, NodeId, bool>;
     std::map<Key, Bounds> bounds;
     for (const AnchorBlock& block : blocks) {
         Bounds& span = bounds[{block.a_sid, block.b_sid, block.reverse}];
@@ -644,7 +633,7 @@ void GfaCtgCollapser::align_missed_stretches_(
     const std::string& prefix
 ) {
     // ------ What shared reads hold ------
-    std::map<std::tuple<uint32_t, uint32_t, bool>, AnchorBlock> spans;
+    std::map<std::tuple<NodeId, NodeId, bool>, AnchorBlock> spans;
     for (const AnchorBlock& block : blocks) {
         AnchorBlock& span = spans.try_emplace({block.a_sid, block.b_sid, block.reverse}, block).first->second;
         span.a_beg = std::min(span.a_beg, block.a_beg);
@@ -660,39 +649,39 @@ void GfaCtgCollapser::align_missed_stretches_(
         anchored[span.a_sid] = anchored[span.b_sid] = 1;
     }
     for (const BubbleAlignment& alignment : bubble_aligns_) {
-        held[Vertex::get_segment_id(alignment.v_a)].emplace_back(alignment.beg_a, alignment.end_a);
-        held[Vertex::get_segment_id(alignment.v_b)].emplace_back(alignment.beg_b, alignment.end_b);
+        held[alignment.v_a.node()].emplace_back(alignment.beg_a, alignment.end_a);
+        held[alignment.v_b.node()].emplace_back(alignment.beg_b, alignment.end_b);
     }
 
     // ------ The contigs to align to, and what aligns to them ------
-    std::vector<uint32_t> contigs[2];
+    std::vector<NodeId> contigs[2];
     std::vector<uint64_t> lengths[2];
     for (uint32_t sid = 0; sid < std::min(nodes_.size(), origins_.size()); ++sid) {
         if (nodes_[sid].deleted || origins_[sid].hap == 0) continue;
-        contigs[origins_[sid].hap - 1].push_back(sid);
+        contigs[origins_[sid].hap - 1].push_back(NodeId(sid));
         lengths[origins_[sid].hap - 1].push_back(nodes_[sid].length);
     }
     const uint32_t reference_hap = compute_n50(lengths[1]) > compute_n50(lengths[0]) ? 1 : 0;
 
     std::vector<AlignedPath> aligned_paths;
     std::vector<std::vector<uint32_t>> aligned_ids(nodes_.size());
-    const auto add_aligned = [&](uint32_t sid, uint32_t beg, uint32_t end) {
+    const auto add_aligned = [&](NodeId sid, uint32_t beg, uint32_t end) {
         AlignedPath aligned;
         const bool whole = beg == 0 && end == nodes_[sid].length;
         aligned.name = whole ? nodes_[sid].name : nodes_[sid].name + ':' + std::to_string(beg) + '-' + std::to_string(end);
-        aligned.sequence = slice_seq_or_star_(nodes_, sid, beg, end, false);
+        aligned.sequence = slice_sequence_(sid, beg, end, false);
         if (aligned.sequence.empty() || aligned.sequence == "*") return;
-        aligned.pieces.push_back({Vertex::make_vertex(sid, false), 0, end - beg, beg});
+        aligned.pieces.push_back({sid.forward(), 0, end - beg, beg});
         aligned.id = static_cast<uint32_t>(aligned_paths.size());
         aligned.sample = origins_[sid].hap - 1;
         if (anchored[sid]) aligned.owner = aligned.id;
         aligned_ids[sid].push_back(aligned.id);
         aligned_paths.push_back(std::move(aligned));
     };
-    for (uint32_t sid : contigs[reference_hap]) add_aligned(sid, 0, nodes_[sid].length);
+    for (NodeId sid : contigs[reference_hap]) add_aligned(sid, 0, nodes_[sid].length);
     const size_t reference_count = aligned_paths.size();
     size_t stretches = 0;
-    for (uint32_t sid : contigs[1 - reference_hap]) {
+    for (NodeId sid : contigs[1 - reference_hap]) {
         if (!anchored[sid]) {
             add_aligned(sid, 0, nodes_[sid].length);
             continue;
@@ -722,8 +711,8 @@ void GfaCtgCollapser::align_missed_stretches_(
     if (alignments.empty()) return;
 
     // ------ The pairs whose alignments span --ctg_cov of either path ------
-    const auto aligned_at = [&](uint32_t vertex, uint32_t pos) {
-        const std::vector<uint32_t>& ids = aligned_ids[Vertex::get_segment_id(vertex)];
+    const auto aligned_at = [&](Vertex vertex, uint32_t pos) {
+        const std::vector<uint32_t>& ids = aligned_ids[vertex.node()];
         return *std::find_if(ids.begin(), ids.end(), [&](uint32_t id) {
             return pos < aligned_paths[id].pieces.front().node_beg + aligned_paths[id].sequence.size();
         });
@@ -734,7 +723,7 @@ void GfaCtgCollapser::align_missed_stretches_(
     };
     using Key = std::tuple<uint32_t, uint32_t, bool>;
     const auto key_of = [&](const BubbleAlignment& alignment) {
-        const bool reverse = Vertex::get_is_reverse(alignment.v_a) != Vertex::get_is_reverse(alignment.v_b);
+        const bool reverse = alignment.v_a.is_reverse() != alignment.v_b.is_reverse();
         return Key{aligned_at(alignment.v_a, alignment.beg_a), aligned_at(alignment.v_b, alignment.beg_b), reverse};
     };
     std::map<Key, Bounds> bounds;
@@ -777,7 +766,7 @@ std::vector<GfaCtgCollapser::AnchorBlock> GfaCtgCollapser::build_alignment_regio
         return anchors;
     }
 
-    using GroupKey = std::tuple<uint32_t, uint32_t, bool>;
+    using GroupKey = std::tuple<NodeId, NodeId, bool>;
     std::map<GroupKey, std::vector<AnchorBlock>> groups;
     std::unordered_map<uint64_t, uint8_t> orientations;
     IntervalIndex a_anchors, b_anchors;
@@ -863,16 +852,16 @@ std::vector<GfaCtgCollapser::AnchorBlock> GfaCtgCollapser::build_alignment_regio
 }
 
 std::vector<GfaCtgCollapser::BubbleAlignment> GfaCtgCollapser::align_block_(const AnchorBlock& block) {
-    std::string a_seq = slice_seq_or_star_(nodes_, block.a_sid, block.a_beg, block.a_end, false);
-    std::string b_seq = slice_seq_or_star_(nodes_, block.b_sid, block.b_beg, block.b_end, block.reverse);
+    std::string a_seq = slice_sequence_(block.a_sid, block.a_beg, block.a_end, false);
+    std::string b_seq = slice_sequence_(block.b_sid, block.b_beg, block.b_end, block.reverse);
     if (a_seq.empty() || b_seq.empty() || a_seq == "*" || b_seq == "*") {
         CtgCollapseDebugger::alignment(*this, block, 0);
         return {};
     }
 
     std::vector<BubbleAlignment> alignments = align_and_pack_(
-        Vertex::make_vertex(block.a_sid, false),
-        Vertex::make_vertex(block.b_sid, block.reverse),
+        block.a_sid.forward(),
+        Vertex(block.b_sid, block.reverse),
         nodes_[block.a_sid].name,
         nodes_[block.b_sid].name,
         a_seq, b_seq,
@@ -914,12 +903,12 @@ std::vector<GfaPath> GfaCtgCollapser::build_component_paths_(
     size_t* component_count,
     uint64_t* removed_cycle_edges
 ) const {
-    const auto& component_ids = segment_components();
+    const auto& component_ids = node_components();
 
     std::map<uint32_t, std::vector<size_t>> groups;
     for (size_t path_id : path_ids) {
-        if (path_id >= paths_.size() || paths_[path_id].segments.empty()) continue;
-        const uint64_t sid = paths_[path_id].segments.front().node_id;
+        if (path_id >= paths_.size() || paths_[path_id].vertices.empty()) continue;
+        const NodeId sid = paths_[path_id].vertices.front().node();
         if (sid >= component_ids.size() || component_ids[sid] == UINT32_MAX) continue;
         groups[component_ids[sid]].push_back(path_id);
     }
@@ -939,22 +928,21 @@ std::vector<GfaPath> GfaCtgCollapser::build_component_paths_(
         CtgPathGraph graph;
         for (size_t path_idx : members) {
             const GfaPath& path = paths_[path_idx];
-            for (const PathSegment& segment : path.segments) {
-                const uint32_t vertex = path_vertex(segment);
+            for (Vertex vertex : path.vertices) {
                 graph.try_emplace(vertex);
-                graph.try_emplace(vertex ^ 1u);
+                graph.try_emplace(vertex.flip());
             }
-            for (size_t i = 1; i < path.segments.size(); ++i) {
-                const uint32_t from = path_vertex(path.segments[i - 1]);
-                const uint32_t to = path_vertex(path.segments[i]);
+            for (size_t i = 1; i < path.vertices.size(); ++i) {
+                const Vertex from = path.vertices[i - 1];
+                const Vertex to = path.vertices[i];
                 add_path_edge(graph, from, to);
-                add_path_edge(graph, to ^ 1u, from ^ 1u);
+                add_path_edge(graph, to.flip(), from.flip());
             }
         }
 
         uint64_t component_cycle_edges = 0;
         GfaPath path = longest_component_path(graph, nodes_, component_cycle_edges);
-        if (path.segments.empty()) continue;
+        if (path.vertices.empty()) continue;
         removed += component_cycle_edges;
         path.name = name_prefix + "component" + std::to_string(component);
         component_paths.push_back(std::move(path));
@@ -1020,32 +1008,32 @@ void GfaCtgCollapser::trim_unshared_ends() {
     std::vector<uint32_t> walks(nodes_.size(), 0);
     for (const GfaPath& path : paths_) {
         if (is_component_path(path.name)) continue;
-        for (const PathSegment& segment : path.segments) ++walks[segment.node_id];
+        for (Vertex vertex : path.vertices) ++walks[vertex.node()];
     }
-    const auto own = [&](const PathSegment& segment) { return walks[segment.node_id] == 1; };
+    const auto own = [&](Vertex vertex) { return walks[vertex.node()] == 1; };
     size_t trimmed = 0;
     uint64_t removed_bp = 0;
     for (GfaPath& path : paths_) {
         if (is_component_path(path.name)) continue;
         uint64_t length = 0;
-        for (const PathSegment& segment : path.segments) length += nodes_[segment.node_id].length;
-        const size_t head = std::find_if_not(path.segments.begin(), path.segments.end(), own) - path.segments.begin();
-        const size_t tail = std::find_if_not(path.segments.rbegin(), path.segments.rend(), own) - path.segments.rbegin();
-        if (length >= collapser_params_.ctg_min_len || head == path.segments.size() || head + tail == 0) continue;
-        for (size_t i = 0; i < head; ++i) path.trimmed_bp += nodes_[path.segments[i].node_id].length;
-        for (size_t i = path.segments.size() - tail; i < path.segments.size(); ++i) path.trimmed_end_bp += nodes_[path.segments[i].node_id].length;
-        for (size_t i = 0; i < path.segments.size(); ++i) {
-            if (i >= head && i + tail < path.segments.size()) continue;
-            removed_bp += nodes_[path.segments[i].node_id].length;
-            delete_segment(static_cast<uint32_t>(path.segments[i].node_id));
+        for (Vertex vertex : path.vertices) length += nodes_[vertex.node()].length;
+        const size_t head = std::find_if_not(path.vertices.begin(), path.vertices.end(), own) - path.vertices.begin();
+        const size_t tail = std::find_if_not(path.vertices.rbegin(), path.vertices.rend(), own) - path.vertices.rbegin();
+        if (length >= collapser_params_.ctg_min_len || head == path.vertices.size() || head + tail == 0) continue;
+        for (size_t i = 0; i < head; ++i) path.trimmed_bp += nodes_[path.vertices[i].node()].length;
+        for (size_t i = path.vertices.size() - tail; i < path.vertices.size(); ++i) path.trimmed_end_bp += nodes_[path.vertices[i].node()].length;
+        for (size_t i = 0; i < path.vertices.size(); ++i) {
+            if (i >= head && i + tail < path.vertices.size()) continue;
+            removed_bp += nodes_[path.vertices[i].node()].length;
+            delete_node_(path.vertices[i].node());
         }
-        path.segments.erase(path.segments.end() - tail, path.segments.end());
-        path.segments.erase(path.segments.begin(), path.segments.begin() + head);
+        path.vertices.erase(path.vertices.end() - tail, path.vertices.end());
+        path.vertices.erase(path.vertices.begin(), path.vertices.begin() + head);
         ++trimmed;
     }
-    rebuild_after_edits();
-    for (GfaPath& path : paths_) std::erase_if(path.segments, [&](const PathSegment& segment) { return nodes_[segment.node_id].deleted; });
-    std::erase_if(paths_, [](const GfaPath& path) { return path.segments.empty(); });
+    rebuild_after_edits_();
+    for (GfaPath& path : paths_) std::erase_if(path.vertices, [&](Vertex vertex) { return nodes_[vertex.node()].deleted; });
+    std::erase_if(paths_, [](const GfaPath& path) { return path.vertices.empty(); });
 
     log_stream() << "Trimming the ends of contigs under " << collapser_params_.ctg_min_len << " bp that no other contig walks (--keep_ends skips this) ...\n";
     log_stream() << "  - Contigs trimmed: " << trimmed << "\n";
@@ -1067,14 +1055,14 @@ void GfaCtgCollapser::rebuild_backbone_paths_(const SegReplace::Expander& expand
             const SegReplace::Seg piece = SegReplace::Interval::pack(backbone.sid, cuts[i - 1], cuts[i], false);
             const SegReplace::Expansion expansion = expander.query(piece);
             for (SegReplace::Seg interval : expansion) {
-                const uint32_t sid = materialized_segment_(interval);
-                if (sid == UINT32_MAX || sid >= nodes_.size() || nodes_[sid].deleted) continue;
-                const bool reverse = SegReplace::Interval::is_reverse(interval);
-                if (!path.segments.empty() && path.segments.back().node_id == sid && path.segments.back().is_reverse == reverse) continue;
-                path.segments.push_back({sid, reverse});
+                const NodeId sid = materialized_segment_(interval);
+                if (node_deleted(sid)) continue;
+                const Vertex vertex(sid, SegReplace::Interval::is_reverse(interval));
+                if (!path.vertices.empty() && path.vertices.back() == vertex) continue;
+                path.vertices.push_back(vertex);
             }
         }
-        if (!path.segments.empty()) {
+        if (!path.vertices.empty()) {
             paths_.push_back(std::move(path));
         }
     }
@@ -1093,9 +1081,9 @@ std::vector<GfaCtgCollapser::AlignedPath> GfaCtgCollapser::build_aligned_paths_(
     }
 
     std::vector<AlignedPath> result;
-    const std::vector<uint32_t>& component_ids = segment_components();
+    const std::vector<uint32_t>& component_ids = node_components();
     const auto component_of = [&](const GfaPath& path) {
-        const uint64_t sid = path.segments.front().node_id;
+        const NodeId sid = path.vertices.front().node();
         return sid < component_ids.size() ? component_ids[sid] : UINT32_MAX;
     };
     constexpr uint32_t off_slice = UINT32_MAX - 1;  // a node of a path cut to the windows, off them
@@ -1107,7 +1095,7 @@ std::vector<GfaCtgCollapser::AlignedPath> GfaCtgCollapser::build_aligned_paths_(
     std::unordered_set<uint32_t> query_components;
     std::vector<std::tuple<uint32_t, int64_t, int64_t, std::string>> query_windows;  // component, window of a query, the query
     for (const GfaPath& path : paths_) {
-        if (!query_targets || path.segments.empty() || !query_targets->contains(path.name)) continue;
+        if (!query_targets || path.vertices.empty() || !query_targets->contains(path.name)) continue;
         query_components.insert(component_of(path));
         if (!windows) continue;
         const auto window = windows->find(path.name);  // none: the whole backbone
@@ -1127,15 +1115,15 @@ std::vector<GfaCtgCollapser::AlignedPath> GfaCtgCollapser::build_aligned_paths_(
         bool reverse{false};  // its forward strand runs against the layout
     };
     std::vector<LayoutNode> layout_of(windows ? nodes_.size() : 0);  // node -> where the P line cut to the windows lays it
-    // Cuts segments [first, last) of a P line, offset bp after its start, to the slices of its component: base x of the P line
+    // Cuts vertices [first, last) of a P line, offset bp after its start, to the slices of its component: base x of the P line
     // lies at origin + x on the layout, or at origin - 1 - x when it runs against it
     const auto slice_run = [&](const GfaPath& path, size_t first, size_t last, uint64_t offset, int64_t origin, bool against) {
         const uint32_t component = component_of(path);
         for (size_t k = first, bp = offset; k < last; ++k) {
-            const PathSegment& segment = path.segments[k];
-            const uint64_t length = nodes_[segment.node_id].length;
-            holder[segment.node_id] = off_slice;
-            layout_of[segment.node_id] = {against ? origin - static_cast<int64_t>(bp + length) : origin + static_cast<int64_t>(bp), segment.is_reverse != against};
+            const Vertex vertex = path.vertices[k];
+            const uint64_t length = nodes_[vertex.node()].length;
+            holder[vertex.node()] = off_slice;
+            layout_of[vertex.node()] = {against ? origin - static_cast<int64_t>(bp + length) : origin + static_cast<int64_t>(bp), vertex.is_reverse() != against};
             bp += length;
         }
         for (uint32_t id = 0; id < slices.size(); ++id) {
@@ -1144,8 +1132,8 @@ std::vector<GfaCtgCollapser::AlignedPath> GfaCtgCollapser::build_aligned_paths_(
             size_t head = last, tail = last;
             uint64_t bp = offset, head_bp = 0, tail_bp = 0;
             for (size_t k = first; k < last; ++k) {
-                const uint64_t length = nodes_[path.segments[k].node_id].length;
-                const int64_t layout_begin = layout_of[path.segments[k].node_id].layout_begin;
+                const uint64_t length = nodes_[path.vertices[k].node()].length;
+                const int64_t layout_begin = layout_of[path.vertices[k].node()].layout_begin;
                 if (layout_begin < end && layout_begin + static_cast<int64_t>(length) > begin) {
                     if (head == last) {
                         head = k;
@@ -1164,7 +1152,7 @@ std::vector<GfaCtgCollapser::AlignedPath> GfaCtgCollapser::build_aligned_paths_(
             slice.target = id;
             spell_path_(path, slice, head, tail);
             if (slice.pieces.empty()) continue;
-            for (const PathPiece& piece : slice.pieces) holder[Vertex::get_segment_id(piece.vertex)] = static_cast<uint32_t>(result.size());
+            for (const PathPiece& piece : slice.pieces) holder[piece.vertex.node()] = static_cast<uint32_t>(result.size());
             result.push_back(std::move(slice));
         }
     };
@@ -1178,8 +1166,8 @@ std::vector<GfaCtgCollapser::AlignedPath> GfaCtgCollapser::build_aligned_paths_(
                 component_path = component_path || path.name.starts_with(sample_name + ".component");
             }
         }
-        if ((!component_path && !query_path) || path.segments.empty()) continue;
-        const uint32_t first_sid = static_cast<uint32_t>(path.segments.front().node_id);
+        if ((!component_path && !query_path) || path.vertices.empty()) continue;
+        const NodeId first_sid = path.vertices.front().node();
         if (first_sid >= nodes_.size()) continue;
 
         uint32_t sample = UINT32_MAX;
@@ -1210,7 +1198,7 @@ std::vector<GfaCtgCollapser::AlignedPath> GfaCtgCollapser::build_aligned_paths_(
             const uint32_t component = component_of(path);
             if (component == UINT32_MAX || query_components.contains(component)) continue;
             if (windows) {  // the backbone is the layout of its component
-                slice_run(path, 0, path.segments.size(), 0, 0, false);
+                slice_run(path, 0, path.vertices.size(), 0, 0, false);
                 continue;
             }
             aligned.name = path.name;
@@ -1230,19 +1218,19 @@ std::vector<GfaCtgCollapser::AlignedPath> GfaCtgCollapser::build_aligned_paths_(
     // where it branches off and cut to them; else it joins the backbone it branches off, or the backbone of its component
     std::unordered_map<uint32_t, uint32_t> backbone_of;  // component -> its whole backbone
     for (uint32_t i = 0; i < result.size(); ++i) {
-        for (const PathPiece& piece : result[i].pieces) holder[Vertex::get_segment_id(piece.vertex)] = i;
+        for (const PathPiece& piece : result[i].pieces) holder[piece.vertex.node()] = i;
         if (!windows && result[i].target != UINT32_MAX && (!query_targets || !query_targets->contains(result[i].name))) backbone_of.emplace(result[i].target, i);
     }
-    // on_run(first, last, from, to) on each run of segments in [begin, end) no backbone holds, longer than ctg_side; offset: bp before begin
+    // on_run(first, last, from, to) on each run of vertices in [begin, end) no backbone holds, longer than ctg_side; offset: bp before begin
     const auto for_each_run = [&](const GfaPath& path, size_t begin, size_t end, uint64_t offset, const auto& on_run) {
         for (size_t i = begin; i < end;) {
-            if (holder[path.segments[i].node_id] != UINT32_MAX) {
-                offset += nodes_[path.segments[i++].node_id].length;
+            if (holder[path.vertices[i].node()] != UINT32_MAX) {
+                offset += nodes_[path.vertices[i++].node()].length;
                 continue;
             }
             const size_t first = i;
             const uint64_t from = offset;
-            while (i < end && holder[path.segments[i].node_id] == UINT32_MAX) offset += nodes_[path.segments[i++].node_id].length;
+            while (i < end && holder[path.vertices[i].node()] == UINT32_MAX) offset += nodes_[path.vertices[i++].node()].length;
             if (offset - from > collapser_params_.ctg_side) on_run(first, i, from, offset);
         }
     };
@@ -1250,7 +1238,7 @@ std::vector<GfaCtgCollapser::AlignedPath> GfaCtgCollapser::build_aligned_paths_(
     std::vector<Run> runs;
     for (const GfaPath& path : paths_) {
         if (collapser_params_.ctg_side == 0 || is_component_path(path.name) || is_coassembly_name(path.name)) continue;  // co-assemblies only bridge
-        for_each_run(path, 0, path.segments.size(), 0, [&](size_t first, size_t last, uint64_t from, uint64_t to) { runs.push_back({&path, first, last, from, to}); });
+        for_each_run(path, 0, path.vertices.size(), 0, [&](size_t first, size_t last, uint64_t from, uint64_t to) { runs.push_back({&path, first, last, from, to}); });
     }
     std::stable_sort(runs.begin(), runs.end(), [](const Run& a, const Run& b) { return a.to - a.from > b.to - b.from; });
     for (const Run& run : runs) {  // a longer stretch may have taken some of its nodes
@@ -1258,16 +1246,16 @@ std::vector<GfaCtgCollapser::AlignedPath> GfaCtgCollapser::build_aligned_paths_(
         for_each_run(path, run.first, run.last, run.from, [&](size_t first, size_t last, uint64_t from, uint64_t to) {
             if (windows) {  // it goes on from the node before it, or into the one after it, laid already; a contig off every backbone has no place
                 const size_t k = first > 0 ? first - 1 : last;
-                if (k == path.segments.size()) return;
-                const PathSegment& segment = path.segments[k];
-                const LayoutNode& node = layout_of[segment.node_id];
-                const int64_t length = nodes_[segment.node_id].length;
+                if (k == path.vertices.size()) return;
+                const Vertex vertex = path.vertices[k];
+                const LayoutNode& node = layout_of[vertex.node()];
+                const int64_t length = nodes_[vertex.node()].length;
                 const int64_t before_bp = k < first ? static_cast<int64_t>(from) - length : static_cast<int64_t>(to);  // of the contig before that node
-                const bool against = segment.is_reverse != node.reverse;  // the contig runs against the layout there
+                const bool against = vertex.is_reverse() != node.reverse;  // the contig runs against the layout there
                 slice_run(path, first, last, from, against ? node.layout_begin + length + before_bp : node.layout_begin - before_bp, against);
                 return;
             }
-            const auto held = [&](size_t k) { return k < path.segments.size() && holder[path.segments[k].node_id] < result.size() ? holder[path.segments[k].node_id] : UINT32_MAX; };
+            const auto held = [&](size_t k) { return k < path.vertices.size() && holder[path.vertices[k].node()] < result.size() ? holder[path.vertices[k].node()] : UINT32_MAX; };
             uint32_t owner = first > 0 ? held(first - 1) : UINT32_MAX;
             if (owner == UINT32_MAX) owner = held(last);
             if (owner == UINT32_MAX) {
@@ -1283,7 +1271,7 @@ std::vector<GfaCtgCollapser::AlignedPath> GfaCtgCollapser::build_aligned_paths_(
             stretch.sample = result[owner].sample;
             spell_path_(path, stretch, first, last);
             if (stretch.pieces.empty()) return;
-            for (const PathPiece& piece : stretch.pieces) holder[Vertex::get_segment_id(piece.vertex)] = static_cast<uint32_t>(result.size());
+            for (const PathPiece& piece : stretch.pieces) holder[piece.vertex.node()] = static_cast<uint32_t>(result.size());
             result.push_back(std::move(stretch));
         });
     }
@@ -1291,13 +1279,13 @@ std::vector<GfaCtgCollapser::AlignedPath> GfaCtgCollapser::build_aligned_paths_(
     return result;
 }
 
-// The sequence of segments [first, last) of a P line with the node of each piece; none when a node has no sequence
+// The sequence of vertices [first, last) of a P line with the node of each piece; none when a node has no sequence
 void GfaCtgCollapser::spell_path_(const GfaPath& path, AlignedPath& aligned, size_t first, size_t last) const {
-    for (size_t i = first; i < std::min(last, path.segments.size()); ++i) {
-        const PathSegment& segment = path.segments[i];
-        const uint32_t sid = static_cast<uint32_t>(segment.node_id);
+    for (size_t i = first; i < std::min(last, path.vertices.size()); ++i) {
+        const Vertex vertex = path.vertices[i];
+        const NodeId sid = vertex.node();
         if (sid >= nodes_.size() || nodes_[sid].deleted) continue;
-        const std::string seq = get_oriented_sequence(Vertex(Vertex::make_vertex(sid, segment.is_reverse)));
+        const std::string seq = get_oriented_sequence(vertex);
         if (seq.empty() || seq == "*") {
             aligned.sequence.clear();
             aligned.pieces.clear();
@@ -1305,7 +1293,7 @@ void GfaCtgCollapser::spell_path_(const GfaPath& path, AlignedPath& aligned, siz
         }
         const uint32_t beg = static_cast<uint32_t>(aligned.sequence.size());
         aligned.sequence += seq;
-        aligned.pieces.push_back({Vertex::make_vertex(sid, segment.is_reverse), beg, static_cast<uint32_t>(aligned.sequence.size())});
+        aligned.pieces.push_back({vertex, beg, static_cast<uint32_t>(aligned.sequence.size())});
     }
 }
 
@@ -1326,7 +1314,7 @@ std::vector<GfaCtgCollapser::BubbleAlignment> GfaCtgCollapser::split_path_alignm
         uint32_t pos = 0;
         for (auto it = query.pieces.rbegin(); it != query.pieces.rend(); ++it) {
             const uint32_t len = it->end - it->beg;
-            query_pieces.push_back({it->vertex ^ 1u, pos, pos + len, nodes_[Vertex::get_segment_id(it->vertex)].length - it->node_beg - len});
+            query_pieces.push_back({it->vertex.flip(), pos, pos + len, nodes_[it->vertex.node()].length - it->node_beg - len});
             pos += len;
         }
     }
@@ -1351,14 +1339,14 @@ std::vector<GfaCtgCollapser::BubbleAlignment> GfaCtgCollapser::split_path_alignm
         const PathPiece& b = query_pieces[start_qi];
         uint32_t a0 = start_rp - a.beg + a.node_beg, a1 = rp - a.beg + a.node_beg;
         uint32_t b0 = start_qp - b.beg + b.node_beg, b1 = qp - b.beg + b.node_beg;
-        const uint32_t a_sid = Vertex::get_segment_id(a.vertex);
-        const uint32_t b_sid = Vertex::get_segment_id(b.vertex);
+        const NodeId a_sid = a.vertex.node();
+        const NodeId b_sid = b.vertex.node();
         if (a0 >= a1 || b0 >= b1 || a_sid == b_sid) { piece_ops.clear(); return; }
-        if (Vertex::get_is_reverse(a.vertex)) {
+        if (a.vertex.is_reverse()) {
             const uint32_t len = nodes_[a_sid].length;
             const uint32_t x = len - a1; a1 = len - a0; a0 = x;
         }
-        if (Vertex::get_is_reverse(b.vertex)) {
+        if (b.vertex.is_reverse()) {
             const uint32_t len = nodes_[b_sid].length;
             const uint32_t x = len - b1; b1 = len - b0; b0 = x;
         }
@@ -1432,7 +1420,7 @@ void GfaCtgCollapser::merge_haplotypes(
 
     const auto groups = build_align_groups_();
     build_propagate_prune_cuts_(groups);
-    if (DEBUG_ENABLED) print_cuts(cuts_);
+    if (DEBUG_ENABLED) print_cuts_(cuts_);
     build_rulemap_(groups);
 
     SegReplace::Expander expander = build_SegReplace_();
@@ -1442,7 +1430,7 @@ void GfaCtgCollapser::merge_haplotypes(
         if (backbone.sid >= nodes_.size() || nodes_[backbone.sid].deleted) continue;
         GfaPath path;
         path.name = backbone.name;
-        path.segments.push_back({backbone.sid, false});
+        path.vertices.push_back(backbone.sid.forward());
         backbone_paths.push_back(std::move(path));
     }
     GfaPathCycleGuard(*this).filter_rules(backbone_paths, expander);
@@ -1452,7 +1440,7 @@ void GfaCtgCollapser::merge_haplotypes(
     rebuild_backbone_paths_(expander);
     remove_unused_nodes_();
     append_component_paths_();
-    CtgCollapseDebugger::paths(*this);
+    CtgCollapseDebugger::print_paths(*this);
     if (!alt_nodes_.empty()) rename_alt_nodes_(sample_names_.front() + ".");  // <sample>.A<n>, as every segment of a sample
 
     if (!vcf_files.empty()) {
@@ -2302,12 +2290,12 @@ std::unordered_set<std::string> GfaCtgCollapser::place_contigs(
     std::vector<uint8_t> walked(nodes_.size(), 0);
     for (const GfaPath& path : paths_) {
         if (is_component_path(path.name) || components.contains(path.name)) continue;
-        for (const PathSegment& segment : path.segments) walked[segment.node_id] = 1;
+        for (Vertex vertex : path.vertices) walked[vertex.node()] = 1;
     }
     std::unordered_set<std::string> placed;
     for (const GfaPath& path : paths_) {
         if (!components.contains(path.name)) continue;
-        if (std::any_of(path.segments.begin(), path.segments.end(), [&](const PathSegment& segment) { return walked[segment.node_id]; })) placed.insert(path.name);
+        if (std::any_of(path.vertices.begin(), path.vertices.end(), [&](Vertex vertex) { return walked[vertex.node()]; })) placed.insert(path.name);
     }
     log_stream() << "Summarizing the placement ...\n";
     log_stream() << "  - Contigs placed: " << placed.size() << " of " << components.size() << "\n\n";
@@ -2347,13 +2335,13 @@ void GfaCtgCollapser::drop_unmerged_contigs_() {
     const uint32_t ctg_min_len = collapser_params_.ctg_min_len;
     if (ctg_min_len == 0 || paths_.empty()) return;
 
-    const std::vector<uint32_t>& component_ids = segment_components();
+    const std::vector<uint32_t>& component_ids = node_components();
     std::unordered_map<uint32_t, std::vector<uint64_t>> contig_lens;
     for (const GfaPath& path : paths_) {
         if (is_component_path(path.name)) continue;
         uint64_t length = 0;
-        for (const PathSegment& segment : path.segments) length += nodes_[segment.node_id].length;
-        contig_lens[component_ids[path.segments.front().node_id]].push_back(length);
+        for (Vertex vertex : path.vertices) length += nodes_[vertex.node()].length;
+        contig_lens[component_ids[path.vertices.front().node()]].push_back(length);
     }
     std::unordered_set<uint32_t> dropped;
     uint64_t short_contigs = 0, dropped_bp = 0;
@@ -2364,10 +2352,10 @@ void GfaCtgCollapser::drop_unmerged_contigs_() {
         dropped_bp += lens.front();
     }
     for (uint32_t sid = 0; sid < nodes_.size(); ++sid) {
-        if (!nodes_[sid].deleted && dropped.contains(component_ids[sid])) delete_segment(sid);
+        if (!nodes_[sid].deleted && dropped.contains(component_ids[sid])) delete_node_(NodeId(sid));
     }
-    rebuild_after_edits();
-    std::erase_if(paths_, [&](const GfaPath& path) { return nodes_[path.segments.front().node_id].deleted; });
+    rebuild_after_edits_();
+    std::erase_if(paths_, [&](const GfaPath& path) { return nodes_[path.vertices.front().node()].deleted; });
 
     log_stream() << "Dropping contigs shorter than " << ctg_min_len << " bp that merged with no other contig (--ctg_min_len) ...\n";
     log_stream() << "  - Short contigs merged and kept: " << short_contigs - dropped.size() << "\n";
@@ -2423,8 +2411,8 @@ void CtgCollapseDebugger::blocks(
 
 void CtgCollapseDebugger::pair_score(
     const GfaCtgCollapser& collapser,
-    uint32_t a_sid,
-    uint32_t b_sid,
+    NodeId a_sid,
+    NodeId b_sid,
     uint64_t anchors,
     uint64_t span,
     bool selected
@@ -2464,14 +2452,14 @@ void CtgCollapseDebugger::alignment(
                    << " results=" << alignment_count << '\n';
 }
 
-void CtgCollapseDebugger::paths(const GfaCtgCollapser& collapser) {
+void CtgCollapseDebugger::print_paths(const GfaCtgCollapser& collapser) {
     if (!DEBUG_ENABLED) return;
     debug_stream() << "GFA paths: " << collapser.paths_.size() << '\n';
     for (const GfaPath& path : collapser.paths_) {
         std::ostringstream out;
         out << "  - " << path.name << ':';
-        for (const PathSegment& segment : path.segments) {
-            out << ' ' << collapser.nodes_[segment.node_id].name << (segment.is_reverse ? '-' : '+');
+        for (Vertex vertex : path.vertices) {
+            out << ' ' << collapser.vertex_name(vertex);
         }
         debug_stream() << out.str() << '\n';
     }

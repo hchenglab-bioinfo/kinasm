@@ -20,6 +20,8 @@
 #include "gfa_parser.hpp"
 #include "gfa_walker.hpp"
 #include "gfa_bubble_types.hpp"
+#include "gfa_bubble_logger.hpp"
+#include "minimizer_dna.hpp"
 
 #include "bloom_filter.hpp"
 
@@ -54,38 +56,32 @@ public:
     ) const;
     void print_bubbles() const;
 
-    void find_forks();
-    const std::vector<ForkGroup>& get_forks() const { return forks_; }
-    void print_forks() const;
-
     void find_homologous_paths();
     const std::vector<HomologousPath>& get_homologous_paths() const { return homologous_paths_; }
     void print_homologous_paths() const;
     void label_path_clusters();
 
-    std::vector<uint32_t> collect_orientation_conflict_segments() const;
+    std::vector<NodeId> collect_orientation_conflict_nodes() const;
 
-    uint64_t hash_vec(std::vector<uint32_t> vertexs, bool use_direction = true) { return hash_vec_(std::move(vertexs), use_direction); }
-    static std::vector<uint32_t> trim_path_cluster_anchors(const std::vector<uint32_t>& path, Type type);
+    static std::vector<Vertex> trim_path_cluster_anchors(const std::vector<Vertex>& path, Type type);
 
 private:
-    uint64_t hash_vec_(std::vector<uint32_t> vertexs, bool use_direction = true) const;
     bool is_strict_source_(Vertex vtx, std::vector<Vertex>& tgt) const;  // Collect first‑step targets of v (unique by segment id)
     void collect_strict_sources_tips_();
     bool is_strict_sink_(Vertex vtx, Vertex w) const;  // Check whether w is a strict sink
 
-    bool find_common_nearest_sink_(Vertex source, const std::vector<Vertex>& seeds, uint64_t bfs_limit, uint32_t& best_sink, std::unordered_set<uint32_t>& local_nodes);
-    std::vector<std::vector<uint32_t>> enumerate_bubble_paths_(
-        uint32_t source,
-        uint32_t sink,
-        const std::unordered_set<uint32_t>& region_set,
+    bool find_common_nearest_sink_(Vertex source, const std::vector<Vertex>& seeds, uint64_t bfs_limit, Vertex& best_sink, std::unordered_set<Vertex>& region_set);
+    std::vector<std::vector<Vertex>> enumerate_bubble_paths_(
+        Vertex source,
+        Vertex sink,
+        const std::unordered_set<Vertex>& region_set,
         uint32_t max_depth,
         bool& hit_limits
     ) const;
-    std::vector<std::vector<uint32_t>> enumerate_vcf_paths_(
-        uint32_t source,
-        uint32_t sink,
-        const std::unordered_set<uint32_t>& region_set,
+    std::vector<std::vector<Vertex>> enumerate_vcf_paths_(
+        Vertex source,
+        Vertex sink,
+        const std::unordered_set<Vertex>& region_set,
         uint32_t max_depth,
         bool& hit_limits
     ) const;
@@ -115,7 +111,6 @@ private:
     std::vector<Vertex> sources_, tips_;
     std::vector<Bubble> bubbles_;
     GfaBubble::BubbleBranchPairs_ bubble_branch_pairs_;
-    std::vector<ForkGroup> forks_;
     std::vector<HomologousPath> homologous_paths_;
 };
 
@@ -123,49 +118,9 @@ private:
 /* ================================================================================================================
  *                                         HOMOLOGOUS PATH ENUMERATION START
  * ================================================================================================================ */
-class HomologousPathEnumeratorLogger {
-public:
-    explicit HomologousPathEnumeratorLogger(const GfaGraph& graph);
-
-    void header(const std::vector<Vertex>& srcs) const;
-    void starts(const std::vector<Vertex>& starts) const;
-    void compressed_starts(size_t before, const std::vector<Vertex>& starts) const;
-
-    void similarity(
-        double min_first,
-        double max_first,
-        double min_second,
-        double max_second,
-        double min_hi,
-        double max_hi,
-        bool any_pair_good
-    ) const;
-
-    void return_reason(const std::string& reason) const;
-    void break_reason(const std::string& reason) const;
-    void sequence(const std::string& seq) const;
-
-    void kept(
-        const std::vector<Vertex>& starts,
-        const std::vector<Vertex>& ends,
-        const std::vector<uint64_t>& lens,
-        const std::vector<uint8_t>& keep
-    ) const;
-
-    void enumerate(
-        Vertex start,
-        Vertex end,
-        const std::vector<std::vector<uint32_t>>& paths
-    ) const;
-
-private:
-    const GfaGraph& graph_;
-};
-
 class HomologousPathEnumerator {
 public:
     using PathSketch = fastbloom::BloomSketch<minimizerdna::Sketch>;
-    using RegionSet = std::unordered_set<uint32_t>;
 
     HomologousPathEnumerator(
         const GfaBubbleFinder& finder,
@@ -217,9 +172,9 @@ private:
         std::vector<Vertex>& next_vtxs,
         std::vector<uint64_t>& next_bp,
         std::vector<std::unique_ptr<PathSketch>>& next_sketch,
-        std::vector<std::unique_ptr<std::unordered_set<uint32_t>>>& next_visited,
-        std::vector<std::unique_ptr<std::unordered_set<uint32_t>>>& next_visited_seg,
-        std::vector<std::unique_ptr<std::vector<uint32_t>>>& next_walks,
+        std::vector<std::unique_ptr<std::unordered_set<Vertex>>>& next_visited,
+        std::vector<std::unique_ptr<std::unordered_set<NodeId>>>& next_visited_seg,
+        std::vector<std::unique_ptr<std::vector<Vertex>>>& next_walks,
         std::vector<GfaPathWalker::Cursor>& next_cursors
     );
 
@@ -238,9 +193,9 @@ private:
         const std::vector<Vertex>& next_vtxs,
         const std::vector<uint64_t>& next_bp,
         std::vector<std::unique_ptr<PathSketch>>& next_sketch,
-        std::vector<std::unique_ptr<std::unordered_set<uint32_t>>>& next_visited,
-        std::vector<std::unique_ptr<std::unordered_set<uint32_t>>>& next_visited_seg,
-        std::vector<std::unique_ptr<std::vector<uint32_t>>>& next_walks,
+        std::vector<std::unique_ptr<std::unordered_set<Vertex>>>& next_visited,
+        std::vector<std::unique_ptr<std::unordered_set<NodeId>>>& next_visited_seg,
+        std::vector<std::unique_ptr<std::vector<Vertex>>>& next_walks,
         const std::vector<GfaPathWalker::Cursor>& next_cursors,
         double next_min_hi,
         double next_max_hi
@@ -283,9 +238,9 @@ private:
     std::vector<uint8_t> active_;
     std::vector<uint8_t> keep_;
     std::vector<uint8_t> reached_end_;
-    std::vector<std::unordered_set<uint32_t>> visited_;
-    std::vector<std::unordered_set<uint32_t>> visited_seg_;
-    std::vector<std::vector<uint32_t>> walks_;
+    std::vector<std::unordered_set<Vertex>> visited_;
+    std::vector<std::unordered_set<NodeId>> visited_seg_;
+    std::vector<std::vector<Vertex>> walks_;
     std::vector<PathSketch> sketches_;
 
     std::vector<size_t> intersection_scan_pos_;
@@ -312,7 +267,7 @@ public:
 private:
     struct Candidate {
         uint64_t size{0};
-        uint32_t tie_vertex{UINT32_MAX};
+        Vertex tie_vertex{Vertex::none()};
         HomologousPath hp;
     };
 
@@ -351,7 +306,7 @@ private:
 
 private:
     uint64_t group_size_(const HomologousPath& hp) const;
-    uint32_t tie_vertex_(const HomologousPath& hp) const;
+    Vertex tie_vertex_(const HomologousPath& hp) const;
     uint64_t path_bp_(const std::vector<Vertex>& path) const;
 
     const HomologousParam& params_for_(Type type) const;
@@ -361,12 +316,12 @@ private:
     std::vector<CoveredRun> covered_runs_for_path_(
         const std::vector<Vertex>& path,
         uint32_t path_id,
-        const std::unordered_map<uint32_t, std::vector<NodeHit>>& node_index
+        const std::unordered_map<NodeId, std::vector<NodeHit>>& node_index
     ) const;
 
     bool find_trim_plan_(
         const HomologousPath& hp,
-        const std::unordered_map<uint32_t, std::vector<NodeHit>>& node_index,
+        const std::unordered_map<NodeId, std::vector<NodeHit>>& node_index,
         TrimPlan& plan
     ) const;
 
@@ -391,7 +346,7 @@ private:
     void index_group_(
         const HomologousPath& hp,
         uint32_t group_id,
-        std::unordered_map<uint32_t, std::vector<NodeHit>>& node_index
+        std::unordered_map<NodeId, std::vector<NodeHit>>& node_index
     ) const;
 
 private:
@@ -411,7 +366,7 @@ class PathClusterer {
 public:
     PathClusterer(const GfaGraph& graph, double path_sim, uint32_t kmer, uint32_t window);
 
-    std::vector<uint32_t> cluster(const std::vector<std::vector<uint32_t>>& paths, Type type) const;
+    std::vector<uint32_t> cluster(const std::vector<std::vector<Vertex>>& paths, Type type) const;
 
 private:
     const GfaGraph& graph_;
@@ -462,15 +417,13 @@ private:
         bool boundary_is_left{true};
     };
 
-    std::string node_variant_types_(uint32_t sid) const;
-    std::string collect_variant_types_(const std::unordered_set<uint32_t>& segments) const;
+    std::string node_variant_types_(NodeId sid) const;
+    std::string collect_variant_types_(const std::unordered_set<NodeId>& segments) const;
 
     static std::string join_strings_(const std::vector<std::string>& values, std::string_view separator);
-    std::string path_name_u32_(const std::vector<uint32_t>& path, uint32_t skip_a = UINT32_MAX, uint32_t skip_b = UINT32_MAX) const;
-    std::string path_name_vtx_(const std::vector<Vertex>& path) const;
+    std::string path_name_(const std::vector<Vertex>& path, NodeId skip_a = NodeId::none(), NodeId skip_b = NodeId::none()) const;
     static std::string overlap_string_(const std::vector<uint32_t>& overlaps);
-    uint64_t path_span_u32_(const std::vector<uint32_t>& path, const std::vector<uint32_t>& overlaps, uint32_t skip_a, uint32_t skip_b) const;
-    uint64_t path_span_vtx_(const std::vector<Vertex>& path, const std::vector<uint32_t>& overlaps) const;
+    uint64_t path_span_(const std::vector<Vertex>& path, const std::vector<uint32_t>& overlaps) const;
 
     bool boundary_window_(const std::string& name_with_sign, bool is_source, uint64_t plain_len, BoundaryWindow& out) const;
     static bool map_boundary_(const liftover::LIFTresult& hit, const BoundaryWindow& window, uint32_t& ref_pos);
@@ -478,7 +431,7 @@ private:
     static bool can_trim_prefix_(const std::string& ref, const std::vector<std::string>& alleles);
     static bool can_trim_suffix_(const std::string& ref, const std::vector<std::string>& alleles);
     std::string path_root_(const std::string& path_name) const;
-    std::vector<uint32_t> path_sample_ids_(const std::vector<uint32_t>& path, uint32_t src_seg, uint32_t sink_seg) const;
+    std::vector<uint32_t> path_sample_ids_(const std::vector<Vertex>& path, NodeId src_seg, NodeId sink_seg) const;
     std::vector<std::string> sample_gt_tokens_(const std::vector<std::string>& path_gt_tokens, const std::vector<std::vector<uint32_t>>& path_sample_ids, size_t sample_count) const;
     static bool same_vcf_allele_(const VcfRecord& a, const VcfRecord& b);
     static std::string merge_genotypes_(std::string_view a, std::string_view b);

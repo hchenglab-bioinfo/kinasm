@@ -3,13 +3,13 @@
 #include <string>
 #include <vector>
 #include <unordered_map>
-#include <unordered_set>
 #include <sstream>
 #include <algorithm>
 #include <cstdint>
 #include <cstdlib>
 
 #include "gfa_name.hpp"
+#include "gfa_parser_types.hpp"
 #include "logger.hpp"
 
 namespace gfa_name_check {
@@ -35,22 +35,17 @@ struct RenameStats {
 
 class FileRenamePlan {
 public:
-    explicit FileRenamePlan(std::size_t max_log_examples = 5, std::string name_prefix = {})
+    // first_node: the id the file's first registered name gets; each registration takes the next id
+    explicit FileRenamePlan(std::size_t max_log_examples = 5, std::string name_prefix = {}, NodeId first_node = NodeId(0))
         : max_log_examples_(max_log_examples),
-          name_prefix_(normalize_name(std::move(name_prefix))) {}
+          name_prefix_(normalize_name(std::move(name_prefix))),
+          first_node_(first_node) {}
 
-    std::string register_segment_name(
+    std::string register_node_name(
         const std::string& raw_name,
-        const std::unordered_map<std::string, uint64_t>& global_used_names,
+        const NodeNameMap& global_used_names,
         const std::string& filename = ""
     ) {
-        if (!seen_raw_segment_names_.insert(raw_name).second) {
-            std::string msg = "Duplicate segment name '" + raw_name + "'";
-            if (!filename.empty()) msg += " in file '" + filename + "'";
-            error_stream() << msg << "\n";
-            std::exit(1);
-        }
-
         std::string base = raw_name;
 
         if (!base.empty() && (base.back() == '+' || base.back() == '-')) {
@@ -74,16 +69,31 @@ public:
             push_example_(stats_.namespace_examples, before, base);
         }
 
+        // A raw name seen before in this file was renamed then, or kept as the name of a node from this file
+        const auto used = global_used_names.find(base);
+        if (raw_to_norm_.contains(raw_name) ||
+            (base == raw_name && used != global_used_names.end() && used->second >= first_node_ && !renamed_[used->second - first_node_])) {
+            std::string msg = "Duplicate node name '" + raw_name + "'";
+            if (!filename.empty()) msg += " in file '" + filename + "'";
+            error_stream() << msg << "\n";
+            std::exit(1);
+        }
+
         std::string final_name = base;
-        if (is_name_used_(final_name, global_used_names)) {
+        if (used != global_used_names.end()) {
             final_name = make_unique_name_(base, global_used_names);
             ++stats_.duplicate_total;
             push_example_(stats_.duplicate_examples, raw_name, final_name);
         }
 
-        raw_to_norm_.emplace(raw_name, final_name);
-        staged_norm_names_.insert(final_name);
+        renamed_.push_back(final_name != raw_name);
+        if (final_name != raw_name) raw_to_norm_.emplace(raw_name, final_name);
         return final_name;
+    }
+
+    // Whether any node name changed, i.e. whether lines need rewrite_gfa_line
+    bool renames_nodes() const {
+        return stats_.invalid_reserved_total || stats_.trailing_sign_total || stats_.duplicate_total || stats_.namespace_total;
     }
 
     std::string rewrite_gfa_line(const std::string& line) const {
@@ -98,7 +108,7 @@ public:
             ss >> c >> name >> seq;
             std::getline(ss, rest);
 
-            name = remap_seg_name_(name);
+            name = remap_node_name_(name);
 
             std::ostringstream out;
             out << c << '\t' << name << '\t' << seq << rest;
@@ -111,8 +121,8 @@ public:
             ss >> c >> v_name >> v_ori >> w_name >> w_ori >> ovlp;
             std::getline(ss, rest);
 
-            v_name = remap_seg_name_(v_name);
-            w_name = remap_seg_name_(w_name);
+            v_name = remap_node_name_(v_name);
+            w_name = remap_node_name_(w_name);
 
             std::ostringstream out;
             out << c << '\t' << v_name << '\t' << v_ori
@@ -123,12 +133,12 @@ public:
 
         if (type == 'P') {
             char c;
-            std::string pname, segs, cigar, rest;
-            ss >> c >> pname >> segs >> cigar;
+            std::string pname, steps, cigar, rest;
+            ss >> c >> pname >> steps >> cigar;
             std::getline(ss, rest);
 
             std::ostringstream out;
-            out << c << '\t' << pname << '\t' << remap_p_segments_(segs) << '\t' << cigar << rest;
+            out << c << '\t' << pname << '\t' << remap_p_steps_(steps) << '\t' << cigar << rest;
             return out.str();
         }
 
@@ -139,7 +149,7 @@ public:
             ss >> c >> unitig >> pos >> strand >> rname >> rstart >> rend;
             std::getline(ss, rest);
 
-            unitig = remap_seg_name_(unitig);
+            unitig = remap_node_name_(unitig);
 
             std::ostringstream out;
             out << c << '\t' << unitig << '\t' << pos << '\t' << strand
@@ -151,12 +161,7 @@ public:
     }
 
     void print_log(const std::string& filename) const {
-        if (stats_.invalid_reserved_total == 0 &&
-            stats_.trailing_sign_total == 0 &&
-            stats_.duplicate_total == 0 &&
-            stats_.namespace_total == 0) {
-            return;
-        }
+        if (!renames_nodes()) return;
 
         log_stream() << "Renaming nodes ...\n";
         print_one_log_("Changed ':', ';', '-' and '+' to '_' in node names", stats_.invalid_reserved_total, stats_.invalid_reserved_examples);
@@ -169,9 +174,9 @@ public:
 private:
     std::size_t max_log_examples_{5};
     std::string name_prefix_;
-    std::unordered_map<std::string, std::string> raw_to_norm_;
-    std::unordered_set<std::string> staged_norm_names_;
-    std::unordered_set<std::string> seen_raw_segment_names_;
+    std::unordered_map<std::string, std::string> raw_to_norm_;  // only the names that changed
+    NodeId first_node_{0};
+    std::vector<bool> renamed_;                                 // whether each registered name changed, from first_node_ on
     RenameStats stats_;
 
 private:
@@ -220,18 +225,11 @@ private:
         return out.str();
     }
 
-    bool is_name_used_(
-        const std::string& s,
-        const std::unordered_map<std::string, uint64_t>& global_used_names
-    ) const {
-        return global_used_names.find(s) != global_used_names.end() ||
-               staged_norm_names_.find(s) != staged_norm_names_.end();
+    static bool is_name_used_(const std::string& s, const NodeNameMap& global_used_names) {
+        return global_used_names.find(s) != global_used_names.end();
     }
 
-    std::string make_unique_name_(
-        const std::string& base,
-        const std::unordered_map<std::string, uint64_t>& global_used_names
-    ) const {
+    static std::string make_unique_name_(const std::string& base, const NodeNameMap& global_used_names) {
         if (!is_name_used_(base, global_used_names)) return base;
 
         for (uint32_t k = 1; ; ++k) {
@@ -240,36 +238,36 @@ private:
         }
     }
 
-    std::string remap_seg_name_(const std::string& name) const {
+    std::string remap_node_name_(const std::string& name) const {
         auto it = raw_to_norm_.find(name);
         return (it == raw_to_norm_.end()) ? name : it->second;
     }
 
-    std::string remap_p_segments_(const std::string& segs) const {
-        if (segs.empty()) return segs;
+    std::string remap_p_steps_(const std::string& steps) const {
+        if (steps.empty()) return steps;
 
-        //   >seg1<seg2>seg3
+        //   >node1<node2>node3
         // or
         //   <u1tg034912l:27463-28103>u1tg034917l:256-5433>u1tg034917l:5433-5436
-        if (segs.find('>') != std::string::npos || segs.find('<') != std::string::npos) {
+        if (steps.find('>') != std::string::npos || steps.find('<') != std::string::npos) {
             std::string out;
-            out.reserve(segs.size() + 16);
+            out.reserve(steps.size() + 16);
 
-            const std::size_t n = segs.size();
+            const std::size_t n = steps.size();
             std::size_t i = 0;
 
             while (i < n) {
-                const char c = segs[i];
+                const char c = steps[i];
 
                 if (c == '>' || c == '<') {
                     out.push_back(c);
                     ++i;
 
                     const std::size_t beg = i;
-                    while (i < n && segs[i] != '>' && segs[i] != '<') ++i;
+                    while (i < n && steps[i] != '>' && steps[i] != '<') ++i;
 
-                    const std::string seg_name = segs.substr(beg, i - beg);
-                    out += remap_seg_name_(seg_name);
+                    const std::string node_name = steps.substr(beg, i - beg);
+                    out += remap_node_name_(node_name);
                 } else {
                     // Preserve any unexpected characters verbatim.
                     out.push_back(c);
@@ -280,9 +278,9 @@ private:
             return out;
         }
 
-        //   seg1+,seg2-,seg3+
-        if (segs.find(',') != std::string::npos) {
-            std::stringstream in(segs);
+        //   node1+,node2-,node3+
+        if (steps.find(',') != std::string::npos) {
+            std::stringstream in(steps);
             std::string tok;
             std::string out;
             bool first = true;
@@ -303,14 +301,14 @@ private:
 
                 if (core.size() >= 2 && (core.back() == '+' || core.back() == '-')) {
                     const char ori = core.back();
-                    const std::string seg_name = core.substr(0, core.size() - 1);
+                    const std::string node_name = core.substr(0, core.size() - 1);
                     out += lead;
-                    out += remap_seg_name_(seg_name);
+                    out += remap_node_name_(node_name);
                     out.push_back(ori);
                     out += trail;
                 } else {
                     out += lead;
-                    out += remap_seg_name_(core);
+                    out += remap_node_name_(core);
                     out += trail;
                 }
             }
@@ -318,14 +316,14 @@ private:
             return out;
         }
 
-        //   seg1+
-        if (segs.size() >= 2 && (segs.back() == '+' || segs.back() == '-')) {
-            std::string out = remap_seg_name_(segs.substr(0, segs.size() - 1));
-            out.push_back(segs.back());
+        //   node1+
+        if (steps.size() >= 2 && (steps.back() == '+' || steps.back() == '-')) {
+            std::string out = remap_node_name_(steps.substr(0, steps.size() - 1));
+            out.push_back(steps.back());
             return out;
         }
 
-        return remap_seg_name_(segs);
+        return remap_node_name_(steps);
     }
 
 

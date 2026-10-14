@@ -1,5 +1,16 @@
 #pragma once
 
+#include <string>
+#include <string_view>
+#include <vector>
+
+// Node sequences, each with the k-1 bases that follow it in the graph
+struct ExpandedSeqs {
+    std::vector<std::string> names = {};
+    std::vector<std::string_view> seqs = {};
+    std::vector<std::vector<std::string>> right_seqs = {};    // k-1 bases expanded from the right
+};
+
 namespace mmidx {
 
 // ----------------------- Build -------------------
@@ -76,17 +87,6 @@ struct AnchorChain {
     uint32_t            seed_number = 0;   // number of seeds in this anchor chain
     int                 score = 0;         // score of the anchor chain
     bool                chain_rev;
-};
-
-struct SegNode {
-    uint32_t r_id;     // segment id
-    bool     rev;      // Chain direction vs read: true=rev, false=fwd
-    uint32_t r_beg, r_end;
-    uint32_t q_beg, q_end;
-    int32_t  intra_sc; // Chain score within this segment (reuses AnchorChain.score)
-    uint32_t seeds;    // Seed count within this segment (for tie-breaks)
-    // Index for backtracking (position of this SegNode's AnchorChain in input)
-    uint32_t src_idx;
 };
 
 }  // namespace mmidx

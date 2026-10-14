@@ -6,7 +6,6 @@
 #include <vector>
 #include "CommandOptions.hpp"
 #include "gfa_parser.hpp"
-#include "gfa_name.hpp"
 #include "seq_utils.hpp"
 
 // Directly inherit GfaGraph to use its protected API
@@ -33,9 +32,4 @@ private:
         const std::string& seq,
         uint32_t wrap_width
     );
-    bool node_good_(uint32_t seg) const;
-
-    // Left/right extension (return extension only; never includes the core)
-    std::string extend_left_seq_(uint32_t v_forward, uint32_t need_ybp) const;
-    std::string extend_right_seq_(uint32_t v_forward, uint32_t need_ybp) const;
 };

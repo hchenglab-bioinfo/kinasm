@@ -1,5 +1,8 @@
 #include "../include/gfa_deoverlapper.hpp"
 #include "../include/progress_tracker.hpp"
+#include "../include/seed_extend.hpp"
+#include "../include/ThreadPool.hpp"
+#include "bindings/cpp/WFAligner.hpp"
 
 #include <set>
 #include <tuple>
@@ -24,15 +27,6 @@ static inline uint32_t find_index_by_offset(int32_t offset, const std::vector<in
     return UINT32_MAX;
 }
 
-static inline uint64_t encode_edge_u64_(uint32_t v, uint32_t w) {
-    return (uint64_t(v) << 32) | w;
-};
-static inline std::pair<uint32_t, uint32_t> decode_edge_u64_(uint64_t e) {
-    uint32_t v = (uint32_t)(e >> 32);
-    uint32_t w = (uint32_t)(e & 0xFFFFFFFF);
-    return {v, w};
-};
-
 static inline uint32_t clamp32_(int64_t x, uint32_t L) {
     if (x < 0) return 0u;
     if ((uint64_t)x > (uint64_t)L) return L;
@@ -42,15 +36,6 @@ static inline uint32_t clamp32_(int64_t x, uint32_t L) {
 // Check if an expansion is an identity mapping
 static inline bool is_identity_(const SegReplace::Expansion& e, SegReplace::Seg k) {
     return e.size() == 1 && e[0] == k;
-}
-
-// touchable: same chr & same direction, and end-to-end
-static inline bool touchable_(SegReplace::Seg a, SegReplace::Seg b) {
-    if (SegReplace::Interval::seg_id(a) != SegReplace::Interval::seg_id(b)) return false;
-    if (SegReplace::Interval::is_reverse(a) != SegReplace::Interval::is_reverse(b)) return false;
-    uint32_t ab = SegReplace::Interval::beg(a), ae = SegReplace::Interval::end(a);
-    uint32_t bb = SegReplace::Interval::beg(b), be = SegReplace::Interval::end(b);
-    return (ae == bb) || (be == ab);
 }
 
 // On segment v, take the overlap window [vb, ve) based on the direction
@@ -78,12 +63,12 @@ void GfaDeoverlapper::prune_overlaps_() {
     std::unordered_map<uint64_t, ComplementaryOverlapInfo> comp_overlap_map;  // key: (min << 32) | max
 
     for (const auto& e : arcs_) {
-        if (e.get_del() || e.get_comp()) continue;
+        if (e.deleted || e.complement) continue;
 
-        const uint32_t v_seg_id = e.get_source_segment_id();
-        const uint32_t w_seg_id = e.get_target_segment_id();
-        const bool     v_rev    = e.get_source_is_reverse();
-        const bool     w_rev    = e.get_target_is_reverse();
+        const NodeId v_seg_id = e.source.node();
+        const NodeId w_seg_id = e.target.node();
+        const bool   v_rev    = e.source.is_reverse();
+        const bool   w_rev    = e.target.is_reverse();
 
         const uint32_t v_len = nodes_[v_seg_id].length;
         const uint32_t w_len = nodes_[w_seg_id].length;
@@ -118,16 +103,16 @@ void GfaDeoverlapper::prune_overlaps_() {
 
         // remove from the arcs
         for (auto& e : arcs_) {
-            if (e.get_del() || e.get_comp()) continue;
+            if (e.deleted || e.complement) continue;
 
-            const uint32_t v_seg_id = e.get_source_segment_id();
-            const uint32_t w_seg_id = e.get_target_segment_id();
+            const NodeId v_seg_id = e.source.node();
+            const NodeId w_seg_id = e.target.node();
 
             const uint64_t key = (static_cast<uint64_t>(std::min(v_seg_id, w_seg_id)) << 32) | std::max(v_seg_id, w_seg_id);
             auto find_it = comp_overlap_map.find(key);
             if (find_it != comp_overlap_map.end()) {
                 if (std::min(e.ov, e.ow) != std::max(find_it->second.forward_len, find_it->second.reverse_len)) {
-                    e.set_del(true);
+                    e.deleted = true;
                 }
             }
         }
@@ -354,48 +339,6 @@ std::vector<GfaDeoverlapper::MmWfaHit> GfaDeoverlapper::align_short_wfa_(
     return hits;
 }
 
-std::vector<GfaDeoverlapper::MmWfaHit> GfaDeoverlapper::align_wfa_(
-    const std::string& v_name,
-    const std::string& w_name,
-    const std::string& v_seq_slice,
-    const std::string& w_seq_slice
-) {
-    std::vector<MmWfaHit> hits;
-
-    // ---- Build a tiny minimizer index for v (reference) ----
-    ExpandedSeqs sequences;
-    sequences.names = {v_name};
-    sequences.seqs = {v_seq_slice};
-    sequences.right_seqs = {{""}};
-
-    mmidx::MinimizerIndex idx(sequences, alignment_options_);
-    idx.build_mm();
-
-    aligner::Alignmenter aln(idx, sequences, alignment_options_);
-
-    auto aligns = aln.produce_read(w_name, w_seq_slice, /*keep same strand only=*/true);
-    if (aligns.empty()) {
-        return hits;
-    }
-
-    hits.reserve(aligns.size());
-    for (auto& a : aligns) {
-        MmWfaHit h;
-        h.r_beg = (uint32_t)a.r_beg;
-        h.r_end = (uint32_t)a.r_end;
-        h.q_beg = (uint32_t)a.q_beg;
-        h.q_end = (uint32_t)a.q_end;
-
-        h.mapq = a.MAPQ;
-
-        h.cigar = std::move(a.cigar);
-        hits.emplace_back(std::move(h));
-    }
-
-    return hits;
-}
-
-
 std::vector<GfaDeoverlapper::MmWfaHit> GfaDeoverlapper::align_short_mm2_(
     const std::string& v_name,
     const std::string& w_name,
@@ -592,8 +535,8 @@ std::vector<GfaDeoverlapper::MmWfaHit> GfaDeoverlapper::align_mm2_(
 
 
 std::vector<GfaDeoverlapper::BubbleAlignment> GfaDeoverlapper::align_and_pack_(
-    uint32_t            v_vertex,           // packed vertex id for A
-    uint32_t            w_vertex,           // packed vertex id for B
+    Vertex              v_vertex,           // A on the aligned strand
+    Vertex              w_vertex,           // B on the aligned strand
     const std::string&  v_name,             // segment name of A
     const std::string&  w_name,             // segment name of B
     const std::string&  v_seq_slice,        // oriented slice sequence of A (already rev-comp if needed)
@@ -615,8 +558,8 @@ std::vector<GfaDeoverlapper::BubbleAlignment> GfaDeoverlapper::align_and_pack_(
         std::exit(1);
     }
 
-    const bool v_rev = NodeHandle::get_is_reverse(v_vertex);
-    const bool w_rev = NodeHandle::get_is_reverse(w_vertex);
+    const bool v_rev = v_vertex.is_reverse();
+    const bool w_rev = w_vertex.is_reverse();
 
     auto print_alignment = [&](
         uint32_t r_beg, uint32_t r_end,
@@ -633,8 +576,8 @@ std::vector<GfaDeoverlapper::BubbleAlignment> GfaDeoverlapper::align_and_pack_(
         const uint32_t beg_b = w_rev ? (we - q_end) : (wb + q_beg);
         const uint32_t end_b = w_rev ? (we - q_beg) : (wb + q_end);
 
-        debug_stream() << "    - ref: " << v_name << "(" << (v_rev ? "-" : "+") << ")\n";
-        debug_stream() << "    - qry: " << w_name << "(" << (w_rev ? "-" : "+") << ")\n";
+        debug_stream() << "    - ref: " << v_name << "(" << v_vertex.strand() << ")\n";
+        debug_stream() << "    - qry: " << w_name << "(" << w_vertex.strand() << ")\n";
         debug_stream() << "      - [r_beg, r_end, r_len) = [" << beg_a << ", " << end_a << ", " << v_seq_slice.length() << ")\n";
         debug_stream() << "      - [q_beg, q_end, q_len) = [" << beg_b << ", " << end_b << ", " << w_seq_slice.length() << ")\n";
         debug_stream() << "      - mapq = " << (int)mapq << "\n";
@@ -751,13 +694,13 @@ void GfaDeoverlapper::overlaps_align_() {
     for (const auto &e : arcs_) {
         prog.hit();  // Update progress
 
-        if (e.get_del() || e.get_comp()) continue;
-        uint32_t v_vertex = e.get_source_vertex_id();
-        uint32_t w_vertex = e.get_target_vertex_id();
-        uint32_t v_seg_id = e.get_source_segment_id();
-        uint32_t w_seg_id = e.get_target_segment_id();
-        bool     v_rev    = e.get_source_is_reverse();
-        bool     w_rev    = e.get_target_is_reverse();
+        if (e.deleted || e.complement) continue;
+        Vertex v_vertex = e.source;
+        Vertex w_vertex = e.target;
+        NodeId v_seg_id = e.source.node();
+        NodeId w_seg_id = e.target.node();
+        bool   v_rev    = e.source.is_reverse();
+        bool   w_rev    = e.target.is_reverse();
 
         std::string& v_name = nodes_[v_seg_id].name;
         std::string& w_name = nodes_[w_seg_id].name;
@@ -781,13 +724,13 @@ void GfaDeoverlapper::overlaps_align_() {
         uint64_t key = pair_key(v_seg_id, w_seg_id);
         if (!seen_pairs.insert(key).second) continue;
 
-        std::string v_seq_slice = slice_seq_or_star_(nodes_, v_seg_id, vb, ve, v_rev);
-        std::string w_seq_slice = slice_seq_or_star_(nodes_, w_seg_id, wb, we, w_rev);
+        std::string v_seq_slice = slice_sequence_(v_seg_id, vb, ve, v_rev);
+        std::string w_seq_slice = slice_sequence_(w_seg_id, wb, we, w_rev);
 
         if (v_seq_slice == "*" || w_seq_slice == "*" || v_seq_slice.empty() || w_seq_slice.empty()) {
             warning_stream() << "  ! No sequence for the overlap of "
-                        << v_name << ":" << vb << "-" << ve << (v_rev?"-":"+") << " and "
-                        << w_name << ":" << wb << "-" << we << (w_rev?"-":"+") << " (" << L
+                        << v_name << ":" << vb << "-" << ve << v_vertex.strand() << " and "
+                        << w_name << ":" << wb << "-" << we << w_vertex.strand() << " (" << L
                         << " bp); not aligned\n";
             continue;
         }
@@ -867,8 +810,8 @@ void GfaDeoverlapper::dedup_aligns_(size_t begin)
 
         for (size_t i : batch.alignments) {
             BubbleAlignment& aln = bubble_aligns_[i];
-            const uint32_t seg_a = NodeHandle::get_segment_id(aln.v_a);
-            const uint32_t seg_b = NodeHandle::get_segment_id(aln.v_b);
+            const NodeId seg_a = aln.v_a.node();
+            const NodeId seg_b = aln.v_b.node();
 
             if (seg_a >= nodes_.size() || seg_b >= nodes_.size()) {
                 if (DEBUG_ENABLED) {
@@ -971,8 +914,8 @@ std::vector<std::vector<size_t>> GfaDeoverlapper::build_align_groups_() const {
     };
 
     for (const auto& aln : bubble_aligns_) {
-        const uint32_t seg_a = NodeHandle::get_segment_id(aln.v_a);
-        const uint32_t seg_b = NodeHandle::get_segment_id(aln.v_b);
+        const NodeId seg_a = aln.v_a.node();
+        const NodeId seg_b = aln.v_b.node();
         if (seg_a >= nseg || seg_b >= nseg) continue;
 
         uint32_t ra = find_root(seg_a);
@@ -991,8 +934,8 @@ std::vector<std::vector<size_t>> GfaDeoverlapper::build_align_groups_() const {
     for (size_t i = 0; i < bubble_aligns_.size(); ++i) {
         const auto& aln = bubble_aligns_[i];
 
-        const uint32_t seg_a = NodeHandle::get_segment_id(aln.v_a);
-        const uint32_t seg_b = NodeHandle::get_segment_id(aln.v_b);
+        const NodeId seg_a = aln.v_a.node();
+        const NodeId seg_b = aln.v_b.node();
         if (seg_a >= nseg || seg_b >= nseg) continue;
 
         const uint32_t root = find_root(seg_a);
@@ -1041,10 +984,10 @@ bool GfaDeoverlapper::match_can_collapse_(const BubbleAlignment& align, const CI
 }
 
 bool GfaDeoverlapper::add_cuts_from_one_alignment_(const BubbleAlignment& align) {
-    uint32_t seg_a = NodeHandle::get_segment_id(align.v_a);
-    uint32_t seg_b = NodeHandle::get_segment_id(align.v_b);
-    bool     rev_a = NodeHandle::get_is_reverse(align.v_a);
-    bool     rev_b = NodeHandle::get_is_reverse(align.v_b);
+    NodeId seg_a = align.v_a.node();
+    NodeId seg_b = align.v_b.node();
+    bool   rev_a = align.v_a.is_reverse();
+    bool   rev_b = align.v_b.is_reverse();
 
     if (seg_a >= cuts_.size() || seg_b >= cuts_.size()) return false;
 
@@ -1121,14 +1064,14 @@ bool GfaDeoverlapper::add_cuts_from_one_alignment_(const BubbleAlignment& align)
 }
 
 void GfaDeoverlapper::normalize_group_cuts_(const std::vector<size_t>& group) {
-    std::vector<uint32_t> segs;
+    std::vector<NodeId> segs;
     segs.reserve(group.size() * 2);
 
     for (const size_t aln_id : group) {
         const auto& aln = bubble_aligns_[aln_id];
 
-        const uint32_t seg_a = NodeHandle::get_segment_id(aln.v_a);
-        const uint32_t seg_b = NodeHandle::get_segment_id(aln.v_b);
+        const NodeId seg_a = aln.v_a.node();
+        const NodeId seg_b = aln.v_b.node();
 
         if (seg_a < cuts_.size()) segs.push_back(seg_a);
         if (seg_b < cuts_.size()) segs.push_back(seg_b);
@@ -1137,7 +1080,7 @@ void GfaDeoverlapper::normalize_group_cuts_(const std::vector<size_t>& group) {
     std::sort(segs.begin(), segs.end());
     segs.erase(std::unique(segs.begin(), segs.end()), segs.end());
 
-    for (uint32_t sid : segs) {
+    for (NodeId sid : segs) {
         auto& C = cuts_[sid].v;
 
         std::sort(C.begin(), C.end());
@@ -1150,17 +1093,17 @@ void GfaDeoverlapper::normalize_group_cuts_(const std::vector<size_t>& group) {
 
 
 uint64_t GfaDeoverlapper::propagate_cuts_run_(const std::vector<size_t>& group) {
-    std::unordered_map<uint32_t, std::vector<size_t>> incident;
+    std::unordered_map<NodeId, std::vector<size_t>> incident;
     incident.reserve(group.size() * 2 + 8);
 
-    std::vector<uint32_t> dirty;
+    std::vector<NodeId> dirty;
     dirty.reserve(group.size() * 2);
 
     for (const size_t aln_id : group) {
         const auto& aln = bubble_aligns_[aln_id];
 
-        const uint32_t seg_a = NodeHandle::get_segment_id(aln.v_a);
-        const uint32_t seg_b = NodeHandle::get_segment_id(aln.v_b);
+        const NodeId seg_a = aln.v_a.node();
+        const NodeId seg_b = aln.v_b.node();
 
         if (seg_a >= cuts_.size() || seg_b >= cuts_.size()) continue;
 
@@ -1174,11 +1117,11 @@ uint64_t GfaDeoverlapper::propagate_cuts_run_(const std::vector<size_t>& group) 
     std::sort(dirty.begin(), dirty.end());
     dirty.erase(std::unique(dirty.begin(), dirty.end()), dirty.end());
 
-    std::vector<uint32_t> next_dirty;
+    std::vector<NodeId> next_dirty;
     std::vector<size_t> active;
 
     std::unordered_set<size_t> active_seen;
-    std::unordered_set<uint32_t> dirty_seen;
+    std::unordered_set<NodeId> dirty_seen;
     active_seen.reserve(group.size() + 8);
     dirty_seen.reserve(dirty.size() + 8);
 
@@ -1193,7 +1136,7 @@ uint64_t GfaDeoverlapper::propagate_cuts_run_(const std::vector<size_t>& group) 
         active.clear();
         active_seen.clear();
 
-        for (uint32_t sid : dirty) {
+        for (NodeId sid : dirty) {
             auto it = incident.find(sid);
             if (it == incident.end()) continue;
 
@@ -1210,10 +1153,10 @@ uint64_t GfaDeoverlapper::propagate_cuts_run_(const std::vector<size_t>& group) 
         for (size_t aln_id : active) {
             const auto& align = bubble_aligns_[aln_id];
 
-            uint32_t seg_a = NodeHandle::get_segment_id(align.v_a);
-            uint32_t seg_b = NodeHandle::get_segment_id(align.v_b);
-            bool     rev_a = NodeHandle::get_is_reverse(align.v_a);
-            bool     rev_b = NodeHandle::get_is_reverse(align.v_b);
+            NodeId seg_a = align.v_a.node();
+            NodeId seg_b = align.v_b.node();
+            bool   rev_a = align.v_a.is_reverse();
+            bool   rev_b = align.v_b.is_reverse();
 
             if (seg_a >= cuts_.size() || seg_b >= cuts_.size()) continue;
 
@@ -1340,14 +1283,14 @@ uint64_t GfaDeoverlapper::prune_cuts_run_(const std::vector<size_t>& group) {
         if (aln_id < bubble_aligns_.size() && bubble_aligns_[aln_id].force_cuts) return 0;
     }
 
-    std::vector<uint32_t> segs;
+    std::vector<NodeId> segs;
     segs.reserve(group.size() * 2);
 
     for (const size_t aln_id : group) {
         const auto& aln = bubble_aligns_[aln_id];
 
-        const uint32_t seg_a = NodeHandle::get_segment_id(aln.v_a);
-        const uint32_t seg_b = NodeHandle::get_segment_id(aln.v_b);
+        const NodeId seg_a = aln.v_a.node();
+        const NodeId seg_b = aln.v_b.node();
 
         if (seg_a < cuts_.size()) segs.push_back(seg_a);
         if (seg_b < cuts_.size()) segs.push_back(seg_b);
@@ -1358,7 +1301,7 @@ uint64_t GfaDeoverlapper::prune_cuts_run_(const std::vector<size_t>& group) {
 
     uint64_t n_removed = 0;
 
-    for (uint32_t sid : segs) {
+    for (NodeId sid : segs) {
         auto& cuts = cuts_[sid].v;
         if (cuts.size() <= 2) continue;
 
@@ -1430,12 +1373,7 @@ void GfaDeoverlapper::build_propagate_prune_cuts_(const std::vector<std::vector<
     log_stream() << "Placing cut points where nodes are split so aligned sequence can be shared ...\n";
 
     if (bubble_aligns_.empty()) {
-        for (uint32_t s = 0; s < cuts_.size(); ++s) {
-            auto& C = cuts_[s].v;
-            if (C.empty() || C.front() != 0u) C.insert(C.begin(), 0u);
-            if (C.back() != nodes_[s].length) C.push_back(nodes_[s].length);
-        }
-
+        normalize_all_cuts_();
         log_stream() << "  - Cut point updates from alignments: 0\n\n";
         return;
     }
@@ -1474,7 +1412,7 @@ void GfaDeoverlapper::build_propagate_prune_cuts_(const std::vector<std::vector<
 }
 
 
-void GfaDeoverlapper::print_cuts(const std::vector<Cuts>& cuts) {
+void GfaDeoverlapper::print_cuts_(const std::vector<Cuts>& cuts) {
     log_stream() << "Segment cuts:\n";
     for (size_t i = 0; i < cuts.size(); ++i) {
         const auto& cut = cuts[i];
@@ -1773,7 +1711,7 @@ bool GfaDeoverlapper::has_conflicting_pair_rule_(
 }
 
 
-void GfaDeoverlapper::record_rulemap(
+void GfaDeoverlapper::record_rulemap_(
     uint32_t v_seg_id, uint32_t w_seg_id,
     bool v_is_rev, bool w_is_rev,
     const std::string& v_name, const std::string& w_name,
@@ -2244,10 +2182,10 @@ SegReplace::RuleMap GfaDeoverlapper::build_rulemap_run_(
         if (align_id >= bubble_aligns_.size()) continue;
         const auto& align = bubble_aligns_[align_id];
 
-        const uint32_t seg_a = NodeHandle::get_segment_id(align.v_a);
-        const uint32_t seg_b = NodeHandle::get_segment_id(align.v_b);
-        const bool     rev_a = NodeHandle::get_is_reverse(align.v_a);
-        const bool     rev_b = NodeHandle::get_is_reverse(align.v_b);
+        const NodeId seg_a = align.v_a.node();
+        const NodeId seg_b = align.v_b.node();
+        const bool   rev_a = align.v_a.is_reverse();
+        const bool   rev_b = align.v_b.is_reverse();
         if (seg_a >= cuts_.size() || seg_b >= cuts_.size()) continue;
         if (seg_a == seg_b) continue;
 
@@ -2294,7 +2232,7 @@ SegReplace::RuleMap GfaDeoverlapper::build_rulemap_run_(
                         : std::make_pair(prev_b, pos_b);
 
                     if (match_can_collapse_(align, op)) {
-                        GfaDeoverlapper::record_rulemap(
+                        GfaDeoverlapper::record_rulemap_(
                             seg_a, seg_b,
                             rev_a, rev_b,
                             name_a, name_b,
@@ -2377,7 +2315,7 @@ SegReplace::Expander GfaDeoverlapper::build_SegReplace_()
 {
     log_stream() << "Passing merges on to further aligned sequences (--min_trans_len) ...\n";
 
-    SegReplace::Expander ex(rulemap_, getAllSegmentNames(), params_.min_trans_len);
+    SegReplace::Expander ex(rulemap_, node_names(), params_.min_trans_len);
     ex.build_index();
 
     const size_t raw_rules = ex.index_view().size();
@@ -2389,14 +2327,14 @@ SegReplace::Expander GfaDeoverlapper::build_SegReplace_()
     log_stream() << "  - Merges kept: " << ex.index_view().size() << "\n\n";
 
     if (DEBUG_ENABLED) ex.print_index();
-    if (DEBUG_ENABLED) rulemap_verify(nodes_, ex.index_view());
+    if (DEBUG_ENABLED) rulemap_verify_(ex.index_view());
 
     return ex;
 }
 
-uint32_t GfaDeoverlapper::materialized_segment_(SegReplace::Seg interval) const {
-    const uint32_t sid = static_cast<uint32_t>(SegReplace::Interval::seg_id(interval));
-    if (sid >= nodes_.size()) return UINT32_MAX;
+NodeId GfaDeoverlapper::materialized_segment_(SegReplace::Seg interval) const {
+    const NodeId sid(static_cast<uint32_t>(SegReplace::Interval::seg_id(interval)));
+    if (sid >= nodes_.size()) return NodeId::none();
 
     const uint32_t beg = SegReplace::Interval::beg(interval);
     const uint32_t end = SegReplace::Interval::end(interval);
@@ -2404,8 +2342,7 @@ uint32_t GfaDeoverlapper::materialized_segment_(SegReplace::Seg interval) const 
 
     const gfaName namer;
     const std::string name = namer.format_interval_name(nodes_[sid].name, beg, end, false);
-    const auto found = name_to_id_map_.find(name);
-    return found == name_to_id_map_.end() ? UINT32_MAX : static_cast<uint32_t>(found->second);
+    return node_id(name);
 }
 
 void GfaDeoverlapper::rewrite_paths_(const SegReplace::Expander& expander) {
@@ -2417,8 +2354,8 @@ void GfaDeoverlapper::rewrite_paths_(const SegReplace::Expander& expander) {
         path.name = source.name;
         path.trimmed_bp = source.trimmed_bp;
         path.trimmed_end_bp = source.trimmed_end_bp;
-        for (const PathSegment& segment : source.segments) {
-            const uint32_t sid = static_cast<uint32_t>(segment.node_id);
+        for (Vertex vertex : source.vertices) {
+            const NodeId sid = vertex.node();
             if (sid >= nodes_.size()) continue;
 
             std::vector<uint32_t> boundaries;
@@ -2429,30 +2366,30 @@ void GfaDeoverlapper::rewrite_paths_(const SegReplace::Expander& expander) {
             pieces.reserve(boundaries.size() - 1);
             for (size_t i = 1; i < boundaries.size(); ++i) {
                 pieces.push_back(SegReplace::Interval::pack(
-                    sid, boundaries[i - 1], boundaries[i], segment.is_reverse
+                    sid, boundaries[i - 1], boundaries[i], vertex.is_reverse()
                 ));
             }
-            if (segment.is_reverse) std::reverse(pieces.begin(), pieces.end());
+            if (vertex.is_reverse()) std::reverse(pieces.begin(), pieces.end());
 
             for (SegReplace::Seg piece : pieces) {
                 for (SegReplace::Seg interval : expander.query(piece)) {
-                    const uint32_t mapped = materialized_segment_(interval);
-                    if (mapped == UINT32_MAX || mapped >= nodes_.size() || nodes_[mapped].deleted) {
+                    const NodeId mapped = materialized_segment_(interval);
+                    if (node_deleted(mapped)) {
                         error_stream() << "Could not rewrite the paths through node " << nodes_[sid].name << "\n";
                         std::exit(1);
                     }
-                    const bool reverse = SegReplace::Interval::is_reverse(interval);
-                    if (!path.segments.empty() && path.segments.back().node_id == mapped && path.segments.back().is_reverse == reverse) continue;
-                    path.segments.push_back({mapped, reverse});
+                    const Vertex step(mapped, SegReplace::Interval::is_reverse(interval));
+                    if (!path.vertices.empty() && path.vertices.back() == step) continue;
+                    path.vertices.push_back(step);
                 }
             }
         }
-        if (!path.segments.empty()) rewritten.push_back(std::move(path));
+        if (!path.vertices.empty()) rewritten.push_back(std::move(path));
     }
     paths_ = std::move(rewritten);
 }
 
-void GfaDeoverlapper::rulemap_verify(const std::vector<GfaNode>& nodes, const SegReplace::RuleMap& idx) {
+void GfaDeoverlapper::rulemap_verify_(const SegReplace::RuleMap& idx) const {
     wfa::WFAlignerGapAffine aligner(
         /*match*/ 0,
         /*gap_open*/ 4,
@@ -2480,18 +2417,17 @@ void GfaDeoverlapper::rulemap_verify(const std::vector<GfaNode>& nodes, const Se
     std::sort(items.begin(), items.end(), seg_less);
 
     auto slice = [&](SegReplace::Seg s)->std::string{
-        return slice_seq_or_star_(
-            nodes,
-            (uint32_t)SegReplace::Interval::seg_id(s),
+        return slice_sequence_(
+            NodeId(static_cast<uint32_t>(SegReplace::Interval::seg_id(s))),
             SegReplace::Interval::beg(s),
             SegReplace::Interval::end(s),
             SegReplace::Interval::is_reverse(s)
         );
     };
 
-    auto getNodeName = [&](SegReplace::Interval::u128 interId)->std::string {
+    auto interval_name = [&](SegReplace::Interval::u128 interId)->std::string {
         uint64_t seg_id = SegReplace::Interval::seg_id(interId);
-        if (seg_id < nodes.size()) return nodes[seg_id].name + ":" + std::to_string(SegReplace::Interval::beg(interId)) + "-" + std::to_string(SegReplace::Interval::end(interId)) + (SegReplace::Interval::is_reverse(interId) ? "-" : "+");
+        if (seg_id < nodes_.size()) return nodes_[seg_id].name + ":" + std::to_string(SegReplace::Interval::beg(interId)) + "-" + std::to_string(SegReplace::Interval::end(interId)) + (SegReplace::Interval::is_reverse(interId) ? "-" : "+");
         else return std::to_string(seg_id);
     };
 
@@ -2505,8 +2441,8 @@ void GfaDeoverlapper::rulemap_verify(const std::vector<GfaNode>& nodes, const Se
         }
         if (first_seq != second_seq) {
             std::string log;
-            log += getNodeName(kv.first) + " =>";
-            for (const auto& x : kv.second) log += " " + getNodeName(x);
+            log += interval_name(kv.first) + " =>";
+            for (const auto& x : kv.second) log += " " + interval_name(x);
             log += "\n";
             debug_stream() << log;
             debug_stream() << "F: " << first_seq << "\n";
@@ -2516,51 +2452,6 @@ void GfaDeoverlapper::rulemap_verify(const std::vector<GfaNode>& nodes, const Se
             debug_stream() << "CIGAR: " << cigar << "\n";
         }
     }
-}
-
-
-void GfaDeoverlapper::refine_chain_(SegReplace::Expansion& chain, const SegReplace::Expander& ex) const {
-    if (chain.size() < 2) return;
-
-    SegReplace::Expansion refined;
-    refined.reserve(chain.size());
-
-    size_t i = 0;
-    while (i < chain.size()) {
-        size_t j = i;
-        size_t k = i;
-        uint64_t chr = SegReplace::Interval::seg_id(chain[i]);
-        bool     st  = SegReplace::Interval::is_reverse(chain[i]);
-        uint32_t low = SegReplace::Interval::beg(chain[i]);
-        uint32_t high= SegReplace::Interval::end(chain[i]);
-
-        SegReplace::Expansion refined_tmp;
-        while (j + 1 < chain.size() && touchable_(chain[j], chain[j+1])) {
-            ++j;
-            uint32_t nb = SegReplace::Interval::beg(chain[j]);
-            uint32_t ne = SegReplace::Interval::end(chain[j]);
-            if (low == ne) low = nb;
-            else if (high == nb) high = ne;
-            else break;
-
-            SegReplace::Seg big = SegReplace::Interval::pack(chr, low, high, st);
-            const auto e = ex.query(big);
-            if (!is_identity_(e, big)) {
-                refined_tmp = e;
-                k = j;
-                break;
-            }
-        }
-        if (!refined_tmp.empty()) {
-            refined.insert(refined.end(), refined_tmp.begin(), refined_tmp.end());
-            i = k + 1;
-        } else {
-            refined.push_back(chain[i]);
-            i++;
-        }
-    }
-
-    chain.swap(refined);
 }
 
 
@@ -2754,12 +2645,9 @@ void GfaDeoverlapExpandRewirer::build_active_degree_() {
     active_degree_.assign(graph_.nodes_.size(), 0);
 
     for (const auto& e : graph_.arcs_) {
-        if (e.get_del() || e.get_comp()) continue;
-        const uint32_t v = e.get_source_segment_id();
-        const uint32_t w = e.get_target_segment_id();
-
-        ++active_degree_[v];
-        ++active_degree_[w];
+        if (e.deleted || e.complement) continue;
+        ++active_degree_[e.source.node()];
+        ++active_degree_[e.target.node()];
     }
 }
 
@@ -2790,7 +2678,7 @@ void GfaDeoverlapExpandRewirer::build_piece_queries_() {
 
 void GfaDeoverlapExpandRewirer::sanitize_local_replacements_() {
     for (const GfaArc& arc : graph_.arcs_) {
-        if (arc.get_del() || arc.get_comp()) continue;
+        if (arc.deleted || arc.complement) continue;
         sanitize_arc_repeats_(arc);
     }
 }
@@ -2798,10 +2686,10 @@ void GfaDeoverlapExpandRewirer::sanitize_local_replacements_() {
 void GfaDeoverlapExpandRewirer::sanitize_arc_repeats_(const GfaArc& arc) {
     if (arc.ov != arc.ow) return;
 
-    const uint32_t v_seg_id = arc.get_source_segment_id();
-    const uint32_t w_seg_id = arc.get_target_segment_id();
-    const bool v_is_rev = arc.get_source_is_reverse();
-    const bool w_is_rev = arc.get_target_is_reverse();
+    const NodeId v_seg_id = arc.source.node();
+    const NodeId w_seg_id = arc.target.node();
+    const bool v_is_rev = arc.source.is_reverse();
+    const bool w_is_rev = arc.target.is_reverse();
 
     const uint32_t v_length = graph_.nodes_[v_seg_id].length;
     const uint32_t w_length = graph_.nodes_[w_seg_id].length;
@@ -2894,17 +2782,17 @@ void GfaDeoverlapExpandRewirer::emit_isolated_expanded_nodes_() {
             {}
         );
 
-        std::vector<uint32_t> vids = materialize_chain_(chain);
-        for (uint32_t vid : vids) {
-            const uint32_t keep_sid = vid >> 1;
+        const std::vector<Vertex> walk = materialize_chain_(chain);
+        for (Vertex vertex : walk) {
+            const NodeId keep_sid = vertex.node();
             if (keep_sid >= graph_.keep_unused_nodes_.size()) {
                 graph_.keep_unused_nodes_.resize(keep_sid + 1, 0);
             }
             graph_.keep_unused_nodes_[keep_sid] = 1;
         }
 
-        for (size_t i = 0; i + 1 < vids.size(); ++i) {
-            emit_bridge_edge_(vids[i], vids[i + 1]);
+        for (size_t i = 0; i + 1 < walk.size(); ++i) {
+            emit_bridge_edge_(walk[i], walk[i + 1]);
         }
     }
 }
@@ -2915,12 +2803,12 @@ void GfaDeoverlapExpandRewirer::rewire_existing_edges_() {
     for (const GfaArc& arc : graph_.arcs_) {
         prog.hit();
 
-        if (arc.get_del() || arc.get_comp()) continue;
+        if (arc.deleted || arc.complement) continue;
 
-        const uint32_t v_seg_id = arc.get_source_segment_id();
-        const uint32_t w_seg_id = arc.get_target_segment_id();
-        const bool v_is_rev = arc.get_source_is_reverse();
-        const bool w_is_rev = arc.get_target_is_reverse();
+        const NodeId v_seg_id = arc.source.node();
+        const NodeId w_seg_id = arc.target.node();
+        const bool v_is_rev = arc.source.is_reverse();
+        const bool w_is_rev = arc.target.is_reverse();
 
         const std::string& v_name = graph_.nodes_[v_seg_id].name;
         const std::string& w_name = graph_.nodes_[w_seg_id].name;
@@ -2931,7 +2819,7 @@ void GfaDeoverlapExpandRewirer::rewire_existing_edges_() {
         }
 
         if ((arc.ov == 0 || arc.ov == INT32_MAX) && (arc.ow == 0 || arc.ow == INT32_MAX) && trivial_segment_(v_seg_id) && trivial_segment_(w_seg_id)) {
-            emit_bridge_edge_(arc.get_source_vertex_id(), arc.get_target_vertex_id());
+            emit_bridge_edge_(arc.source, arc.target);
             continue;
         }
 
@@ -2971,7 +2859,7 @@ void GfaDeoverlapExpandRewirer::rewire_existing_edges_() {
         );
 
         if (DEBUG_ENABLED) {
-            debug_stream() << "Add arc: " << v_name << "(" << vb << "-" << ve << ":" << (v_is_rev ? "-" : "+") << ") and " << w_name << "(" << wb << "-" << we << ":" << (w_is_rev ? "-" : "+") << ")\n";
+            debug_stream() << "Add arc: " << v_name << "(" << vb << "-" << ve << ":" << arc.source.strand() << ") and " << w_name << "(" << wb << "-" << we << ":" << arc.target.strand() << ")\n";
         }
 
         emit_chain_edges_(chain);
@@ -2994,17 +2882,13 @@ void GfaDeoverlapExpandRewirer::rewire_existing_edges_() {
     }
 }
 
+// Replace every arc with the links in seen_edges_ (each live link is there); the rebuild adds their complements
 void GfaDeoverlapExpandRewirer::replace_graph_edges_() {
-    for (auto& e : graph_.arcs_) {
-        if (!e.get_comp()) e.set_del(true);
-    }
-    graph_.rebuild_after_edits();
-
+    for (auto& e : graph_.arcs_) e.deleted = true;
     for (const auto& k : seen_edges_) {
-        auto [v, w] = decode_edge_u64_(k);
-        graph_.add_arc(v, w, 0, 0, -1, false);
+        graph_.add_arc_(Vertex::from_id(uint32_t(k >> 32)), Vertex::from_id(uint32_t(k)), 0, 0);
     }
-    graph_.rebuild_after_edits();
+    graph_.rebuild_after_edits_();
 }
 
 bool GfaDeoverlapExpandRewirer::trivial_segment_(uint32_t sid) const {
@@ -3192,31 +3076,30 @@ bool GfaDeoverlapExpandRewirer::mark_piece_original_(SegReplace::Seg piece) {
     return true;
 }
 
-std::vector<uint32_t> GfaDeoverlapExpandRewirer::materialize_chain_(const Chain_& chain) {
+std::vector<Vertex> GfaDeoverlapExpandRewirer::materialize_chain_(const Chain_& chain) {
     if (chain.expansion.size() != chain.sample_ids.size() || chain.expansion.size() != chain.variant_tags.size()) {
         error_stream() << "Sample and variant tags do not match the merged nodes\n";
         std::exit(1);
     }
 
-    std::vector<uint32_t> vids;
-    vids.reserve(chain.expansion.size());
+    std::vector<Vertex> walk;
+    walk.reserve(chain.expansion.size());
 
     for (size_t i = 0; i < chain.expansion.size(); ++i) {
         SegReplace::Seg s = chain.expansion[i];
-        uint32_t sid = materialize_segment_(s, chain.sample_ids[i], chain.variant_tags[i]);
-        bool rev = SegReplace::Interval::is_reverse(s);
-        vids.push_back((sid << 1) | (rev ? 1u : 0u));
+        NodeId sid = materialize_segment_(s, chain.sample_ids[i], chain.variant_tags[i]);
+        walk.emplace_back(sid, SegReplace::Interval::is_reverse(s));
     }
 
-    return vids;
+    return walk;
 }
 
-uint32_t GfaDeoverlapExpandRewirer::materialize_segment_(
+NodeId GfaDeoverlapExpandRewirer::materialize_segment_(
     SegReplace::Seg s,
     const std::vector<uint32_t>& sample_ids,
     const GfaAux& variant_tags
 ) {
-    const uint32_t original_sid = static_cast<uint32_t>(SegReplace::Interval::seg_id(s));
+    const NodeId original_sid(static_cast<uint32_t>(SegReplace::Interval::seg_id(s)));
 
     if (original_sid >= graph_.nodes_.size()) {
         error_stream() << "Invalid node id in a merge: " << original_sid << "\n";
@@ -3231,50 +3114,38 @@ uint32_t GfaDeoverlapExpandRewirer::materialize_segment_(
         return original_sid;
     }
 
-    const std::string& base = graph_.getNodeName(original_sid);
+    const std::string& base = graph_.node_name(original_sid);
     const uint32_t beg = SegReplace::Interval::beg(s);
     const uint32_t end = SegReplace::Interval::end(s);
     const std::string seg_name = namer_.format_interval_name(base, beg, end, false);
     const bool inherited_complex = graph_.nodes_[original_sid].is_complex;
 
-    bool is_new = false;
-    uint32_t sid = graph_.get_or_add_segment(seg_name, &is_new);
+    NodeId sid = graph_.node_id(seg_name);
+    if (sid == NodeId::none()) {
+        sid = graph_.add_node_(seg_name, graph_.slice_sequence_(original_sid, beg, end, false));
+        ++new_node_count_;
+    }
 
     graph_.merge_sample_ids_into(graph_.nodes_[sid].sample_ids, sample_ids);
     graph_.nodes_[sid].is_complex = graph_.nodes_[sid].is_complex || inherited_complex;
     graph_.merge_variant_tags_into(graph_.nodes_[sid].aux, variant_tags);
-
-    if (is_new) {
-        std::string seg_seq = GfaGraph::slice_seq_or_star_(graph_.nodes_, original_sid, beg, end, false);
-
-        GfaNode& n = graph_.nodes_[sid];
-        n.name = seg_name;
-        n.sequence = seg_seq;
-        n.length = seg_seq != "*" ? static_cast<uint32_t>(seg_seq.length()) : 0;
-        n.deleted = false;
-        graph_.total_segment_length_ += n.length;
-        ++new_node_count_;
-    }
-
     return sid;
 }
 
 void GfaDeoverlapExpandRewirer::emit_chain_edges_(const Chain_& chain) {
-    std::vector<uint32_t> vids = materialize_chain_(chain);
+    const std::vector<Vertex> walk = materialize_chain_(chain);
 
-    for (size_t i = 0; i + 1 < vids.size(); ++i) {
-        emit_bridge_edge_(vids[i], vids[i + 1]);
+    for (size_t i = 0; i + 1 < walk.size(); ++i) {
+        emit_bridge_edge_(walk[i], walk[i + 1]);
 
         if (DEBUG_ENABLED) {
-            const uint32_t v_sid = vids[i] >> 1;
-            const uint32_t w_sid = vids[i + 1] >> 1;
-            debug_stream() << "  - " << graph_.getNodeName(v_sid) << ((vids[i] & 1u) ? "-" : "+") << " -> " << graph_.getNodeName(w_sid) << ((vids[i + 1] & 1u) ? "-" : "+") << "\n";
+            debug_stream() << "  - " << graph_.vertex_name(walk[i]) << " -> " << graph_.vertex_name(walk[i + 1]) << "\n";
         }
     }
 }
 
-void GfaDeoverlapExpandRewirer::emit_bridge_edge_(uint32_t from, uint32_t to) {
-    if (seen_edges_.insert(encode_edge_u64_(from, to)).second) {
+void GfaDeoverlapExpandRewirer::emit_bridge_edge_(Vertex from, Vertex to) {
+    if (seen_edges_.insert(arc_key(from, to)).second) {
         ++new_edge_count_;
     }
 }
@@ -3296,9 +3167,9 @@ void GfaDeoverlapper::remove_unused_nodes_() {
     std::vector<bool> used(nodes_.size(), false);
 
     for (const auto& e : arcs_) {
-        if (e.get_del() || e.get_comp()) continue;
-        used[e.get_source_segment_id()] = true;
-        used[e.get_target_segment_id()] = true;
+        if (e.deleted || e.complement) continue;
+        used[e.source.node()] = true;
+        used[e.target.node()] = true;
     }
     uint64_t removed_num = 0;
     for (size_t i = 0; i < nodes_.size(); i++) {
@@ -3310,12 +3181,12 @@ void GfaDeoverlapper::remove_unused_nodes_() {
              * @version 0.1.3-r3
              */
             if (i < keep_unused_nodes_.size() && keep_unused_nodes_[i]) continue;
-            delete_segment(i);
+            delete_node_(NodeId(i));
             removed_num++;
         }
     }
 
-    rebuild_after_edits();
+    rebuild_after_edits_();
 
     log_stream() << "  - Nodes removed: " << removed_num << "\n" << "\n";
 }
@@ -3325,7 +3196,6 @@ void GfaDeoverlapper::remove_unused_nodes_() {
 void GfaDeoverlapper::deoverlap(const std::string& prefix) {
     log_stream() << "Removing the overlaps between linked nodes ...\n\n";
     
-    finalize_();
     prune_overlaps_();
     initialize_cuts_();
     overlaps_align_();
@@ -3333,7 +3203,7 @@ void GfaDeoverlapper::deoverlap(const std::string& prefix) {
 
     const auto align_groups = build_align_groups_();
     build_propagate_prune_cuts_(align_groups);
-    if (DEBUG_ENABLED) print_cuts(cuts_);
+    if (DEBUG_ENABLED) print_cuts_(cuts_);
     build_rulemap_(align_groups);
 
     SegReplace::Expander ex = build_SegReplace_();

@@ -38,7 +38,7 @@ uint32_t GfaGapfillMisassembly::compute_min_haps_(uint32_t component) const {
 
 uint32_t GfaGapfillMisassembly::node_support_(
     const GfaGapfill::Fragment& fragment,
-    uint32_t segment
+    NodeId segment
 ) const {
     const auto component = component_haps_.find(fragment.component);
     if (component == component_haps_.end() || segment >= graph_.nodes_.size()) return 0;
@@ -68,8 +68,8 @@ void GfaGapfillMisassembly::index_haplotypes_() {
         const uint32_t source = source_id_(fragment);
         if (source == UINT32_MAX || fragment.component == UINT32_MAX) continue;
         component_haps_[fragment.component].push_back(source);
-        for (uint32_t vertex : fragment.vertices) {
-            const uint32_t segment = Vertex::get_segment_id(vertex);
+        for (Vertex vertex : fragment.vertices) {
+            const NodeId segment = vertex.node();
             std::vector<uint32_t>& ids = graph_.nodes_[segment].sample_ids;
             const auto pos = std::lower_bound(ids.begin(), ids.end(), source);
             if (pos == ids.end() || *pos != source) ids.insert(pos, source);
@@ -126,7 +126,7 @@ void GfaGapfillMisassembly::find_terminals_() {
         if (min_haps == 0 || count == 0 || is_coassembly_sample(fragment.sample)) continue;
 
         const auto has_low_support = [&](uint32_t pos) {
-            return node_support_(fragment, Vertex::get_segment_id(fragment.vertices[pos])) < min_haps;
+            return node_support_(fragment, fragment.vertices[pos].node()) < min_haps;
         };
 
         // A left candidate is the maximal contiguous low-support prefix. It is
@@ -496,7 +496,7 @@ std::vector<GfaGapfill::MisassemblyContig> GfaGapfillMisassembly::split_confirme
         const Terminal& split = terminals_[split_id];
         const GfaGapfill::Fragment& fragment = graph_.fragments_[split.fragment];
         for (uint32_t pos = split.begin; pos < split.end; ++pos) {
-            split_nodes[Vertex::get_segment_id(fragment.vertices[pos])] = true;
+            split_nodes[fragment.vertices[pos].node()] = true;
         }
     }
 
@@ -504,8 +504,8 @@ std::vector<GfaGapfill::MisassemblyContig> GfaGapfillMisassembly::split_confirme
     for (uint32_t fragment_id : fully_low_support_) {
         const GfaGapfill::Fragment& fragment = graph_.fragments_[fragment_id];
         const bool shares_cut_node = std::any_of(
-            fragment.vertices.begin(), fragment.vertices.end(), [&](uint32_t vertex) {
-                return split_nodes[Vertex::get_segment_id(vertex)];
+            fragment.vertices.begin(), fragment.vertices.end(), [&](Vertex vertex) {
+                return split_nodes[vertex.node()];
             }
         );
         if (!shares_cut_node) continue;
@@ -544,7 +544,7 @@ std::vector<GfaGapfill::MisassemblyContig> GfaGapfillMisassembly::split_confirme
         }
         const GfaGapfill::Fragment& fragment = graph_.fragments_[split.fragment];
         for (uint32_t pos = split.begin; pos < split.end; ++pos) {
-            split_nodes[Vertex::get_segment_id(fragment.vertices[pos])] = true;
+            split_nodes[fragment.vertices[pos].node()] = true;
         }
     }
 
@@ -562,16 +562,16 @@ std::vector<GfaGapfill::MisassemblyContig> GfaGapfillMisassembly::split_confirme
         std::string name;
         do {
             name = contig_name(source.sample, source.hap, ++number);
-        } while (path_names.count(name) || graph_.name_to_id_map_.count(name));
+        } while (path_names.count(name) || graph_.node_id(name) != NodeId::none());
         path_names.insert(name);
 
         std::vector<uint32_t> sample_ids;
         const uint32_t source_id = source_id_(source);
         if (source_id != UINT32_MAX) sample_ids.push_back(source_id);
-        const uint32_t segment = graph_.add_segment(name, split.sequence, true, sample_ids);
+        const NodeId segment = graph_.add_node_(name, split.sequence, sample_ids);
         GfaPath path;
         path.name = name;
-        path.segments.push_back({segment, false});
+        path.vertices.push_back(segment.forward());
         graph_.paths_.push_back(std::move(path));
 
         const bool original_left = split.left != source.reverse;
@@ -602,31 +602,18 @@ std::vector<GfaGapfill::MisassemblyContig> GfaGapfillMisassembly::split_confirme
         const GfaGapfill::Fragment& source = graph_.fragments_[i];
         GfaPath& path = graph_.paths_[source.path_id];
         if (retained_begin[i] >= retained_end[i]) {
-            path.segments.clear();
+            path.vertices.clear();
             continue;
         }
 
         path.trimmed_bp += source.reverse ? source.length - source.path_bp[retained_end[i]] : source.path_bp[retained_begin[i]];
         path.trimmed_end_bp += source.reverse ? source.path_bp[retained_begin[i]] : source.length - source.path_bp[retained_end[i]];
-        std::vector<uint32_t> retained(
-            source.vertices.begin() + retained_begin[i],
-            source.vertices.begin() + retained_end[i]
-        );
-        if (source.reverse) {
-            std::reverse(retained.begin(), retained.end());
-            for (uint32_t& vertex : retained) vertex ^= 1u;
-        }
-        path.segments.clear();
-        path.segments.reserve(retained.size());
-        for (uint32_t vertex : retained) {
-            path.segments.push_back({
-                Vertex::get_segment_id(vertex), Vertex::get_is_reverse(vertex)
-            });
-        }
+        path.vertices.assign(source.vertices.begin() + retained_begin[i], source.vertices.begin() + retained_end[i]);
+        if (source.reverse) reverse_walk(path.vertices);
     }
     graph_.paths_.erase(
         std::remove_if(graph_.paths_.begin(), graph_.paths_.end(), [](const GfaPath& path) {
-            return path.segments.empty();
+            return path.vertices.empty();
         }),
         graph_.paths_.end()
     );
@@ -638,24 +625,24 @@ std::vector<GfaGapfill::MisassemblyContig> GfaGapfillMisassembly::split_confirme
         std::string sample;
         uint8_t hap = 0;
         if (!GfaGapfill::parse_path_name_(path.name, sample, hap)) continue;
-        for (const PathSegment& segment : path.segments) {
-            if (segment.node_id < path_nodes.size()) path_nodes[segment.node_id] = true;
+        for (Vertex vertex : path.vertices) {
+            if (vertex.node() < path_nodes.size()) path_nodes[vertex.node()] = true;
         }
     }
     size_t removed = 0;
     for (uint32_t segment = 0; segment < split_nodes.size(); ++segment) {
-        if (split_nodes[segment] && !path_nodes[segment] && graph_.delete_segment(segment)) ++removed;
+        if (split_nodes[segment] && !path_nodes[segment] && graph_.delete_node_(NodeId(segment))) ++removed;
     }
     if (removed > 0) {
         graph_.paths_.erase(
             std::remove_if(graph_.paths_.begin(), graph_.paths_.end(), [&](const GfaPath& path) {
-                return std::any_of(path.segments.begin(), path.segments.end(), [&](const PathSegment& segment) {
-                    return segment.node_id < graph_.nodes_.size() && graph_.nodes_[segment.node_id].deleted;
+                return std::any_of(path.vertices.begin(), path.vertices.end(), [&](Vertex vertex) {
+                    return vertex.node() < graph_.nodes_.size() && graph_.nodes_[vertex.node()].deleted;
                 });
             }),
             graph_.paths_.end()
         );
-        graph_.rebuild_after_edits();
+        graph_.rebuild_after_edits_();
     }
 
     log_stream() << "  - New contigs from the cut-off parts: " << records.size() << '\n';

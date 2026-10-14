@@ -71,7 +71,7 @@ private:
     };
 
     struct Anchor {
-        uint32_t a_sid{0}, b_sid{0};
+        NodeId a_sid, b_sid;
         uint32_t a_beg{0}, a_end{0};
         uint32_t b_beg{0}, b_end{0};
         bool reverse{false};
@@ -79,7 +79,7 @@ private:
     };
 
     struct AnchorBlock {
-        uint32_t a_sid{0}, b_sid{0};
+        NodeId a_sid, b_sid;
         uint32_t a_beg{0}, a_end{0};
         uint32_t b_beg{0}, b_end{0};
         uint32_t anchors{0};
@@ -88,7 +88,7 @@ private:
 
     struct Backbone {
         std::string name;
-        uint32_t sid{0};
+        NodeId sid;
     };
 
     struct ReadOccurrence {
@@ -99,7 +99,7 @@ private:
     };
 
     struct PathPiece {
-        uint32_t vertex{0};
+        Vertex vertex;
         uint32_t beg{0}, end{0};
         uint32_t node_beg{0};  // its start on the vertex; above 0 when it starts inside the node
     };
@@ -276,15 +276,15 @@ private:
     struct Edit {
         uint32_t path{0};
         uint32_t begin{0}, end{0};
-        std::vector<PathSegment> replacement;
+        std::vector<Vertex> replacement;
     };
 
     struct Candidate {
         uint64_t length{0};
         std::vector<Edit> edits;
         std::vector<uint64_t> alternative_edges;
-        std::vector<uint32_t> removed_nodes;
-        std::vector<uint32_t> template_nodes;
+        std::vector<NodeId> removed_nodes;
+        std::vector<NodeId> template_nodes;
         std::vector<uint32_t> sample_ids;
     };
 
@@ -295,10 +295,8 @@ private:
     BubbleOpts bubble_options_;
 
     std::vector<PathAnnotation> annotations_;
-    std::unordered_map<uint32_t, std::vector<Occurrence>> starts_;
+    std::unordered_map<Vertex, std::vector<Occurrence>> starts_;
     std::vector<uint32_t> path_occurrences_;
-
-    static uint32_t path_vertex_(const PathSegment& segment);
 
     PathAnnotation annotate_path_(size_t path_id) const;
     void annotate_paths_();
@@ -332,8 +330,8 @@ public:
     );
     static void pair_score(
         const GfaCtgCollapser& collapser,
-        uint32_t a_sid,
-        uint32_t b_sid,
+        NodeId a_sid,
+        NodeId b_sid,
         uint64_t anchors,
         uint64_t span,
         bool selected
@@ -348,7 +346,7 @@ public:
         const GfaCtgCollapser::AnchorBlock& block,
         size_t alignment_count
     );
-    static void paths(const GfaCtgCollapser& collapser);
+    static void print_paths(const GfaCtgCollapser& collapser);
 };
 /* ================================================================================================================
  *                                       CTG COLLAPSE DEBUG END

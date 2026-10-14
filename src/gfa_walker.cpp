@@ -8,13 +8,9 @@
 #include <string_view>
 
 
-static inline uint64_t edge_key(uint32_t a, uint32_t b) {
-    return (uint64_t(a) << 32) | uint64_t(b);
-}
-
-static bool vertex_has_sample(const GfaGraph& graph, uint32_t vertex, uint32_t sample) {
+static bool vertex_has_sample(const GfaGraph& graph, Vertex vertex, uint32_t sample) {
     if (sample == UINT32_MAX) return true;
-    const auto& samples = graph.getNodeSampleIds(NodeHandle::get_segment_id(vertex));
+    const auto& samples = graph.node_sample_ids(vertex.node());
     return std::binary_search(samples.begin(), samples.end(), sample);
 }
 
@@ -41,15 +37,15 @@ uint32_t GreedyBranchTracker::last_stall() const {
     return last_stall_;
 }
 
-uint64_t GreedyBranchTracker::make_branch(uint32_t src, uint32_t next) const {
-    return edge_key(src, next);
+uint64_t GreedyBranchTracker::make_branch(Vertex src, Vertex next) const {
+    return arc_key(src, next);
 }
 
-void GreedyBranchTracker::remove_closed(uint32_t src, std::vector<uint32_t>& cand) const {
+void GreedyBranchTracker::remove_closed(Vertex src, std::vector<Vertex>& cand) const {
     if (disabled()) return;
 
     size_t keep = 0;
-    for (uint32_t w : cand) {
+    for (Vertex w : cand) {
         if (closed_branches_.find(make_branch(src, w)) == closed_branches_.end()) {
             cand[keep++] = w;
         }
@@ -88,10 +84,10 @@ void GreedyBranchTracker::reset(uint64_t branch) {
  * ================================================================================================================ */
 GreedyDfsContext::GreedyDfsContext(
     const GfaGraph& graph,
-    uint32_t src,
-    uint32_t sink,
-    const std::unordered_set<uint32_t>& region_set,
-    bool skip_comp,
+    Vertex src,
+    Vertex sink,
+    const std::unordered_set<Vertex>& region_set,
+    bool skip_complement,
     uint32_t required_sample,
     const GfaWalkerLogger& log
 )
@@ -100,15 +96,15 @@ GreedyDfsContext::GreedyDfsContext(
       src_(src),
       sink_(sink),
       region_set_(region_set),
-      skip_comp_(skip_comp),
+      skip_complement_(skip_complement),
       required_sample_(required_sample)
 {
-    const uint32_t V = static_cast<uint32_t>(graph_.getNumNodes() * 2);
+    const uint32_t V = static_cast<uint32_t>(graph_.vertex_count());
 
-    src_rank_ = graph_.vertex_topo_rank(Vertex(src_));
-    sink_rank_ = graph_.vertex_topo_rank(Vertex(sink_));
+    src_rank_ = graph_.vertex_topo_rank(src_);
+    sink_rank_ = graph_.vertex_topo_rank(sink_);
 
-    use_topo_filter_ = graph_.get_vertex_topological_index().size() >= V && src_rank_ != UINT32_MAX && sink_rank_ != UINT32_MAX;
+    use_topo_filter_ = graph_.topo_index().size() >= V && src_rank_ != UINT32_MAX && sink_rank_ != UINT32_MAX;
 
     if (src_rank_ > sink_rank_) {
         std::swap(src_rank_, sink_rank_);
@@ -129,36 +125,35 @@ uint32_t GreedyDfsContext::sink_rank() const {
     return sink_rank_;
 }
 
-bool GreedyDfsContext::in_topo_window(uint32_t v) const {
+bool GreedyDfsContext::in_topo_window(Vertex v) const {
     if (!use_topo_filter_) return true;
 
-    const uint32_t r = graph_.vertex_topo_rank(Vertex(v));
+    const uint32_t r = graph_.vertex_topo_rank(v);
     return r != UINT32_MAX && r >= src_rank_ && r <= sink_rank_;
 }
 
 void GreedyDfsContext::build_sink_reachable_() {
     if (region_set_.empty()) return;
 
-    std::queue<uint32_t> q;
+    std::queue<Vertex> q;
     sink_reachable_.reserve(region_set_.size() + 2);
 
     sink_reachable_.insert(sink_);
     q.push(sink_);
 
     while (!q.empty()) {
-        const uint32_t v = q.front();
+        const Vertex v = q.front();
         q.pop();
 
-        const auto& arcs = graph_.getArcsToVertex(v);
-        for (const GfaArc* a : arcs) {
-            if (!a || a->get_del() || (skip_comp_ && a->get_comp())) continue;
+        for (const GfaArc* a : graph_.in_arcs(v)) {
+            if (skip_complement_ && a->complement) continue;
 
-            const uint32_t u = a->get_source_vertex_id();
+            const Vertex u = a->source;
             if (u != src_ && region_set_.find(u) == region_set_.end()) continue;
             if (!in_topo_window(u)) continue;
 
-            const uint32_t sid = NodeHandle::get_segment_id(u);
-            if (graph_.getNodeDeleted(sid)) continue;
+            const NodeId sid = u.node();
+            if (graph_.node_deleted(sid)) continue;
             if (!vertex_has_sample(graph_, u, required_sample_)) continue;
 
             if (sink_reachable_.insert(u).second) {
@@ -168,7 +163,7 @@ void GreedyDfsContext::build_sink_reachable_() {
     }
 }
 
-std::string GreedyDfsContext::reject_reason(uint32_t from, uint32_t w, const std::unordered_set<uint32_t>& on_path_seg) const {
+std::string GreedyDfsContext::reject_reason_(Vertex from, Vertex w, const std::unordered_set<NodeId>& on_path_seg) const {
     if (w == from) return "self-loop";
     if (!in_topo_window(w)) return "outside-topo-window";
 
@@ -180,100 +175,93 @@ std::string GreedyDfsContext::reject_reason(uint32_t from, uint32_t w, const std
         return "cannot-reach-sink";
     }
 
-    const uint32_t sid = NodeHandle::get_segment_id(w);
-    if (graph_.getNodeDeleted(sid)) return "deleted-node";
+    const NodeId sid = w.node();
+    if (graph_.node_deleted(sid)) return "deleted-node";
     if (!vertex_has_sample(graph_, w, required_sample_)) return "different-sample";
     if (on_path_seg.find(sid) != on_path_seg.end()) return "cycle-on-path";
 
     return "";
 }
 
-bool GreedyDfsContext::valid_next(uint32_t from, uint32_t w, const std::unordered_set<uint32_t>& on_path_seg) const {
-    return reject_reason(from, w, on_path_seg).empty();
+bool GreedyDfsContext::valid_next(Vertex from, Vertex w, const std::unordered_set<NodeId>& on_path_seg) const {
+    return reject_reason_(from, w, on_path_seg).empty();
 }
 
-bool GreedyDfsContext::path_has_new_node(const std::vector<uint32_t>& path, const std::unordered_set<uint32_t>& covered) const {
-    for (uint32_t v : path) {
+bool GreedyDfsContext::path_has_new_node(const std::vector<Vertex>& path, const std::unordered_set<Vertex>& covered) const {
+    for (Vertex v : path) {
         if (covered.find(v) == covered.end()) return true;
     }
 
     return false;
 }
 
-std::vector<uint32_t> GreedyDfsContext::collect_candidates(
-    uint32_t from,
-    const std::unordered_set<uint32_t>& on_path_seg,
-    const std::unordered_set<uint32_t>& covered,
+std::vector<Vertex> GreedyDfsContext::collect_candidates(
+    Vertex from,
+    const std::unordered_set<NodeId>& on_path_seg,
+    const std::unordered_set<Vertex>& covered,
     const std::unordered_map<uint64_t, uint32_t>& edge_try_count
 ) const {
-    std::vector<uint32_t> cand;
-    const auto& arcs = graph_.getArcsFromVertex(from);
-    cand.reserve(arcs.size());
+    std::vector<Vertex> cand;
+    auto arcs = graph_.out_arcs(from);
+    const size_t arc_count = std::ranges::distance(arcs);
+    cand.reserve(arc_count);
 
-    log_.greedy_expand(from, on_path_seg.size() > 0 ? on_path_seg.size() - 1 : 0, arcs.size());
+    log_.greedy_expand(from, on_path_seg.size() > 0 ? on_path_seg.size() - 1 : 0, arc_count);
 
-    std::unordered_set<uint32_t> seen_target;
-    seen_target.reserve(arcs.size() * 2 + 1);
+    std::unordered_set<Vertex> seen_target;
+    seen_target.reserve(arc_count * 2 + 1);
 
-    for (const GfaArc* a : arcs) {
-        if (!a) {
+    for (const GfaArc& a : arcs) {
+        if (skip_complement_ && a.complement) {
             continue;
         }
 
-        if (a->get_del()) {
-            continue;
-        }
-
-        if (skip_comp_ && a->get_comp()) {
-            continue;
-        }
-
-        const uint32_t w = a->get_target_vertex_id();
+        const Vertex w = a.target;
 
         if (!seen_target.insert(w).second) {
             log_.greedy_skip(from, w, "duplicate-target");
             continue;
         }
 
-        const std::string reason = reject_reason(from, w, on_path_seg);
+        const std::string reason = reject_reason_(from, w, on_path_seg);
         if (!reason.empty()) {
             log_.greedy_skip(from, w, reason);
             continue;
         }
 
-        const uint32_t sid = NodeHandle::get_segment_id(w);
-        const auto it_try = edge_try_count.find(edge_key(from, w));
+        const NodeId sid = w.node();
+        const auto it_try = edge_try_count.find(arc_key(from, w));
         const uint32_t tries = it_try == edge_try_count.end() ? 0u : it_try->second;
 
         cand.push_back(w);
         log_.greedy_candidate(
             w,
-            graph_.getNodeLength(sid),
+            graph_.node_length(sid),
             covered.find(w) != covered.end(),
             tries
         );
     }
 
-    sort_candidates(from, cand, covered, edge_try_count);
+    sort_candidates_(from, cand, covered, edge_try_count);
     log_.greedy_sorted_candidates(cand, from, covered, edge_try_count);
 
     return cand;
 }
 
-void GreedyDfsContext::sort_candidates(
-    uint32_t from,
-    std::vector<uint32_t>& cand,
-    const std::unordered_set<uint32_t>& covered,
+void GreedyDfsContext::sort_candidates_(
+    Vertex from,
+    std::vector<Vertex>& cand,
+    const std::unordered_set<Vertex>& covered,
     const std::unordered_map<uint64_t, uint32_t>& edge_try_count
 ) const {
     std::sort(cand.begin(), cand.end(),
-        [&](uint32_t a, uint32_t b) {
-            const bool sa = graph_.intersect_vertex_sample(from, a);
-            const bool sb = graph_.intersect_vertex_sample(from, b);
+        [&](Vertex a, Vertex b) {
+            const bool sa = graph_.intersect_node_sample(from.node(), a.node());
+            const bool sb = graph_.intersect_node_sample(from.node(), b.node());
             if (sa != sb) return sa > sb;
 
-            const auto ita = edge_try_count.find(edge_key(from, a));
-            const auto itb = edge_try_count.find(edge_key(from, b));
+            const auto ita = edge_try_count.find(arc_key(from, a));
+            const auto itb = edge_try_count.find(arc_key(from, b));
 
             const uint32_t ta = ita == edge_try_count.end() ? 0u : ita->second;
             const uint32_t tb = itb == edge_try_count.end() ? 0u : itb->second;
@@ -283,12 +271,12 @@ void GreedyDfsContext::sort_candidates(
             const bool ub = covered.find(b) == covered.end();
             if (ua != ub) return ua > ub;
 
-            const uint32_t oa = graph_.get_edge_ow(from, a);
-            const uint32_t ob = graph_.get_edge_ow(from, b);
+            const uint32_t oa = graph_.get_arc_ow(from, a);
+            const uint32_t ob = graph_.get_arc_ow(from, b);
             if (oa != ob) return oa > ob;
 
-            const uint32_t la = graph_.getNodeLength(NodeHandle::get_segment_id(a));
-            const uint32_t lb = graph_.getNodeLength(NodeHandle::get_segment_id(b));
+            const uint32_t la = graph_.node_length(a.node());
+            const uint32_t lb = graph_.node_length(b.node());
             if (la != lb) return la > lb;
 
             return a < b;
@@ -307,36 +295,32 @@ GfaWalker::GfaWalker(const GfaGraph& graph)
     : graph_(graph)
 {}
 
-uint64_t GfaWalker::hash_vec_(std::vector<uint32_t> vec, bool use_direction) {
-    if (!use_direction) {
-        for (uint32_t& v : vec) v >>= 1;
-    }
-
+uint64_t GfaWalker::hash_vec_(const std::vector<Vertex>& vec) {
     uint64_t h = 14695981039346656037ULL;
-    for (uint32_t v : vec) {
-        h ^= static_cast<uint64_t>(v);
+    for (Vertex v : vec) {
+        h ^= static_cast<uint64_t>(v.id());
         h *= 1099511628211ULL;
     }
     return h;
 }
 
-std::vector<std::vector<uint32_t>> GfaWalker::enumerate_paths_greedy_DFS(
-    uint32_t src,
-    uint32_t sink,
-    const std::unordered_set<uint32_t>& region_set,
+std::vector<std::vector<Vertex>> GfaWalker::enumerate_paths_greedy_DFS(
+    Vertex src,
+    Vertex sink,
+    const std::unordered_set<Vertex>& region_set,
     uint32_t max_depth,
     uint32_t max_paths,
-    bool skip_comp,
+    bool skip_complement,
     bool& hit_limits,
     uint64_t max_states,
     uint32_t stall_rounds,
     uint32_t required_sample
 ) const {
-    std::vector<std::vector<uint32_t>> out;
+    std::vector<std::vector<Vertex>> out;
     hit_limits = false;
 
-    const uint32_t V = static_cast<uint32_t>(graph_.getNumNodes() * 2);
-    if (V == 0 || src >= V || sink >= V) return out;
+    const uint32_t V = static_cast<uint32_t>(graph_.vertex_count());
+    if (V == 0 || src.id() >= V || sink.id() >= V) return out;
     if (!vertex_has_sample(graph_, src, required_sample) || !vertex_has_sample(graph_, sink, required_sample)) return out;
 
     if (src == sink) {
@@ -345,7 +329,7 @@ std::vector<std::vector<uint32_t>> GfaWalker::enumerate_paths_greedy_DFS(
     }
 
     GfaWalkerLogger log(graph_);
-    GreedyDfsContext ctx(graph_, src, sink, region_set, skip_comp, required_sample, log);
+    GreedyDfsContext ctx(graph_, src, sink, region_set, skip_complement, required_sample, log);
 
     log.greedy_header(
         src,
@@ -360,7 +344,7 @@ std::vector<std::vector<uint32_t>> GfaWalker::enumerate_paths_greedy_DFS(
         region_set.size()
     );
 
-    std::unordered_set<uint32_t> covered;
+    std::unordered_set<Vertex> covered;
     covered.reserve(region_set.size() + 8);
     covered.insert(src);
 
@@ -381,13 +365,13 @@ std::vector<std::vector<uint32_t>> GfaWalker::enumerate_paths_greedy_DFS(
         log.greedy_round(round_id, out.size(), covered.size(), branches.last_stall(), dfs_states);
         ++round_id;
 
-        std::vector<uint32_t> path;
+        std::vector<Vertex> path;
         path.reserve(max_depth + 1);
         path.push_back(src);
 
-        std::unordered_set<uint32_t> on_path_seg;
+        std::unordered_set<NodeId> on_path_seg;
         on_path_seg.reserve(max_depth + 1);
-        on_path_seg.insert(NodeHandle::get_segment_id(src));
+        on_path_seg.insert(src.node());
 
         std::vector<GreedyFrame> stack;
         stack.reserve(max_depth + 1);
@@ -399,11 +383,11 @@ std::vector<std::vector<uint32_t>> GfaWalker::enumerate_paths_greedy_DFS(
         log.greedy_start(src);
 
         auto pop_node = [&]() {
-            const uint32_t v = stack.back().v;
+            const Vertex v = stack.back().v;
             stack.pop_back();
 
             if (path.size() > 1) {
-                on_path_seg.erase(NodeHandle::get_segment_id(path.back()));
+                on_path_seg.erase(path.back().node());
                 path.pop_back();
             }
 
@@ -418,7 +402,7 @@ std::vector<std::vector<uint32_t>> GfaWalker::enumerate_paths_greedy_DFS(
             }
 
             GreedyFrame& fr = stack.back();
-            const uint32_t v = fr.v;
+            const Vertex v = fr.v;
             const uint32_t depth = static_cast<uint32_t>(path.size() - 1);
 
             if (v == sink) {
@@ -458,7 +442,7 @@ std::vector<std::vector<uint32_t>> GfaWalker::enumerate_paths_greedy_DFS(
                 continue;
             }
 
-            const uint32_t w = fr.cand[fr.next++];
+            const Vertex w = fr.cand[fr.next++];
 
             if (!ctx.valid_next(v, w, on_path_seg)) {
                 log.greedy_skip(v, w, "stale-candidate");
@@ -471,16 +455,16 @@ std::vector<std::vector<uint32_t>> GfaWalker::enumerate_paths_greedy_DFS(
                 branch = branches.make_branch(src, w);
             }
 
-            ++edge_try_count[edge_key(v, w)];
+            ++edge_try_count[arc_key(v, w)];
 
             path.push_back(w);
-            on_path_seg.insert(NodeHandle::get_segment_id(w));
+            on_path_seg.insert(w.node());
             stack.push_back(GreedyFrame{w, {}, 0});
         }
 
         const bool has_new_node = ctx.path_has_new_node(path, covered);
 
-        for (uint32_t v : path) {
+        for (Vertex v : path) {
             covered.insert(v);
         }
 
@@ -513,20 +497,20 @@ std::vector<std::vector<uint32_t>> GfaWalker::enumerate_paths_greedy_DFS(
     return out;
 }
 
-std::vector<std::vector<uint32_t>> GfaWalker::open_walk(
-    uint32_t src,
-    const std::unordered_set<uint32_t>& region_set,
+std::vector<std::vector<Vertex>> GfaWalker::open_walk(
+    Vertex src,
+    const std::unordered_set<Vertex>& region_set,
     uint32_t max_depth,
-    bool skip_comp,
+    bool skip_complement,
     uint64_t max_states,
     uint64_t walk_bp,
-    const std::unordered_set<uint32_t>* blocked_seg,
+    const std::unordered_set<NodeId>* blocked_nodes,
     uint32_t required_sample
 ) const {
-    std::vector<std::vector<uint32_t>> out;
+    std::vector<std::vector<Vertex>> out;
 
-    const uint64_t V = graph_.getNumNodes() * 2;
-    if (V == 0 || src >= V || walk_bp == 0) return out;
+    const uint64_t V = graph_.vertex_count();
+    if (V == 0 || src.id() >= V || walk_bp == 0) return out;
     if (!vertex_has_sample(graph_, src, required_sample)) return out;
 
     const uint32_t depth_limit = max_depth == 0 ? static_cast<uint32_t>(std::min<uint64_t>(V, UINT32_MAX)) : max_depth;
@@ -534,41 +518,41 @@ std::vector<std::vector<uint32_t>> GfaWalker::open_walk(
     GfaWalkerLogger log(graph_);
     log.open_header(src, walk_bp, depth_limit, max_states);
 
-    std::vector<uint32_t> path;
-    path.reserve(std::min<size_t>(depth_limit + uint64_t(1), 4096));
+    std::vector<Vertex> path;
+    path.reserve(std::min<size_t>(depth_limit + uint64_t(1), 64));
     path.push_back(src);
 
-    std::unordered_set<uint32_t> used_seg;
-    used_seg.reserve(std::min<size_t>(depth_limit + uint64_t(1), 4096) + (blocked_seg ? blocked_seg->size() : 0));
+    std::unordered_set<NodeId> used_seg;
+    used_seg.reserve(std::min<size_t>(depth_limit + uint64_t(1), 64) + (blocked_nodes ? blocked_nodes->size() : 0));
 
-    if (blocked_seg) {
-        used_seg.insert(blocked_seg->begin(), blocked_seg->end());
+    if (blocked_nodes) {
+        used_seg.insert(blocked_nodes->begin(), blocked_nodes->end());
     }
-    used_seg.insert(NodeHandle::get_segment_id(src));
+    used_seg.insert(src.node());
 
-    uint32_t cur = src;
+    Vertex cur = src;
     uint32_t steps = 0;
     uint64_t total_bp = 0;
     uint64_t examined_arcs = 0;
 
-    auto has_continuation = [&](uint32_t from, bool& guard_hit) {
-        const uint32_t from_sid = NodeHandle::get_segment_id(from);
+    auto has_continuation = [&](Vertex from, bool& guard_hit) {
+        const NodeId from_sid = from.node();
 
-        for (const GfaArc* arc : graph_.getArcsFromVertex(from)) {
+        for (const GfaArc& arc : graph_.out_arcs(from)) {
             if (max_states > 0 && examined_arcs >= max_states) {
                 guard_hit = true;
                 return false;
             }
             ++examined_arcs;
 
-            if (!arc || arc->get_del() || (skip_comp && arc->get_comp())) continue;
+            if (skip_complement && arc.complement) continue;
 
-            const uint32_t next = arc->get_target_vertex_id();
-            if (next == from || next >= V) continue;
+            const Vertex next = arc.target;
+            if (next == from || next.id() >= V) continue;
             if (!region_set.empty() && !region_set.count(next)) continue;
 
-            const uint32_t sid = NodeHandle::get_segment_id(next);
-            if (sid == from_sid || graph_.getNodeDeleted(sid) || used_seg.count(sid)) continue;
+            const NodeId sid = next.node();
+            if (sid == from_sid || graph_.node_deleted(sid) || used_seg.count(sid)) continue;
             if (!vertex_has_sample(graph_, next, required_sample)) continue;
 
             return true;
@@ -578,46 +562,45 @@ std::vector<std::vector<uint32_t>> GfaWalker::open_walk(
     };
 
     while (total_bp < walk_bp && steps < depth_limit) {
-        uint32_t best = UINT32_MAX;
+        Vertex best = Vertex::none();
         uint32_t best_len = 0;
         uint32_t best_ow = 0;
         bool best_same_sample = false;
         bool best_dead_end = true;
         bool guard_hit = false;
 
-        for (const GfaArc* arc : graph_.getArcsFromVertex(cur)) {
+        for (const GfaArc& arc : graph_.out_arcs(cur)) {
             if (max_states > 0 && examined_arcs >= max_states) {
                 guard_hit = true;
                 break;
             }
             ++examined_arcs;
 
-            if (!arc || arc->get_del()) continue;
-            if (skip_comp && arc->get_comp()) continue;
+            if (skip_complement && arc.complement) continue;
 
-            const uint32_t next = arc->get_target_vertex_id();
-            if (next == cur || next >= V) continue;
+            const Vertex next = arc.target;
+            if (next == cur || next.id() >= V) continue;
 
             if (!region_set.empty() && !region_set.count(next)) continue;
 
-            const uint32_t sid = NodeHandle::get_segment_id(next);
-            if (graph_.getNodeDeleted(sid) || used_seg.count(sid)) continue;
+            const NodeId sid = next.node();
+            if (graph_.node_deleted(sid) || used_seg.count(sid)) continue;
             if (!vertex_has_sample(graph_, next, required_sample)) continue;
 
-            const uint32_t len = graph_.getNodeLength(sid);
+            const uint32_t len = graph_.node_length(sid);
             const bool dead_end = !has_continuation(next, guard_hit);
             if (guard_hit) break;
 
-            if (best != UINT32_MAX) {
+            if (best != Vertex::none()) {
                 if (dead_end && !best_dead_end) continue;
                 if (dead_end == best_dead_end && len < best_len) continue;
             }
 
-            const uint32_t ow = arc->ow > 0 && arc->ow != INT32_MAX ? static_cast<uint32_t>(arc->ow) : 0u;
-            const bool same_sample = graph_.intersect_vertex_sample(cur, next);
+            const uint32_t ow = arc.ow > 0 && arc.ow != INT32_MAX ? static_cast<uint32_t>(arc.ow) : 0u;
+            const bool same_sample = graph_.intersect_node_sample(cur.node(), next.node());
 
             const bool better =
-                best == UINT32_MAX ||
+                best == Vertex::none() ||
                 (best_dead_end && !dead_end) ||
                 (dead_end == best_dead_end && len > best_len) ||
                 (dead_end == best_dead_end && len == best_len && same_sample > best_same_sample) ||
@@ -633,7 +616,7 @@ std::vector<std::vector<uint32_t>> GfaWalker::open_walk(
             }
         }
 
-        if (guard_hit || best == UINT32_MAX) break;
+        if (guard_hit || best == Vertex::none()) break;
 
         log.open_step(cur, best);
 
@@ -641,13 +624,24 @@ std::vector<std::vector<uint32_t>> GfaWalker::open_walk(
 
         cur = best;
         path.push_back(best);
-        used_seg.insert(NodeHandle::get_segment_id(best));
+        used_seg.insert(best.node());
         ++steps;
     }
 
     log.open_summary(path, total_bp);
     out.push_back(std::move(path));
 
+    return out;
+}
+
+// Up to bp bases that follow the vertex along its open walk; nodes without sequence add none
+std::string GfaWalker::get_sequence_after(Vertex from, uint32_t bp) const {
+    std::string out;
+    for (const std::vector<Vertex>& walk : open_walk(from, {}, 0, false, 0, bp)) {
+        for (size_t i = 1; i < walk.size() && out.size() < bp; ++i) {
+            out += graph_.get_oriented_sequence(walk[i], graph_.get_arc_ow(walk[i - 1], walk[i]), bp - static_cast<uint32_t>(out.size()));
+        }
+    }
     return out;
 }
 /* ================================================================================================================
@@ -661,12 +655,12 @@ std::vector<std::vector<uint32_t>> GfaWalker::open_walk(
 GfaPathWalker::GfaPathWalker(const GfaGraph& graph)
     : graph_(graph)
 {
-    const auto& paths = graph_.getPaths();
-    const size_t node_count = graph_.getNumNodes();
+    const auto& paths = graph_.paths();
+    const size_t node_count = graph_.node_count();
     if (paths.empty()) return;
 
     const bool have_contig_path = std::any_of(paths.begin(), paths.end(), [](const GfaPath& path) {
-        return !path.segments.empty() && path.segments.size() <= UINT32_MAX &&
+        return !path.vertices.empty() && path.vertices.size() <= UINT32_MAX &&
             !is_component_path(path.name);
     });
     if (!have_contig_path) return;
@@ -675,9 +669,9 @@ GfaPathWalker::GfaPathWalker(const GfaGraph& graph)
 
     // Component paths are generated backbones, not original contigs.
     for (const GfaPath& path : paths) {
-        if (is_component_path(path.name) || path.segments.size() > UINT32_MAX) continue;
-        for (const PathSegment& segment : path.segments) {
-            if (segment.node_id < node_count) ++offsets_[segment.node_id + 1];
+        if (is_component_path(path.name) || path.vertices.size() > UINT32_MAX) continue;
+        for (Vertex vertex : path.vertices) {
+            if (vertex.node() < node_count) ++offsets_[vertex.node() + 1];
         }
     }
     for (size_t i = 1; i < offsets_.size(); ++i) offsets_[i] += offsets_[i - 1];
@@ -687,10 +681,10 @@ GfaPathWalker::GfaPathWalker(const GfaGraph& graph)
 
     for (size_t path_id = 0; path_id < paths.size(); ++path_id) {
         const GfaPath& path = paths[path_id];
-        if (is_component_path(path.name) || path.segments.size() > UINT32_MAX) continue;
+        if (is_component_path(path.name) || path.vertices.size() > UINT32_MAX) continue;
 
-        for (size_t position = 0; position < path.segments.size(); ++position) {
-            const uint64_t segment = path.segments[position].node_id;
+        for (size_t position = 0; position < path.vertices.size(); ++position) {
+            const NodeId segment = path.vertices[position].node();
             if (segment >= node_count) continue;
             positions_[next[segment]++] = {
                 static_cast<uint32_t>(path_id),
@@ -700,27 +694,22 @@ GfaPathWalker::GfaPathWalker(const GfaGraph& graph)
     }
 }
 
-uint32_t GfaPathWalker::vertex_at_(const Cursor& cursor) const
+Vertex GfaPathWalker::vertex_at_(const Cursor& cursor) const
 {
-    const auto& paths = graph_.getPaths();
-    if (!cursor.valid() || cursor.path_id >= paths.size()) return UINT32_MAX;
+    const auto& paths = graph_.paths();
+    if (!cursor.valid() || cursor.path_id >= paths.size()) return Vertex::none();
 
     const GfaPath& path = paths[cursor.path_id];
-    if (cursor.position >= path.segments.size()) return UINT32_MAX;
+    if (cursor.position >= path.vertices.size()) return Vertex::none();
 
-    const PathSegment& segment = path.segments[cursor.position];
-    if (segment.node_id > UINT32_MAX / 2) return UINT32_MAX;
-
-    const uint32_t vertex = Vertex::make_vertex(
-        static_cast<uint32_t>(segment.node_id), segment.is_reverse
-    );
-    return cursor.reverse ? vertex ^ 1u : vertex;
+    const Vertex vertex = path.vertices[cursor.position];
+    return cursor.reverse ? vertex.flip() : vertex;
 }
 
 bool GfaPathWalker::advance_(Cursor& cursor) const
 {
-    if (!cursor.valid() || cursor.path_id >= graph_.getPaths().size()) return false;
-    const size_t path_size = graph_.getPaths()[cursor.path_id].segments.size();
+    if (!cursor.valid() || cursor.path_id >= graph_.paths().size()) return false;
+    const size_t path_size = graph_.paths()[cursor.path_id].vertices.size();
 
     if (!cursor.reverse) {
         if (cursor.position + 1 >= path_size) return false;
@@ -732,32 +721,32 @@ bool GfaPathWalker::advance_(Cursor& cursor) const
     return true;
 }
 
-bool GfaPathWalker::valid_step_(uint32_t from, uint32_t to) const
+bool GfaPathWalker::valid_step_(Vertex from, Vertex to) const
 {
-    for (const GfaArc* arc : graph_.getArcsFromVertex(from)) {
-        if (arc && !arc->get_del() && arc->get_target_vertex_id() == to) return true;
+    for (const GfaArc& arc : graph_.out_arcs(from)) {
+        if (arc.target == to) return true;
     }
     return false;
 }
 
-std::vector<GfaPathWalker::Cursor> GfaPathWalker::locate(uint32_t vertex) const
+std::vector<GfaPathWalker::Cursor> GfaPathWalker::locate(Vertex vertex) const
 {
     std::vector<Cursor> out;
-    const uint32_t segment = Vertex::get_segment_id(vertex);
+    const NodeId segment = vertex.node();
     if (segment + 1 >= offsets_.size()) return out;
 
     out.reserve(offsets_[segment + 1] - offsets_[segment]);
     for (uint64_t i = offsets_[segment]; i < offsets_[segment + 1]; ++i) {
         Cursor cursor{positions_[i].path_id, positions_[i].position, false};
-        const uint32_t stored = vertex_at_(cursor);
-        if (stored == UINT32_MAX) continue;
+        const Vertex stored = vertex_at_(cursor);
+        if (stored == Vertex::none()) continue;
         cursor.reverse = stored != vertex;
         if (vertex_at_(cursor) == vertex) out.push_back(cursor);
     }
     return out;
 }
 
-bool GfaPathWalker::preceded_by(const Cursor& cursor, uint32_t vertex) const
+bool GfaPathWalker::preceded_by(const Cursor& cursor, Vertex vertex) const
 {
     Cursor previous = cursor;
     previous.reverse = !previous.reverse;
@@ -766,16 +755,16 @@ bool GfaPathWalker::preceded_by(const Cursor& cursor, uint32_t vertex) const
     return vertex_at_(previous) == vertex;
 }
 
-bool GfaPathWalker::next(Cursor& cursor, uint32_t& vertex) const
+bool GfaPathWalker::next(Cursor& cursor, Vertex& vertex) const
 {
     if (!advance_(cursor)) return false;
     vertex = vertex_at_(cursor);
-    return vertex != UINT32_MAX;
+    return vertex != Vertex::none();
 }
 
-std::vector<std::vector<uint32_t>> GfaPathWalker::paths_between(
-    uint32_t source,
-    uint32_t sink,
+std::vector<std::vector<Vertex>> GfaPathWalker::paths_between(
+    Vertex source,
+    Vertex sink,
     uint32_t max_paths
 ) const {
     const std::vector<Cursor> sources = locate(source);
@@ -791,7 +780,7 @@ std::vector<std::vector<uint32_t>> GfaPathWalker::paths_between(
     };
     std::sort(sinks.begin(), sinks.end(), cursor_less);
 
-    std::vector<std::vector<uint32_t>> out;
+    std::vector<std::vector<Vertex>> out;
     out.reserve(std::min<size_t>(sources.size(), max_paths > 0 ? max_paths : sources.size()));
 
     for (Cursor cursor : sources) {
@@ -822,11 +811,11 @@ std::vector<std::vector<uint32_t>> GfaPathWalker::paths_between(
             --target;
         }
 
-        std::vector<uint32_t> path{source};
+        std::vector<Vertex> path{source};
         bool valid = true;
         while (cursor.position != target->position) {
-            uint32_t vertex = UINT32_MAX;
-            if (!next(cursor, vertex) || graph_.getNodeDeleted(Vertex::get_segment_id(vertex))) {
+            Vertex vertex = Vertex::none();
+            if (!next(cursor, vertex) || graph_.node_deleted(vertex.node())) {
                 valid = false;
                 break;
             }
@@ -846,27 +835,27 @@ std::vector<std::vector<uint32_t>> GfaPathWalker::paths_between(
     return out;
 }
 
-std::vector<uint32_t> GfaPathWalker::extend(Cursor& cursor, uint64_t walk_bp) const
+std::vector<Vertex> GfaPathWalker::extend(Cursor& cursor, uint64_t walk_bp) const
 {
-    const uint32_t source = vertex_at_(cursor);
-    if (source == UINT32_MAX || walk_bp == 0) return {};
+    const Vertex source = vertex_at_(cursor);
+    if (source == Vertex::none() || walk_bp == 0) return {};
 
-    std::vector<uint32_t> path{source};
+    std::vector<Vertex> path{source};
     uint64_t added_bp = 0;
 
     while (true) {
         Cursor next = cursor;
         if (!advance_(next)) break;
 
-        const uint32_t vertex = vertex_at_(next);
-        if (vertex == UINT32_MAX) break;
+        const Vertex vertex = vertex_at_(next);
+        if (vertex == Vertex::none()) break;
 
-        const uint32_t segment = Vertex::get_segment_id(vertex);
-        if (graph_.getNodeDeleted(segment)) break;
+        const NodeId segment = vertex.node();
+        if (graph_.node_deleted(segment)) break;
         if (!valid_step_(path.back(), vertex)) break;
 
-        const uint32_t length = graph_.getNodeLength(segment);
-        const uint32_t overlap = graph_.get_edge_ow(path.back(), vertex);
+        const uint32_t length = graph_.node_length(segment);
+        const uint32_t overlap = graph_.get_arc_ow(path.back(), vertex);
         added_bp += length - std::min(length, overlap);
 
         cursor = next;
@@ -887,7 +876,8 @@ std::vector<uint32_t> GfaPathWalker::extend(Cursor& cursor, uint64_t walk_bp) co
 namespace {
 
 struct SourceWalkCandidate {
-    uint32_t vertex{UINT32_MAX}, distance{UINT32_MAX};
+    Vertex vertex{Vertex::none()};
+    uint32_t distance{UINT32_MAX};
     uint64_t added_bp{0};
     double source_weight{0.0};
     bool blocked{false}, preferred{false}, continuous{false}, supported{false};
@@ -902,7 +892,7 @@ struct SourceWalkStep {
 };
 
 struct SourceWalkFrame {
-    uint32_t vertex{UINT32_MAX};
+    Vertex vertex{Vertex::none()};
     std::vector<SourceWalkCandidate> candidates;
     size_t next{0};
     SourceWalkStep step;
@@ -914,32 +904,32 @@ bool source_in_scope(uint32_t source, const GfaSourceWalker::Options& options) {
 
 std::vector<uint32_t> node_sources(
     const GfaGraph& graph,
-    uint32_t vertex,
+    Vertex vertex,
     const GfaSourceWalker::Options& options
 ) {
     std::vector<uint32_t> sources;
-    for (uint32_t source : graph.getNodeSampleIds(Vertex::get_segment_id(vertex))) {
-        if (source < graph.getSampleNames().size() && source_in_scope(source, options)) sources.push_back(source);
+    for (uint32_t source : graph.node_sample_ids(vertex.node())) {
+        if (source < graph.sample_names().size() && source_in_scope(source, options)) sources.push_back(source);
     }
     return sources;
 }
 
 std::vector<uint32_t> transition_sources(
     const GfaGraph& graph,
-    uint32_t from,
-    uint32_t to,
+    Vertex from,
+    Vertex to,
     const GfaSourceWalker::Options& options
 ) {
     if (!options.transition_sources) return node_sources(graph, to, options);
 
     std::vector<uint32_t> sources;
-    const uint64_t key = edge_key(from, to);
+    const uint64_t key = arc_key(from, to);
     const auto found = options.transition_sources->find(key);
     if (found == options.transition_sources->end()) return sources;
 
     sources.reserve(found->second.size());
     for (uint32_t source : found->second) {
-        if (source < graph.getSampleNames().size() && source_in_scope(source, options)) sources.push_back(source);
+        if (source < graph.sample_names().size() && source_in_scope(source, options)) sources.push_back(source);
     }
     return sources;
 }
@@ -968,15 +958,15 @@ GfaSourceWalker::GfaSourceWalker(const GfaGraph& graph)
 {}
 
 GfaSourceWalker::Result GfaSourceWalker::walk(
-    uint32_t source,
-    uint32_t sink,
+    Vertex source,
+    Vertex sink,
     const Options& options
 ) const {
     Result result;
-    const uint64_t vertex_count = graph_.getNumNodes() * 2;
-    if (source >= vertex_count || sink >= vertex_count ||
-        graph_.getNodeDeleted(Vertex::get_segment_id(source)) ||
-        graph_.getNodeDeleted(Vertex::get_segment_id(sink))) return result;
+    const uint64_t vertex_count = graph_.vertex_count();
+    if (source.id() >= vertex_count || sink.id() >= vertex_count ||
+        graph_.node_deleted(source.node()) ||
+        graph_.node_deleted(sink.node())) return result;
 
     if (source == sink) {
         result.vertices.push_back(source);
@@ -988,47 +978,47 @@ GfaSourceWalker::Result GfaSourceWalker::walk(
         : options.max_depth;
     const uint64_t state_limit = options.max_states == 0 ? UINT64_MAX : options.max_states;
 
-    const bool have_topology = graph_.get_vertex_topological_index().size() >= vertex_count;
-    const uint32_t source_rank = have_topology ? graph_.vertex_topo_rank(Vertex(source)) : UINT32_MAX;
-    const uint32_t sink_rank = have_topology ? graph_.vertex_topo_rank(Vertex(sink)) : UINT32_MAX;
+    const bool have_topology = graph_.topo_index().size() >= vertex_count;
+    const uint32_t source_rank = have_topology ? graph_.vertex_topo_rank(source) : UINT32_MAX;
+    const uint32_t sink_rank = have_topology ? graph_.vertex_topo_rank(sink) : UINT32_MAX;
     const bool use_topology = source_rank != UINT32_MAX && sink_rank != UINT32_MAX;
     if (use_topology && source_rank > sink_rank) return result;
 
     // Reverse reachability removes branches that cannot reach the requested sink.
-    std::unordered_map<uint32_t, uint32_t> sink_distance;
+    std::unordered_map<Vertex, uint32_t> sink_distance;
     sink_distance.reserve(1024);
-    std::queue<uint32_t> pending;
+    std::queue<Vertex> pending;
     sink_distance.emplace(sink, 0);
     pending.push(sink);
 
     while (!pending.empty()) {
-        const uint32_t vertex = pending.front();
+        const Vertex vertex = pending.front();
         pending.pop();
         const uint32_t distance = sink_distance[vertex];
         if (distance >= depth_limit) continue;
 
-        std::vector<uint32_t> predecessors;
+        std::vector<Vertex> predecessors;
         // In a bidirected GFA, v^1 -> u^1 is the reverse-complement arc of
         // u -> v.  Reading that adjacency directly avoids rebuilding all
         // incoming arcs through a second neighbour scan.
-        for (const GfaArc* arc : graph_.getArcsFromVertex(vertex ^ 1u)) {
+        for (const GfaArc& arc : graph_.out_arcs(vertex.flip())) {
             if (++result.states > state_limit) {
                 result.truncated = true;
                 return result;
             }
-            if (!arc || arc->get_del() || (options.skip_comp && arc->get_comp())) continue;
+            if (options.skip_complement && arc.complement) continue;
 
-            const uint32_t previous = arc->get_target_vertex_id() ^ 1u;
-            if (previous >= vertex_count || graph_.getNodeDeleted(Vertex::get_segment_id(previous))) continue;
+            const Vertex previous = arc.target.flip();
+            if (previous.id() >= vertex_count || graph_.node_deleted(previous.node())) continue;
             if (use_topology) {
-                const uint32_t rank = graph_.vertex_topo_rank(Vertex(previous));
+                const uint32_t rank = graph_.vertex_topo_rank(previous);
                 if (rank == UINT32_MAX || rank < source_rank || rank > sink_rank) continue;
             }
             predecessors.push_back(previous);
         }
         std::sort(predecessors.begin(), predecessors.end());
         predecessors.erase(std::unique(predecessors.begin(), predecessors.end()), predecessors.end());
-        for (uint32_t previous : predecessors) {
+        for (Vertex previous : predecessors) {
             if (sink_distance.emplace(previous, distance + 1).second) pending.push(previous);
         }
     }
@@ -1036,9 +1026,9 @@ GfaSourceWalker::Result GfaSourceWalker::walk(
 
     // The DFS is deterministic. Dynamic SN support and soft blocking only order branches;
     // every reachable branch remains available for backtracking.
-    std::vector<double> source_weight(graph_.getSampleNames().size(), 0.0);
-    std::vector<uint32_t> path{source};
-    std::unordered_set<uint32_t> path_segments{Vertex::get_segment_id(source)};
+    std::vector<double> source_weight(graph_.sample_names().size(), 0.0);
+    std::vector<Vertex> path{source};
+    std::unordered_set<NodeId> path_segments{source.node()};
     std::vector<SourceWalkFrame> stack{{source, {}, 0, {}}};
     uint64_t path_bp = 0;
     uint32_t active_source = UINT32_MAX;
@@ -1048,7 +1038,7 @@ GfaSourceWalker::Result GfaSourceWalker::walk(
         for (uint32_t sample : step.sources) source_weight[sample] -= step.source_share;
         path_bp -= step.added_bp;
         active_source = step.previous_source;
-        path_segments.erase(Vertex::get_segment_id(path.back()));
+        path_segments.erase(path.back().node());
         path.pop_back();
         stack.pop_back();
     };
@@ -1069,29 +1059,29 @@ GfaSourceWalker::Result GfaSourceWalker::walk(
         }
 
         if (frame.candidates.empty() && frame.next == 0) {
-            std::vector<uint32_t> targets;
-            for (const GfaArc* arc : graph_.getArcsFromVertex(frame.vertex)) {
+            std::vector<Vertex> targets;
+            for (const GfaArc& arc : graph_.out_arcs(frame.vertex)) {
                 if (++result.states > state_limit) {
                     result.truncated = true;
                     result.vertices.clear();
                     return result;
                 }
-                if (!arc || arc->get_del() || (options.skip_comp && arc->get_comp())) continue;
-                const uint32_t next = arc->get_target_vertex_id();
-                if (next >= vertex_count || next == frame.vertex || !sink_distance.count(next)) continue;
+                if (options.skip_complement && arc.complement) continue;
+                const Vertex next = arc.target;
+                if (next.id() >= vertex_count || next == frame.vertex || !sink_distance.count(next)) continue;
                 if (depth + 1 + sink_distance[next] > depth_limit) continue;
 
-                const uint32_t segment = Vertex::get_segment_id(next);
-                if (graph_.getNodeDeleted(segment) || path_segments.count(segment)) continue;
+                const NodeId segment = next.node();
+                if (graph_.node_deleted(segment) || path_segments.count(segment)) continue;
                 targets.push_back(next);
             }
             std::sort(targets.begin(), targets.end());
             targets.erase(std::unique(targets.begin(), targets.end()), targets.end());
 
             frame.candidates.reserve(targets.size());
-            for (uint32_t next : targets) {
-                const uint32_t segment = Vertex::get_segment_id(next);
-                const uint64_t added = next == sink ? 0 : graph_.getNodeLength(segment);
+            for (Vertex next : targets) {
+                const NodeId segment = next.node();
+                const uint64_t added = next == sink ? 0 : graph_.node_length(segment);
                 if (path_bp > options.max_bp || added > options.max_bp - path_bp) continue;
 
                 SourceWalkCandidate candidate;
@@ -1149,7 +1139,7 @@ GfaSourceWalker::Result GfaSourceWalker::walk(
 
         path_bp += step.added_bp;
         path.push_back(candidate.vertex);
-        path_segments.insert(Vertex::get_segment_id(candidate.vertex));
+        path_segments.insert(candidate.vertex.node());
         stack.push_back({candidate.vertex, {}, 0, std::move(step)});
     }
 

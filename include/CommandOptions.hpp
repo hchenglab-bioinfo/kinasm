@@ -223,6 +223,8 @@ struct File2mapOpts {
     bool paf_primary_only = true;
     uint32_t min_ali_len = 50'000;
     int min_mapq = 5;
+
+    uint32_t threads = 1;  // set from global options by runner
 };
 
 struct MapqBoostOpts {
@@ -332,7 +334,7 @@ struct BubbleOpts {
     uint64_t max_states = 1'000'000;
     double path_sim = 0.9;           // minimum minimizer Jaccard for path clustering
     uint32_t stall_rounds = 2;
-    bool skip_comp = false;
+    bool skip_complement = false;
     bool keep_nested = false;
 
     // Homologous path detection

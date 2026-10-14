@@ -1,16 +1,17 @@
 #pragma once
 #include <cstdint>
-#include <vector>
 #include <string>
+#include <unordered_map>
 #include <utility>
+#include <vector>
 
-#include "minimizer_dna.hpp"
+#include "gfa_parser_types.hpp"
 
 namespace GfaBubble {
 
 struct ReferencePath {
     std::string name;
-    std::vector<uint32_t> vertices;
+    std::vector<Vertex> vertices;
 };
 
 enum class Type : uint8_t {
@@ -23,22 +24,22 @@ enum class Type : uint8_t {
 
 struct Bubble {
     Bubble() = default;
-    Bubble(uint32_t s, uint32_t t, std::vector<std::vector<uint32_t>> p, Type type, uint64_t len = 0)
+    Bubble(Vertex s, Vertex t, std::vector<std::vector<Vertex>> p, Type type, uint64_t len = 0)
         : source_(s), sink_(t), paths_(std::move(p)), type_(type), len_(len) {}
 
     // Setters
-    void set_source(uint32_t s) { source_ = s; }
-    void set_sink(uint32_t t) { sink_ = t; }
-    void set_paths(const std::vector<std::vector<uint32_t>>& p) { paths_ = p; }
+    void set_source(Vertex s) { source_ = s; }
+    void set_sink(Vertex t) { sink_ = t; }
+    void set_paths(std::vector<std::vector<Vertex>> p) { paths_ = std::move(p); }
     void set_path_clusters(std::vector<uint32_t> clusters) { path_clusters_ = std::move(clusters); }
     void set_type(Type t) { type_ = t; }
     void set_len(uint64_t len) { len_ = len; }
 
     // Getters
-    uint32_t get_source() const noexcept { return source_; }
-    uint32_t get_sink()   const noexcept { return sink_;   }
+    Vertex   get_source() const noexcept { return source_; }
+    Vertex   get_sink()   const noexcept { return sink_;   }
     uint64_t get_len()    const noexcept { return len_;    }
-    const std::vector<std::vector<uint32_t>>& get_paths() const noexcept { return paths_; }
+    const std::vector<std::vector<Vertex>>& get_paths() const noexcept { return paths_; }
     const std::vector<uint32_t>& get_path_clusters() const noexcept { return path_clusters_; }
     std::string get_type() const {
         switch (type_) {
@@ -50,48 +51,13 @@ struct Bubble {
     }
 
 private:
-    uint32_t source_{UINT32_MAX};  // [31:1]=segment id, [0]=rev, source vertex id
-    uint32_t sink_{UINT32_MAX};
-    std::vector<std::vector<uint32_t>> paths_;
+    Vertex source_{Vertex::none()};
+    Vertex sink_{Vertex::none()};
+    std::vector<std::vector<Vertex>> paths_;
     std::vector<uint32_t> path_clusters_;
     Type type_{Type::Normal};  // "Tip", "InDel", "Normal"
     uint64_t len_{0};
 };
-
-struct ForkGroup {
-public:
-    ForkGroup() = default;
-
-    explicit ForkGroup(uint32_t src, std::vector<uint32_t> brs, Type type = Type::Normal)
-        : source_(src), branches_(std::move(brs)), type_(type) {}
-
-    // Setters
-    void set_source(uint32_t s) { source_ = s; }
-    void set_branches(const std::vector<uint32_t>& brs) { branches_ = brs; }
-    void set_type(Type t) { type_ = t; }
-    void add_branch(uint32_t v) { branches_.push_back(v); }
-
-    // Getters
-    uint32_t get_source() const noexcept { return source_; }
-    const std::vector<uint32_t>& get_branches() const noexcept { return branches_; }
-    std::string get_type() const {
-        switch (type_) {
-            case Type::Tip:    return "Tip";
-            case Type::InDel:  return "Indel";
-            case Type::Normal: return "Normal";
-        }
-        return "unknown";
-    }
-    std::size_t size() const noexcept { return branches_.size(); }
-
-    void clear() { branches_.clear(); }
-
-private:
-    uint32_t source_{UINT32_MAX};     // [31:1]=segment id, [0]=rev, source vertex id
-    std::vector<uint32_t> branches_;  // first-hop target vertex ids (These are strictly branches connected to the same node, i.e., their incoming edges are unique and identical.)
-    Type type_{Type::Normal};         // "Tip", "InDel", "Normal"
-};
-
 
 struct VcfRecord {
     std::string chrom;
@@ -124,7 +90,7 @@ struct MosaicSite {
 
 // For homologous path finding (v0.1.3-r11, 2026-06-13)
 struct BubbleBranchPairs_ {
-    std::unordered_map<uint32_t, std::vector<uint32_t>> seg_to_groups;  // seg_id -> bubble group ids
+    std::unordered_map<NodeId, std::vector<uint32_t>> seg_to_groups;  // node -> bubble group ids
 
     bool empty() const {
         return seg_to_groups.empty();
@@ -132,11 +98,6 @@ struct BubbleBranchPairs_ {
 };
 
 
-struct NodeSketchEntry {
-    Vertex vtx{Vertex(UINT32_MAX)};
-    uint32_t len{0};
-    minimizerdna::Sketch sketch;
-};
 struct NodeGroupEntry {
     std::vector<Vertex> vtxs;
     double min_similarity{0.0};
@@ -178,17 +139,6 @@ struct HomologousPath {
 
     const std::vector<std::vector<Vertex>>& get_paths() const noexcept { return paths; }
     const std::vector<uint32_t>& get_path_clusters() const noexcept { return path_clusters; }
-    std::vector<std::vector<uint32_t>> get_paths_u32() const {
-        std::vector<std::vector<uint32_t>> paths_u32;
-        paths_u32.reserve(paths.size());
-        for (const auto& p : paths) {
-            std::vector<uint32_t> pu32;
-            pu32.reserve(p.size());
-            for (const auto& v : p) pu32.push_back(v.vertex_id());
-            paths_u32.push_back(std::move(pu32));
-        }
-        return paths_u32;
-    }
 
     std::string get_type() const {
         switch (type) {
@@ -202,7 +152,7 @@ struct HomologousPath {
 struct HomoTask_ {
     Type type{Type::SameSource};
     uint32_t topo_rank{UINT32_MAX};
-    uint32_t tie_id{UINT32_MAX};
+    Vertex tie_vertex{Vertex::none()};
     std::vector<Vertex> srcs;
 };
 

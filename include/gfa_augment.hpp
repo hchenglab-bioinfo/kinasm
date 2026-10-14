@@ -41,8 +41,8 @@ protected:
     };
 
     struct AltNode {
-        uint32_t ref_sid{0};
-        uint32_t alt_sid{0};
+        NodeId   ref_sid;
+        NodeId   alt_sid;
         uint32_t ref_beg{0};
         uint32_t ref_end{0};
     };
@@ -51,7 +51,7 @@ protected:
     void sort_variants_();
     void create_alt_nodes_();
     void inject_variant_alignments_();
-    uint32_t materialized_vertex_(SegReplace::Seg interval) const;
+    Vertex materialized_vertex_(SegReplace::Seg interval) const;
     void annotate_ref_nodes_(const SegReplace::Expander& expander);
     void connect_alt_nodes_(const SegReplace::Expander& expander);
     void rename_alt_nodes_(const std::string& prefix = "");  // A<n>, after the prefix

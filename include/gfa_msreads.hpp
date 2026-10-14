@@ -34,10 +34,10 @@ private:
      *   = bp 500,000 of node s1 = layout bp 5,000,000 (the same point)
      */
     struct Anchor {
-        uint32_t vertex{UINT32_MAX};  // the anchor node, oriented along the layout; UINT32_MAX = no anchor on this side (open)
+        Vertex vertex{Vertex::none()};  // the anchor node, oriented along the layout; none = no anchor on this side (open)
         uint32_t node_bp{0};  // bp from the start of the oriented node to the anchor point
         int64_t layout_bp{0};  // the anchor point on the layout
-        bool open() const { return vertex == UINT32_MAX; }
+        bool open() const { return vertex == Vertex::none(); }
     };
 
     enum Cause : uint8_t { GAP = 1, LOWCONF = 2 };
@@ -58,7 +58,7 @@ private:
     // A node every haplotype of its component walks through, one way along the layout, >= --min_node: an anchor node
     struct SharedNode {
         int64_t layout_begin{0}, layout_end{0};  // its span on the layout
-        uint32_t vertex{0};  // oriented as the contigs walk it along the layout
+        Vertex vertex;  // oriented as the contigs walk it along the layout
     };
 
     /**
@@ -105,7 +105,7 @@ private:
 
     // Anchor point on one unitig (unitig graph).
     struct AnchorUnitig {
-        uint32_t vertex{0};  // unitig oriented along the layout
+        Vertex vertex;  // unitig oriented along the layout
         uint32_t head{0};  // bp from the start of the oriented unitig to the point
     };
     struct Lift {
@@ -118,7 +118,7 @@ private:
         std::string status;  // spanned; open = anchors not connected; unmapped = an anchor was not lifted
         Lift left, right;
         int64_t shortest{0};  // bp of the shortest walk between the anchor points
-        std::vector<uint32_t> unitigs;  // unitigs walked, when the walk spans the locus
+        std::vector<NodeId> unitigs;  // unitigs walked, when the walk spans the locus
         std::vector<ContigWindow> parts;  // contig intervals inside the locus, when it does not
         std::vector<uint32_t> reads;
     };
@@ -167,7 +167,7 @@ private:
     void load_reads_from_utg_(size_t index, Sample& sample);
     Lift lift_(const Anchor& anchor, const Sample& sample, uint8_t hap) const;
     Walk walk_(const Locus& locus, size_t index, const Sample& sample, uint8_t hap) const;
-    static std::unordered_map<uint32_t, int64_t> reach_(const GfaGraph& unitigs, const std::vector<AnchorUnitig>& starts, int64_t limit);
+    static std::unordered_map<Vertex, int64_t> reach_(const GfaGraph& unitigs, const std::vector<AnchorUnitig>& starts, int64_t limit);
     void add_contig_reads_(const Locus& locus, size_t index, const Sample& sample, uint8_t hap, Walk& walk) const;
 
     // ================================================= Output =================================================

@@ -1,5 +1,7 @@
 #include "../include/gfa_clean.hpp"
+#include "../include/logger.hpp"
 #include "../include/progress_tracker.hpp"
+#include "../include/save.hpp"
 
 #include <algorithm>
 #include <sstream>
@@ -12,12 +14,13 @@ void GfaCleaner::build_ctg_read_index_(
     ReadIndex& read_index
 ) {
     GfaGraph ctg_graph;
+    ctg_graph.set_threads(threads_);
     ctg_graph.load_from_GFA(ctg_files);
     ctg_graph.build_component_index();
 
     log_stream() << "Linking reads to contig components ...\n";
 
-    const std::vector<GfaAlignment>& alignments = ctg_graph.getAlignments();
+    const std::vector<GfaAlignment>& alignments = ctg_graph.alignments();
     read_placements_.clear();
     read_placements_.reserve(alignments.size());
     read_index.clear();
@@ -29,8 +32,8 @@ void GfaCleaner::build_ctg_read_index_(
     for (const GfaAlignment& alignment : alignments) {
         progress.hit();
 
-        const uint32_t contig_id = static_cast<uint32_t>(alignment.unitig_node_id);
-        const uint32_t component = ctg_graph.segment_component(contig_id);
+        const NodeId contig_id = alignment.unitig_node_id;
+        const uint32_t component = ctg_graph.node_component(contig_id);
         if (component == UINT32_MAX) continue;
 
         auto [it, inserted] = read_index.try_emplace(alignment.read_name);
@@ -40,7 +43,7 @@ void GfaCleaner::build_ctg_read_index_(
         read_placements_.push_back({
             component,
             contig_id,
-            ctg_graph.getNodeName(contig_id),
+            ctg_graph.node_name(contig_id),
             alignment.position_on_unitig,
             alignment.read_is_rev,
             alignment.read_name,
@@ -71,7 +74,7 @@ void GfaCleaner::build_ctg_read_index_(
     );
 
     uint32_t component_count = 0;
-    for (uint32_t component : ctg_graph.segment_components()) {
+    for (uint32_t component : ctg_graph.node_components()) {
         if (component != UINT32_MAX) component_count = std::max(component_count, component + 1);
     }
 
@@ -108,7 +111,7 @@ std::vector<GfaCleaner::NodeEvidence> GfaCleaner::build_utg_evidence_(
     const ReadIndex& read_index
 ) const {
     struct Assignment {
-        uint32_t node;
+        NodeId   node;
         uint32_t label;
         uint32_t read;
     };
@@ -124,7 +127,7 @@ std::vector<GfaCleaner::NodeEvidence> GfaCleaner::build_utg_evidence_(
 
         for (uint32_t component : it->second.components) {
             assignments.push_back({
-                static_cast<uint32_t>(alignment.unitig_node_id),
+                alignment.unitig_node_id,
                 component,
                 it->second.id
             });
@@ -146,13 +149,13 @@ std::vector<GfaCleaner::NodeEvidence> GfaCleaner::build_utg_evidence_(
     std::vector<NodeEvidence> evidence(nodes_.size());
     for (size_t i = 0; i < assignments.size();) {
         NodeEvidence& node = evidence[assignments[i].node];
-        const uint32_t node_id = assignments[i].node;
+        const NodeId sid = assignments[i].node;
 
-        while (i < assignments.size() && assignments[i].node == node_id) {
+        while (i < assignments.size() && assignments[i].node == sid) {
             const uint32_t label = assignments[i].label;
             uint32_t count = 0;
             while (i < assignments.size() &&
-                   assignments[i].node == node_id &&
+                   assignments[i].node == sid &&
                    assignments[i].label == label) {
                 ++count;
                 ++i;
@@ -258,9 +261,9 @@ size_t GfaCleaner::clean(const std::vector<std::string>& ctg_files) {
     candidate_pairs.reserve(arcs_.size() / 16 + 1);
 
     for (const GfaArc& arc : arcs_) {
-        if (arc.get_del() || arc.get_comp()) continue;
-        const uint32_t source = arc.get_source_segment_id();
-        const uint32_t target = arc.get_target_segment_id();
+        if (arc.deleted || arc.complement) continue;
+        const NodeId source = arc.source.node();
+        const NodeId target = arc.target.node();
         if (source == target || source >= evidence.size() || target >= evidence.size()) continue;
         if (!resolved_different_(evidence[source], evidence[target])) continue;
 
@@ -288,33 +291,31 @@ size_t GfaCleaner::clean(const std::vector<std::string>& ctg_files) {
     ProgressTracker progress(arcs_.size());
     for (const GfaArc& arc : arcs_) {
         progress.hit();
-        if (arc.get_del() || arc.get_comp()) continue;
+        if (arc.deleted || arc.complement) continue;
 
-        const uint32_t source = arc.get_source_segment_id();
-        const uint32_t target = arc.get_target_segment_id();
+        const NodeId source = arc.source.node();
+        const NodeId target = arc.target.node();
         if (source == target || source >= evidence.size() || target >= evidence.size()) continue;
         if (!resolved_different_(evidence[source], evidence[target])) continue;
 
         const uint32_t label_a = evidence[source].dominant_label;
         const uint32_t label_b = evidence[target].dominant_label;
         if (weak_pairs.count(component_pair_key_(label_a, label_b))) {
-            rejected_links.insert(arc.get_link_id());
+            rejected_links.insert(arc.link_id);
         }
     }
     progress.finish();
 
     if (!rejected_links.empty()) {
         for (GfaArc& arc : arcs_) {
-            if (rejected_links.count(arc.get_link_id())) arc.set_del(true);
+            if (rejected_links.count(arc.link_id)) arc.deleted = true;
         }
-        cleanup();
-        countLinks();
-        calculateDeg();
+        purge_deleted_arcs_();
     }
 
     log_stream() << "  - Component pairs checked: " << candidate_pairs.size() << "\n";
     log_stream() << "  - Component pairs sharing few unitigs: " << weak_pairs.size() << "\n";
     log_stream() << "  - Links removed: " << rejected_links.size() << "\n";
-    log_stream() << "  - Links kept: " << total_uniq_links_ << "\n\n";
+    log_stream() << "  - Links kept: " << count_links() << "\n\n";
     return rejected_links.size();
 }

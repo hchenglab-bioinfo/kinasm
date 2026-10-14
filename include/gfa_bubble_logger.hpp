@@ -5,7 +5,6 @@
 #include <vector>
 
 #include "gfa_parser.hpp"
-#include "gfa_parser_types.hpp"
 
 
 namespace GfaBubble {
@@ -13,8 +12,6 @@ namespace GfaBubble {
 class HomologousPathEnumeratorLogger {
 public:
     explicit HomologousPathEnumeratorLogger(const GfaGraph& graph);
-
-    std::string fmt(Vertex v) const;
 
     void header(const std::vector<Vertex>& srcs) const;
     void starts(const std::vector<Vertex>& starts) const;
@@ -44,7 +41,7 @@ public:
     void enumerate(
         Vertex start,
         Vertex end,
-        const std::vector<std::vector<uint32_t>>& paths
+        const std::vector<std::vector<Vertex>>& paths
     ) const;
 
 private:
