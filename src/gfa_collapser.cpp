@@ -784,9 +784,10 @@ void GfaCollapser::normalize_homopolymer_bubbles(
 
 
 /* -------------------------------------------- collapse unitigs -------------------------------------------- */
-// The linear chain through start (one arc out, one arc in, same samples); false for a lone vertex or an isolated cycle
+// The linear chain through start (one arc out, one arc in, same samples, no P line end); false for a lone vertex or a chain whose last vertex links to its first
 bool GfaCollapser::try_build_chain_(
     Vertex start,
+    const std::vector<uint8_t>& path_end,
     std::vector<Vertex>& chain,
     std::vector<size_t>& edge_idx_seq
 ) {
@@ -804,6 +805,7 @@ bool GfaCollapser::try_build_chain_(
 
         if (out_arc_ids_(pred, true).size() != 1) break;
         if (!same_node_sample(pred.node(), head.node())) break;
+        if (path_end[pred.id()] || path_end[head.flip().id()]) break;
 
         head = pred;
         if (head == start) return false;
@@ -821,6 +823,7 @@ bool GfaCollapser::try_build_chain_(
 
         if (in_arc_ids_(w, true).size() != 1) break;
         if (!same_node_sample(cur.node(), w.node())) break;
+        if (path_end[cur.id()] || path_end[w.flip().id()]) break;
 
         edge_idx_seq.push_back(out_idxs[0]);
         chain.push_back(w);
@@ -830,6 +833,9 @@ bool GfaCollapser::try_build_chain_(
         cur = w;
     }
 
+    for (size_t ei : out_arc_ids_(chain.back(), true)) {
+        if (arcs_[ei].target == chain.front()) return false;
+    }
     return chain.size() >= 2;
 }
 
@@ -848,6 +854,12 @@ void GfaCollapser::merge_linear_chains() {
     if (has_overlap) {
         warning_stream() << "  ! Links still have overlaps; nodes are not merged\n\n";
         return;
+    }
+
+    std::vector<uint8_t> path_end(nodes_.size() * 2, 0);
+    for (const GfaPath& path : paths_) {
+        path_end[path.vertices.back().id()] = 1;
+        path_end[path.vertices.front().flip().id()] = 1;
     }
 
     // Mark segments that have been included in a chain to avoid duplicate collection in the same round
@@ -894,7 +906,7 @@ void GfaCollapser::merge_linear_chains() {
         std::vector<size_t> edge_idx_seq;
         bool built = false;
         for (Vertex cand : candidates) {
-            if (try_build_chain_(cand, chain, edge_idx_seq)) { built = true; break; }
+            if (try_build_chain_(cand, path_end, chain, edge_idx_seq)) { built = true; break; }
         }
         if (!built) continue;
 

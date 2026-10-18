@@ -21,7 +21,7 @@ public:
     void run(const std::string& command_line);
 
 private:
-    class Layout;  // contig layout of the graph, haploid chromosomes moved onto one haplotype
+    class Layout;  // contig layout of the graph, misplaced contigs moved onto their haplotype
 
     // One row of a locus: a haplotype on its contigs along the layout, a low-confidence one once per stretch
     struct Row {
@@ -40,6 +40,7 @@ private:
         Vertex left_anchor{Vertex::none()}, right_anchor{Vertex::none()};  // the anchor vertices of the table, before the collapse; none on an open side
         std::vector<Row> rows;  // msreads rows: those of a sample are consecutive, hap1 first
         std::vector<std::string> complete;  // samples whose haplotypes (one on a haploid chromosome) cross it whole (msreads)
+        bool haploid{false};  // on a haploid chromosome: one co-assembled haplotype crossing it is enough
         std::vector<std::string> coassembled;  // P lines of its co-assembled contigs
     };
 
@@ -62,7 +63,7 @@ private:
 
     MsFixOpts options_;
     std::vector<Locus> loci_;
-    std::unordered_set<std::string> placed_;  // co-assembled contigs the collapse placed into a component
+    std::unordered_set<std::string> kept_;  // co-assembled contigs kept: placed into their locus and crossing it, where both co-assembled haplotypes do
     std::unordered_map<std::string, size_t> path_of_;  // P line name -> index in paths_
     std::unordered_map<std::string, LayoutWalk> layout_walks_;  // P line name -> its walk along the layout
     std::vector<std::vector<Vertex>> duplicate_walks_;  // the copies the haploid duplicate removal gave up, removed with the replaced stretches

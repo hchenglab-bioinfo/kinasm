@@ -24,6 +24,7 @@ static void validate_and_print(int argc, char** argv, AppConfig& cfg) {
     auto die    = [&](const std::string& msg){ error_stream() << msg << "\n"; std::exit(1); };
     auto ensure = [&](bool ok, const std::string& msg){ if (!ok) die(msg); };
     auto onoff  = [](bool b){ return b ? "ON" : "OFF"; };
+    if (optind + 1 < argc) die(std::string("unexpected argument: ") + argv[optind + 1]);
 
     const int KEYW = 25;
 
@@ -343,6 +344,10 @@ static void validate_and_print(int argc, char** argv, AppConfig& cfg) {
                 cfg.msreads.haploid_overlap >= 0.0 && cfg.msreads.haploid_overlap <= 1.0 && cfg.msreads.haploid_dup >= 0.0 && cfg.msreads.haploid_dup <= 1.0,
                 "--haploid_overlap and --haploid_dup must be in [0,1]"
             );
+            ensure(
+                cfg.msreads.misplaced_overlap == 0.0 || (cfg.msreads.misplaced_overlap > 0.5 && cfg.msreads.misplaced_overlap <= 1.0),
+                "--misplaced_overlap must be 0 or in (0.5,1]"
+            );
             break;
 
         case ToolMode::msfix:
@@ -356,6 +361,7 @@ static void validate_and_print(int argc, char** argv, AppConfig& cfg) {
             ensure(cfg.collapse.trim_ovlp >= 0.0 && cfg.collapse.trim_ovlp <= 1.0, "--trim_ovlp must be in [0,1]");
             ensure(cfg.collapse.min_eqs.back() >= 1, "--min_eq must be >= 1");
             ensure(cfg.msfix.haploid_overlap >= 0.0 && cfg.msfix.haploid_overlap <= 1.0 && cfg.msfix.haploid_dup >= 0.0 && cfg.msfix.haploid_dup <= 1.0, "--haploid_overlap and --haploid_dup must be in [0,1]");
+            ensure(cfg.msfix.misplaced_overlap == 0.0 || (cfg.msfix.misplaced_overlap > 0.5 && cfg.msfix.misplaced_overlap <= 1.0), "--misplaced_overlap must be 0 or in (0.5,1]");
             break;
 
         case ToolMode::gapfill:
@@ -390,6 +396,29 @@ static void validate_and_print(int argc, char** argv, AppConfig& cfg) {
             ensure(
                 cfg.gapfill.phase_win > 0,
                 "--phase_win must be > 0"
+            );
+            ensure(
+                cfg.gapfill.trio.empty() || (cfg.gapfill.trio.size() == 2 && cfg.gapfill.trio[0] != cfg.gapfill.trio[1]),
+                "--trio takes two different samples, the father then the mother: PAT,MAT"
+            );
+            ensure(
+                cfg.gapfill.full_phase.empty() == cfg.gapfill.trio.empty(),
+                cfg.gapfill.trio.empty() ? "--full_phase needs --trio; give Hi-C or Pore-C samples to --part_phase" : "--trio needs --full_phase"
+            );
+            ensure(
+                cfg.gapfill.trio.empty() || std::any_of(cfg.gapfill.full_phase.begin(), cfg.gapfill.full_phase.end(),
+                    [&](const std::string& sample) { return sample != cfg.gapfill.trio[0] && sample != cfg.gapfill.trio[1]; }),
+                "--full_phase needs a child, a sample not in --trio"
+            );
+            ensure(
+                std::none_of(cfg.gapfill.part_phase.begin(), cfg.gapfill.part_phase.end(), [&](const std::string& sample) {
+                    return std::binary_search(cfg.gapfill.full_phase.begin(), cfg.gapfill.full_phase.end(), sample) || std::count(cfg.gapfill.trio.begin(), cfg.gapfill.trio.end(), sample);
+                }),
+                "a --trio or --full_phase sample cannot also be in --part_phase"
+            );
+            ensure(
+                cfg.gapfill.trio.empty() || (cfg.gapfill.haploid_overlap <= 0.0 && cfg.gapfill.misplaced_overlap <= 0.0),
+                "--trio moves no contig to the other haplotype: leave --haploid_overlap and --misplaced_overlap at 0"
             );
             ensure(
                 cfg.gapfill.min_shared > 0,
@@ -430,6 +459,10 @@ static void validate_and_print(int argc, char** argv, AppConfig& cfg) {
             ensure(
                 cfg.gapfill.haploid_overlap >= 0.0 && cfg.gapfill.haploid_overlap <= 1.0 && cfg.gapfill.haploid_dup >= 0.0 && cfg.gapfill.haploid_dup <= 1.0,
                 "--haploid_overlap and --haploid_dup must be in [0,1]"
+            );
+            ensure(
+                cfg.gapfill.misplaced_overlap == 0.0 || (cfg.gapfill.misplaced_overlap > 0.5 && cfg.gapfill.misplaced_overlap <= 1.0),
+                "--misplaced_overlap must be 0 or in (0.5,1]"
             );
             ensure(
                 cfg.gapfill.min_match >= 0.0 && cfg.gapfill.min_match <= 1.0,
@@ -1099,8 +1132,10 @@ void help_collapse(char** argv, bool advanced) {
         hp.line("--ctg_cov", "FLOAT", "CTG: merge two contigs when their alignments span FLOAT of the shorter one [" + format_double_(CollapseOpts().ctg_cov) + "]");
         hp.line("--ctg_end", "FLOAT", "CTG: also merge two contigs that overlap end to end; 0 disables [" + format_double_(CollapseOpts().ctg_end) + "]");
         hp.note(" * the overlap may stop up to FLOAT of a contig (at least 10 kb) short of its end");
-        hp.line("--repeat_mask", "INT,INT,INT", "find tandem repeats: min length, max unit length, max mismatches [" + std::to_string(CollapseOpts().repeat_mask_min_len) + "," + std::to_string(CollapseOpts().repeat_mask_max_period) + "," + std::to_string(CollapseOpts().repeat_mask_max_mismatch) + "]");
-        hp.note(" * UTG: matches inside repeats are not merged; CTG: bubbles inside repeats are collapsed at the end");
+    }
+    hp.line("--repeat_mask", "INT,INT,INT", "find tandem repeats: min length, max unit length, max mismatches [" + std::to_string(CollapseOpts().repeat_mask_min_len) + "," + std::to_string(CollapseOpts().repeat_mask_max_period) + "," + std::to_string(CollapseOpts().repeat_mask_max_mismatch) + "]");
+    hp.note(" * UTG: repeat sequence stays unmerged; CTG: repeat-only bubbles become their longest branch; use 0,0,0 for a family");
+    if (advanced) {
         hp.line("--repeat_norm_len", "INT", "UTG: even out tandem repeat lengths in bubbles of one-node paths up to INT bp; 0 disables [" + format_size_arg_(CollapseOpts().repeat_norm_len) + "]");
         hp.line("--abnormal_cut", "LEN,COUNT", "drop the cut points between COUNT or more pieces of at most LEN bp in a row [" + std::to_string(CollapseOpts().abnormal_cut_len) + "," + std::to_string(CollapseOpts().abnormal_cut_count) + "]");
         hp.note(" * e.g. with 4,2 the cut points 0-3-6-9-100 become 0-9-100");
@@ -1246,11 +1281,11 @@ AppConfig main_collapse(int argc, char** argv) {
                 break;
             }
             case 'k': {
-                cfg.global.kmerLen = std::max(1, std::stoi(optarg));
+                cfg.global.kmerLen = std::max(1, parse_int_arg_(optarg, "--kmer"));
                 break;
             }
             case 'w': {
-                cfg.global.minimizerW = std::max(1, std::stoi(optarg));
+                cfg.global.minimizerW = std::max(1, parse_int_arg_(optarg, "--window"));
                 break;
             }
 
@@ -1263,27 +1298,27 @@ AppConfig main_collapse(int argc, char** argv) {
                 break;
             }
             case 2002: {
-                cfg.map.min_freq = std::stod(optarg);
+                cfg.map.min_freq = parse_double_arg_(optarg, "--min_freq");
                 break;
             }
             case 2003: {
-                cfg.map.max_occ = std::stoi(optarg);
+                cfg.map.max_occ = parse_int_arg_(optarg, "--max_occ");
                 break;
             }
             case 'z': {
-                cfg.map.zdrop = std::max(1, std::stoi(optarg));
+                cfg.map.zdrop = std::max(1, parse_int_arg_(optarg, "--zdrop"));
                 cfg.map.zdrop_set = true;
                 break;
             }
             case 2004: {
-                cfg.collapse.min_matches = parse_double_list_(optarg);
+                cfg.collapse.min_matches = parse_double_list_(read_list_arg_(optarg, argc, argv, optind), "--min_match");
                 if (!cfg.collapse.min_matches.empty()) {
                     cfg.collapse.min_match = cfg.collapse.min_matches.front();
                 }
                 break;
             }
             case 2005: {
-                cfg.collapse.min_ali_ratios = parse_double_list_(optarg);
+                cfg.collapse.min_ali_ratios = parse_double_list_(read_list_arg_(optarg, argc, argv, optind), "--min_ali_ratio");
                 if (!cfg.collapse.min_ali_ratios.empty()) cfg.collapse.min_ali_ratio = cfg.collapse.min_ali_ratios.front();
                 break;
             }
@@ -1292,7 +1327,7 @@ AppConfig main_collapse(int argc, char** argv) {
                 break;
             }
             case 2007: {
-                const unsigned long v = std::stoul(optarg);
+                const uint32_t v = parse_size_arg_u32_(optarg, argc, argv, optind, "--min_mapq");
                 if (v > 60) {
                     error_stream() << "--min_mapq must be <= 60\n";
                     std::exit(1);
@@ -1309,7 +1344,7 @@ AppConfig main_collapse(int argc, char** argv) {
                 break;
             }
             case 2010: {
-                cfg.collapse.trim_ovlp = std::stod(optarg);
+                cfg.collapse.trim_ovlp = parse_double_arg_(optarg, "--trim_ovlp");
                 break;
             }
             case 2011: {
@@ -1322,18 +1357,12 @@ AppConfig main_collapse(int argc, char** argv) {
                 break;
             }
             case 3002: {
-                cfg.collapse.min_covs = parse_double_list_(optarg);
+                cfg.collapse.min_covs = parse_double_list_(read_list_arg_(optarg, argc, argv, optind), "--min_cov");
                 break;
             }
             case 3003: {
-                cfg.collapse.min_eqs = parse_int_list_(optarg);
-
-                while (optind < argc && !is_flag_(argv[optind])) {
-                    std::vector<int> more = parse_int_list_(argv[optind]);
-                    cfg.collapse.min_eqs.insert(cfg.collapse.min_eqs.end(), more.begin(), more.end());
-                    ++optind;
-                }
-
+                const std::vector<uint32_t> min_eqs = parse_size_list_u32_(read_list_arg_(optarg, argc, argv, optind), "--min_eq");
+                cfg.collapse.min_eqs.assign(min_eqs.begin(), min_eqs.end());
                 if (!cfg.collapse.min_eqs.empty()) cfg.collapse.min_eq = cfg.collapse.min_eqs.front();
 
                 break;
@@ -1355,7 +1384,7 @@ AppConfig main_collapse(int argc, char** argv) {
                 break;
             }
             case 3008: {
-                cfg.collapse.ctg_anchor_cov = std::stod(optarg);
+                cfg.collapse.ctg_anchor_cov = parse_double_arg_(optarg, "--ctg_anchor_cov");
                 break;
             }
             case 3009: {
@@ -1363,15 +1392,15 @@ AppConfig main_collapse(int argc, char** argv) {
                 break;
             }
             case 3010: {
-                cfg.collapse.ctg_cov = std::stod(optarg);
+                cfg.collapse.ctg_cov = parse_double_arg_(optarg, "--ctg_cov");
                 break;
             }
             case 3011: {
-                cfg.collapse.ctg_end = std::stod(optarg);
+                cfg.collapse.ctg_end = parse_double_arg_(optarg, "--ctg_end");
                 break;
             }
             case 3012: {
-                parse_repeat_mask_(optarg, cfg.collapse);
+                parse_repeat_mask_(read_list_arg_(optarg, argc, argv, optind), cfg.collapse);
                 break;
             }
             case 3013: {
@@ -1379,7 +1408,7 @@ AppConfig main_collapse(int argc, char** argv) {
                 break;
             }
             case 3014: {
-                parse_abnormal_cut_(optarg, cfg.collapse);
+                parse_abnormal_cut_(read_list_arg_(optarg, argc, argv, optind), cfg.collapse);
                 break;
             }
             case 3015: {
@@ -1400,7 +1429,7 @@ AppConfig main_collapse(int argc, char** argv) {
                 break;
             }
             case 4004: {
-                cfg.bubble.path_sim = std::stod(optarg);
+                cfg.bubble.path_sim = parse_double_arg_(optarg, "--path_sim");
                 break;
             }
             case 4005: {
@@ -1429,23 +1458,23 @@ AppConfig main_collapse(int argc, char** argv) {
             }
 
             case 5001: {
-                cfg.collapse.same_sims = parse_double_list_(optarg);
+                cfg.collapse.same_sims = parse_double_list_(read_list_arg_(optarg, argc, argv, optind), "--same_sim");
                 break;
             }
             case 5002: {
-                cfg.collapse.same_lens = parse_size_list_u32_(optarg, "--same_len");
+                cfg.collapse.same_lens = parse_size_list_u32_(read_list_arg_(optarg, argc, argv, optind), "--same_len");
                 break;
             }
             case 5003: {
-                cfg.collapse.diff_src_lens = parse_size_list_u32_(optarg, "--diff_src_len");
+                cfg.collapse.diff_src_lens = parse_size_list_u32_(read_list_arg_(optarg, argc, argv, optind), "--diff_src_len");
                 break;
             }
             case 5004: {
-                cfg.collapse.diff_sims = parse_double_list_(optarg);
+                cfg.collapse.diff_sims = parse_double_list_(read_list_arg_(optarg, argc, argv, optind), "--diff_sim");
                 break;
             }
             case 5005: {
-                cfg.collapse.diff_lens = parse_size_list_u32_(optarg, "--diff_len");
+                cfg.collapse.diff_lens = parse_size_list_u32_(read_list_arg_(optarg, argc, argv, optind), "--diff_len");
                 break;
             }
             case 5006: {
@@ -1474,7 +1503,7 @@ AppConfig main_collapse(int argc, char** argv) {
             }
 
             case 't': {
-                cfg.global.threads = std::max(1, std::stoi(optarg));
+                cfg.global.threads = std::max(1, parse_int_arg_(optarg, "--threads"));
                 break;
             }
             case 'd': {
@@ -1510,7 +1539,7 @@ AppConfig main_collapse(int argc, char** argv) {
 void help_msreads(char** argv, bool advanced) {
     HelpPrinter hp;
     std::cerr
-        << "Usage: " << argv[0] << " " << argv[1] << " -g FILE -i FILE -m FILE ... [options]\n\n"
+        << "Usage: " << argv[0] << " msreads -g FILE -i FILE -m FILE ... [options]\n\n"
         << "Find the low-confidence and gap regions and list every sample's reads of them for co-assembly\n";
 
     hp.blank();
@@ -1556,10 +1585,12 @@ void help_msreads(char** argv, bool advanced) {
         hp.blank();
     }
 
-    hp.section("Haploid chromosome options");
+    hp.section("Misplaced contig options");
     hp.line("--haploid_overlap", "FLOAT", "move a chromosome's shorter haplotype into the longer when under FLOAT of it overlaps; 0 disables [" + format_double_(MsReadsOpts().haploid_overlap) + "]");
     hp.line("--haploid_dup", "FLOAT", "then remove or trim the shorter of two overlapping contigs at least FLOAT similar; 0 disables [" + format_double_(MsReadsOpts().haploid_dup) + "]");
     hp.note(" * for a single-copy chrX/chrY split by the assembler; give msfix the same values");
+    hp.line("--misplaced_overlap", "FLOAT", "move a contig that other contigs of its haplotype overlap by FLOAT into a gap of the other haplotype; 0 disables [" + format_double_(MsReadsOpts().misplaced_overlap) + "]");
+    hp.note(" * the gap must leave FLOAT of it free; give msfix the same value");
 
     hp.blank();
 
@@ -1599,8 +1630,9 @@ AppConfig main_msreads(int argc, char** argv) {
         {"lift_branch",    required_argument, nullptr, 4002},
         {"lift_max_steps", required_argument, nullptr, 4003},
 
-        {"haploid_overlap", required_argument, nullptr, 5001},
-        {"haploid_dup",     required_argument, nullptr, 5002},
+        {"haploid_overlap",   required_argument, nullptr, 5001},
+        {"haploid_dup",       required_argument, nullptr, 5002},
+        {"misplaced_overlap", required_argument, nullptr, 5003},
 
         {"threads",    required_argument, nullptr, 't'},
         {"help",       no_argument,       nullptr, 'h'},
@@ -1646,7 +1678,7 @@ AppConfig main_msreads(int argc, char** argv) {
                 break;
             }
             case 1004: {
-                cfg.msreads.frac = std::stod(optarg);
+                cfg.msreads.frac = parse_double_arg_(optarg, "--frac");
                 break;
             }
             case 2001: {
@@ -1682,15 +1714,19 @@ AppConfig main_msreads(int argc, char** argv) {
                 break;
             }
             case 5001: {
-                cfg.msreads.haploid_overlap = std::stod(optarg);
+                cfg.msreads.haploid_overlap = parse_double_arg_(optarg, "--haploid_overlap");
                 break;
             }
             case 5002: {
-                cfg.msreads.haploid_dup = std::stod(optarg);
+                cfg.msreads.haploid_dup = parse_double_arg_(optarg, "--haploid_dup");
+                break;
+            }
+            case 5003: {
+                cfg.msreads.misplaced_overlap = parse_double_arg_(optarg, "--misplaced_overlap");
                 break;
             }
             case 't': {
-                cfg.global.threads = std::max(1, std::stoi(optarg));
+                cfg.global.threads = std::max(1, parse_int_arg_(optarg, "--threads"));
                 break;
             }
             case 'h': {
@@ -1719,7 +1755,7 @@ AppConfig main_msreads(int argc, char** argv) {
 void help_msfix(char** argv, bool advanced) {
     HelpPrinter hp;
     std::cerr
-        << "Usage: " << argv[0] << " " << argv[1] << " -g FILE -l FILE -a FILE [options]\n\n"
+        << "Usage: " << argv[0] << " msfix -g FILE -l FILE -a FILE [options]\n\n"
         << "Patch low-confidence stretches with complete-sample haplotypes, else co-assemblies, and add the co-assemblies to the graph\n";
 
     hp.blank();
@@ -1733,7 +1769,7 @@ void help_msfix(char** argv, bool advanced) {
     hp.note(" * <prefix>.msfix.{gfa,noseq.gfa}: the patched graph, for gapfill");
     hp.note(" * <prefix>.msfix.{collapse.map,paf,all.paf}: the map and alignments of the merged co-assemblies");
     hp.note(" * co-assembled contigs are P lines coasm<locus>.h<hap>tg<number>l in the graph");
-    hp.note(" * two co-assembled contigs that overlap end to end are also joined as P line <first>_<second>");
+    hp.note(" * kept only where both co-assembled haplotypes cross their region (one on a haploid chromosome)");
     hp.note(" * <prefix>.msfix.tsv: each low-confidence stretch, the contig replacing it, and its status");
 
     hp.blank();
@@ -1784,9 +1820,10 @@ void help_msfix(char** argv, bool advanced) {
 
     hp.blank();
 
-    hp.section("Haploid chromosome options");
+    hp.section("Misplaced contig options");
     hp.line("--haploid_overlap", "FLOAT", "move the haploid chromosomes as msreads did; use the value given to msreads [" + format_double_(MsFixOpts().haploid_overlap) + "]");
     hp.line("--haploid_dup", "FLOAT", "remove the duplicates of the moved contigs as msreads did; use the value given to msreads [" + format_double_(MsFixOpts().haploid_dup) + "]");
+    hp.line("--misplaced_overlap", "FLOAT", "move the misplaced contigs as msreads did; use the value given to msreads [" + format_double_(MsFixOpts().misplaced_overlap) + "]");
 
     hp.blank();
 
@@ -1837,8 +1874,9 @@ AppConfig main_msfix(int argc, char** argv) {
         {"abnormal_cut",  required_argument, nullptr, 3006},
         {"min_trans_len", required_argument, nullptr, 3007},
 
-        {"haploid_overlap", required_argument, nullptr, 4001},
-        {"haploid_dup",     required_argument, nullptr, 4002},
+        {"haploid_overlap",   required_argument, nullptr, 4001},
+        {"haploid_dup",       required_argument, nullptr, 4002},
+        {"misplaced_overlap", required_argument, nullptr, 4003},
 
         {"threads",       required_argument, nullptr, 't'},
         {"help",          no_argument,       nullptr, 'h'},
@@ -1872,11 +1910,11 @@ AppConfig main_msfix(int argc, char** argv) {
                 break;
             }
             case 'k': {
-                cfg.global.kmerLen = std::max(1, std::stoi(optarg));
+                cfg.global.kmerLen = std::max(1, parse_int_arg_(optarg, "--kmer"));
                 break;
             }
             case 'w': {
-                cfg.global.minimizerW = std::max(1, std::stoi(optarg));
+                cfg.global.minimizerW = std::max(1, parse_int_arg_(optarg, "--window"));
                 break;
             }
             case 'x': {
@@ -1884,24 +1922,24 @@ AppConfig main_msfix(int argc, char** argv) {
                 break;
             }
             case 2001: {
-                cfg.map.min_freq = std::stod(optarg);
+                cfg.map.min_freq = parse_double_arg_(optarg, "--min_freq");
                 break;
             }
             case 2002: {
-                cfg.map.max_occ = std::stoi(optarg);
+                cfg.map.max_occ = parse_int_arg_(optarg, "--max_occ");
                 break;
             }
             case 'z': {
-                cfg.map.zdrop = std::max(1, std::stoi(optarg));
+                cfg.map.zdrop = std::max(1, parse_int_arg_(optarg, "--zdrop"));
                 cfg.map.zdrop_set = true;
                 break;
             }
             case 2003: {
-                cfg.collapse.min_matches = {std::stod(optarg)};
+                cfg.collapse.min_matches = {parse_double_arg_(optarg, "--min_match")};
                 break;
             }
             case 2004: {
-                cfg.collapse.min_ali_ratios = {std::stod(optarg)};
+                cfg.collapse.min_ali_ratios = {parse_double_arg_(optarg, "--min_ali_ratio")};
                 break;
             }
             case 2005: {
@@ -1909,7 +1947,7 @@ AppConfig main_msfix(int argc, char** argv) {
                 break;
             }
             case 2006: {
-                const unsigned long value = std::stoul(optarg);
+                const uint32_t value = parse_size_arg_u32_(optarg, argc, argv, optind, "--min_mapq");
                 if (value > 60) {
                     error_stream() << "--min_mapq must be <= 60\n";
                     std::exit(1);
@@ -1922,11 +1960,11 @@ AppConfig main_msfix(int argc, char** argv) {
                 break;
             }
             case 2008: {
-                cfg.collapse.trim_ovlp = std::stod(optarg);
+                cfg.collapse.trim_ovlp = parse_double_arg_(optarg, "--trim_ovlp");
                 break;
             }
             case 3001: {
-                cfg.collapse.min_covs = {std::stod(optarg)};
+                cfg.collapse.min_covs = {parse_double_arg_(optarg, "--min_cov")};
                 break;
             }
             case 3002: {
@@ -1938,7 +1976,7 @@ AppConfig main_msfix(int argc, char** argv) {
                 break;
             }
             case 3004: {
-                cfg.collapse.min_eqs = {std::stoi(optarg)};
+                cfg.collapse.min_eqs = {static_cast<int>(parse_size_arg_u32_(optarg, argc, argv, optind, "--min_eq"))};
                 break;
             }
             case 3005: {
@@ -1946,7 +1984,7 @@ AppConfig main_msfix(int argc, char** argv) {
                 break;
             }
             case 3006: {
-                parse_abnormal_cut_(optarg, cfg.collapse);
+                parse_abnormal_cut_(read_list_arg_(optarg, argc, argv, optind), cfg.collapse);
                 break;
             }
             case 3007: {
@@ -1954,15 +1992,19 @@ AppConfig main_msfix(int argc, char** argv) {
                 break;
             }
             case 4001: {
-                cfg.msfix.haploid_overlap = std::stod(optarg);
+                cfg.msfix.haploid_overlap = parse_double_arg_(optarg, "--haploid_overlap");
                 break;
             }
             case 4002: {
-                cfg.msfix.haploid_dup = std::stod(optarg);
+                cfg.msfix.haploid_dup = parse_double_arg_(optarg, "--haploid_dup");
+                break;
+            }
+            case 4003: {
+                cfg.msfix.misplaced_overlap = parse_double_arg_(optarg, "--misplaced_overlap");
                 break;
             }
             case 't': {
-                cfg.global.threads = std::max(1, std::stoi(optarg));
+                cfg.global.threads = std::max(1, parse_int_arg_(optarg, "--threads"));
                 break;
             }
             case 'h': {
@@ -1988,16 +2030,16 @@ AppConfig main_msfix(int argc, char** argv) {
 void help_gapfill(char** argv, bool advanced) {
     HelpPrinter hp;
     std::cerr
-        << "Usage: " << argv[0] << " " << argv[1] << " -g FILE [options]\n\n"
+        << "Usage: " << argv[0] << " gapfill -g FILE [options]\n\n"
         << "Fill each sample's contig gaps with sequence other samples support, and write the final haplotypes\n";
 
     hp.blank();
 
     hp.section("Input/Output");
-    hp.line("-g, --gfa", "FILE", "graph from CTG-mode collapse or from msfix");
+    hp.line("-g, --gfa", "FILE", "graph from CTG-mode collapse or from msfix; with --trio, the whole collapse graph");
     hp.line("-p, --prefix", "STR", "output prefix [" + GapfillOpts().prefix + "]");
     hp.note(" * <prefix>.<sample>.hap{1,2}.gapfill.{gfa,noseq.gfa}: each sample's filled haplotypes");
-    hp.note(" * <prefix>.primary.hap{1,2}.gapfill.{gfa,noseq.gfa}: the best sample per chromosome");
+    hp.note(" * <prefix>.primary.hap{1,2}.gapfill.{gfa,noseq.gfa}: the best sample per chromosome; no primary.* files with --trio");
     hp.note(" * <prefix>.primary.hap{1,2}.gapfill.bubbles.vcf: the variants of the primary");
     hp.note(" * <prefix>.primary.hap{1,2}.gapfill.mosaic.{gfa,noseq.gfa}: the variants near mosaic sites");
     hp.note(" * <prefix>.primary.hap{1,2}.lowQ.gapfill.{gfa,noseq.gfa}: low-quality primary contigs");
@@ -2032,9 +2074,13 @@ void help_gapfill(char** argv, bool advanced) {
         hp.blank();
     }
 
-    hp.section("Phase options (beta)");
-    hp.line("--full_phase", "STR ...", "samples phased along whole chromosomes, e.g. by trio or Hi-C");
-    hp.note(" * only the other listed samples fill their gaps, and a join may switch haplotype");
+    hp.section("Phase options");
+    hp.line("--trio", "PAT,MAT", "father and mother of the --full_phase children");
+    hp.note(" * collapse the family with --repeat_mask 0,0,0, so that each sample keeps its own tandem-repeat alleles");
+    hp.line("--full_phase", "STR ...", "samples whose haplotypes each come from one parent, e.g. trio-binned children");
+    hp.note(" * needs --trio; a child haplotype takes only its parent's sequence, a parent only what it passed on");
+    hp.line("--part_phase", "STR ...", "Hi-C or Pore-C phased samples, trusted only within each contig (beta)");
+    hp.note(" * only other --part_phase samples bridge their gaps, and a join may switch haplotype");
     if (advanced) {
         hp.line("--phase_len", "INT", "match haplotypes across a gap using bubbles whose paths are all at most INT bp [" + format_size_arg_(GapfillOpts().phase_len) + "]");
         hp.line("--phase_win", "INT", "match haplotypes across a gap using the bubbles within INT bp of each end [" + format_size_arg_(GapfillOpts().phase_win) + "]");
@@ -2076,10 +2122,12 @@ void help_gapfill(char** argv, bool advanced) {
 
     hp.blank();
 
-    hp.section("Haploid chromosome options");
+    hp.section("Misplaced contig options");
     hp.line("--haploid_overlap", "FLOAT", "move a chromosome's shorter haplotype into the longer when under FLOAT of it overlaps; 0 disables [" + format_double_(GapfillOpts().haploid_overlap) + "]");
-    hp.note(" * not needed after msfix, which keeps the msreads move; set it (e.g. 0.5) for other graphs");
+    hp.note(" * not needed after msfix, which keeps the msreads move; set it (e.g. 0.5) for other graphs, not with --trio");
     if (advanced) hp.line("--haploid_dup", "FLOAT", "then remove or trim the shorter of two overlapping contigs at least FLOAT similar; 0 disables [" + format_double_(GapfillOpts().haploid_dup) + "]");
+    hp.line("--misplaced_overlap", "FLOAT", "move a contig that other contigs of its haplotype overlap by FLOAT into a gap of the other haplotype; 0 disables [" + format_double_(GapfillOpts().misplaced_overlap) + "]");
+    hp.note(" * not needed after msfix, which keeps the msreads move; set it (e.g. 0.9) for other graphs, not with --trio");
 
     hp.blank();
 
@@ -2119,9 +2167,11 @@ AppConfig main_gapfill(int argc, char** argv) {
         {"path_sim",               required_argument, nullptr, 3004},
         {"stall_rounds",           required_argument, nullptr, 3005},
 
-        {"full_phase",             required_argument, nullptr, 4001},
-        {"phase_len",              required_argument, nullptr, 4002},
-        {"phase_win",              required_argument, nullptr, 4003},
+        {"trio",                   required_argument, nullptr, 4001},
+        {"full_phase",             required_argument, nullptr, 4002},
+        {"part_phase",             required_argument, nullptr, 4003},
+        {"phase_len",              required_argument, nullptr, 4004},
+        {"phase_win",              required_argument, nullptr, 4005},
 
         {"min_contig",             required_argument, nullptr, 5001},
         {"max_gap",                required_argument, nullptr, 5002},
@@ -2143,6 +2193,7 @@ AppConfig main_gapfill(int argc, char** argv) {
 
         {"haploid_overlap",        required_argument, nullptr, 9001},
         {"haploid_dup",            required_argument, nullptr, 9002},
+        {"misplaced_overlap",      required_argument, nullptr, 9003},
 
         {"threads",                required_argument, nullptr, 't'},
         {"debug",                  no_argument,       nullptr, 'd'},
@@ -2165,11 +2216,11 @@ AppConfig main_gapfill(int argc, char** argv) {
                 break;
             }
             case 'k': {
-                cfg.global.kmerLen = std::max(1, std::stoi(optarg));
+                cfg.global.kmerLen = std::max(1, parse_int_arg_(optarg, "--kmer"));
                 break;
             }
             case 'w': {
-                cfg.global.minimizerW = std::max(1, std::stoi(optarg));
+                cfg.global.minimizerW = std::max(1, parse_int_arg_(optarg, "--window"));
                 break;
             }
             case 'x': {
@@ -2177,28 +2228,28 @@ AppConfig main_gapfill(int argc, char** argv) {
                 break;
             }
             case 2001: {
-                cfg.map.min_freq = std::stod(optarg);
+                cfg.map.min_freq = parse_double_arg_(optarg, "--min_freq");
                 break;
             }
             case 2002: {
-                cfg.map.max_occ = std::stoi(optarg);
+                cfg.map.max_occ = parse_int_arg_(optarg, "--max_occ");
                 break;
             }
             case 'z': {
-                cfg.map.zdrop = std::max(1, std::stoi(optarg));
+                cfg.map.zdrop = std::max(1, parse_int_arg_(optarg, "--zdrop"));
                 cfg.map.zdrop_set = true;
                 break;
             }
             case 2003: {
-                cfg.gapfill.min_match = std::stod(optarg);
+                cfg.gapfill.min_match = parse_double_arg_(optarg, "--min_match");
                 break;
             }
             case 2004: {
-                cfg.gapfill.min_ali_ratio = std::stod(optarg);
+                cfg.gapfill.min_ali_ratio = parse_double_arg_(optarg, "--min_ali_ratio");
                 break;
             }
             case 2005: {
-                const unsigned long value = std::stoul(optarg);
+                const uint32_t value = parse_size_arg_u32_(optarg, argc, argv, optind, "--min_mapq");
                 if (value > 60) {
                     error_stream() << "--min_mapq must be <= 60\n";
                     std::exit(1);
@@ -2219,7 +2270,7 @@ AppConfig main_gapfill(int argc, char** argv) {
                 break;
             }
             case 3004: {
-                cfg.gapfill.path_sim = std::stod(optarg);
+                cfg.gapfill.path_sim = parse_double_arg_(optarg, "--path_sim");
                 break;
             }
             case 3005: {
@@ -2228,17 +2279,22 @@ AppConfig main_gapfill(int argc, char** argv) {
             }
 
             case 4001: {
-                cfg.gapfill.full_phase.emplace_back(optarg);
-                while (optind < argc && !is_flag_(argv[optind])) {
-                    cfg.gapfill.full_phase.emplace_back(argv[optind++]);
-                }
+                read_name_list_(optarg, argc, argv, optind, cfg.gapfill.trio);
                 break;
             }
             case 4002: {
-                cfg.gapfill.phase_len = parse_size_arg_u32_(optarg, argc, argv, optind, "--phase_len");
+                parse_sample_list_(optarg, argc, argv, optind, cfg.gapfill.full_phase);
                 break;
             }
             case 4003: {
+                parse_sample_list_(optarg, argc, argv, optind, cfg.gapfill.part_phase);
+                break;
+            }
+            case 4004: {
+                cfg.gapfill.phase_len = parse_size_arg_u32_(optarg, argc, argv, optind, "--phase_len");
+                break;
+            }
+            case 4005: {
                 cfg.gapfill.phase_win = parse_size_arg_u64_(optarg, argc, argv, optind, "--phase_win");
                 break;
             }
@@ -2251,7 +2307,7 @@ AppConfig main_gapfill(int argc, char** argv) {
                 break;
             }
             case 5003: {
-                cfg.gapfill.max_overlap = std::stod(optarg);
+                cfg.gapfill.max_overlap = parse_double_arg_(optarg, "--max_overlap");
                 break;
             }
             case 5004: {
@@ -2259,7 +2315,7 @@ AppConfig main_gapfill(int argc, char** argv) {
                 break;
             }
             case 5005: {
-                cfg.gapfill.span_sim = std::stod(optarg);
+                cfg.gapfill.span_sim = parse_double_arg_(optarg, "--span_sim");
                 break;
             }
             case 5006: {
@@ -2271,7 +2327,7 @@ AppConfig main_gapfill(int argc, char** argv) {
                 break;
             }
             case 6002: {
-                cfg.gapfill.min_cov = std::stod(optarg);
+                cfg.gapfill.min_cov = parse_double_arg_(optarg, "--min_cov");
                 break;
             }
             case 6003: {
@@ -2285,7 +2341,7 @@ AppConfig main_gapfill(int argc, char** argv) {
             }
 
             case 7001: {
-                cfg.gapfill.dedup_sim = std::stod(optarg);
+                cfg.gapfill.dedup_sim = parse_double_arg_(optarg, "--dedup_sim");
                 break;
             }
             case 7002: {
@@ -2293,7 +2349,7 @@ AppConfig main_gapfill(int argc, char** argv) {
                 break;
             }
             case 8001: {
-                cfg.gapfill.mosaic_freq = std::stod(optarg);
+                cfg.gapfill.mosaic_freq = parse_double_arg_(optarg, "--mosaic_freq");
                 break;
             }
             case 8002: {
@@ -2301,16 +2357,20 @@ AppConfig main_gapfill(int argc, char** argv) {
                 break;
             }
             case 9001: {
-                cfg.gapfill.haploid_overlap = std::stod(optarg);
+                cfg.gapfill.haploid_overlap = parse_double_arg_(optarg, "--haploid_overlap");
                 break;
             }
             case 9002: {
-                cfg.gapfill.haploid_dup = std::stod(optarg);
+                cfg.gapfill.haploid_dup = parse_double_arg_(optarg, "--haploid_dup");
+                break;
+            }
+            case 9003: {
+                cfg.gapfill.misplaced_overlap = parse_double_arg_(optarg, "--misplaced_overlap");
                 break;
             }
 
             case 't': {
-                cfg.global.threads = std::max(1, std::stoi(optarg));
+                cfg.global.threads = std::max(1, parse_int_arg_(optarg, "--threads"));
                 break;
             }
             case 'd': {
@@ -2332,12 +2392,6 @@ AppConfig main_gapfill(int argc, char** argv) {
         }
     }
 
-    std::sort(cfg.gapfill.full_phase.begin(), cfg.gapfill.full_phase.end());
-    cfg.gapfill.full_phase.erase(
-        std::unique(cfg.gapfill.full_phase.begin(), cfg.gapfill.full_phase.end()),
-        cfg.gapfill.full_phase.end()
-    );
-
     validate_and_print(argc, argv, cfg);
     finalize_opt_cfg(cfg);
     return cfg;
@@ -2346,7 +2400,7 @@ AppConfig main_gapfill(int argc, char** argv) {
 void help_file2map(char** argv) {
     HelpPrinter hp;
     std::cerr
-        << "Usage: " << argv[0] << " " << argv[1] << " -i FILE ... [options]\n\n"
+        << "Usage: " << argv[0] << " file2map -i FILE ... [options]\n\n"
         << "Convert PAF alignments or GFA read placements (A lines) to .map files for liftover and mapq_boost\n\n"
         << "PAF input notes:\n"
         << "  * Make the PAF with minimap2 -c, one alignment per region, e.g.\n"
@@ -2422,11 +2476,11 @@ AppConfig main_file2map(int argc, char** argv) {
                 break;
             }
             case 1003: {
-                cfg.file2map.min_mapq = std::atoi(optarg);
+                cfg.file2map.min_mapq = parse_int_arg_(optarg, "--min_mapq");
                 break;
             }
             case 't': {
-                cfg.global.threads = std::max(1, std::stoi(optarg));
+                cfg.global.threads = std::max(1, parse_int_arg_(optarg, "--threads"));
                 break;
             }
             case 'h':
@@ -2455,7 +2509,7 @@ void help_mapq_boost(char** argv, bool advanced) {
         "    | samtools view -b -q 10 -o out.boost.bam\n";
 
     std::cerr
-        << "Usage: " << argv[0] << " " << argv[1] << " -m FILE ... [options]\n\n"
+        << "Usage: " << argv[0] << " mapq_boost -m FILE ... [options]\n\n"
         << "Raise MAPQ that is low only because the read matches sequence the haplotypes share, per the .map files\n\n"
         << "Input requirements (IMPORTANT):\n"
         << "  * Keep all alignments of each read: secondary records, or alternative hits in tags\n"
@@ -2617,11 +2671,11 @@ AppConfig main_mapq_boost(int argc, char** argv) {
                 break;
             }
             case 1002: {
-                cfg.mapq_boost.mapq_low = (uint8_t)std::clamp(std::atoi(optarg), 0, 255);
+                cfg.mapq_boost.mapq_low = (uint8_t)std::clamp(parse_int_arg_(optarg, "--mapq_low"), 0, 255);
                 break;
             }
             case 1003: {
-                cfg.mapq_boost.mapq_cap = (uint8_t)std::clamp(std::atoi(optarg), 0, 255);
+                cfg.mapq_boost.mapq_cap = (uint8_t)std::clamp(parse_int_arg_(optarg, "--mapq_cap"), 0, 255);
                 break;
             }
             case 1004: {
@@ -2630,7 +2684,7 @@ AppConfig main_mapq_boost(int argc, char** argv) {
             }
 
             case 2001: {
-                cfg.mapq_boost.lift.hops = std::max(1, std::atoi(optarg));
+                cfg.mapq_boost.lift.hops = std::max(1, parse_int_arg_(optarg, "--lift_hops"));
                 break;
             }
             case 2002: {
@@ -2642,7 +2696,7 @@ AppConfig main_mapq_boost(int argc, char** argv) {
                 break;
             }
             case 2004: {
-                cfg.mapq_boost.lift.min_frac = std::max(0.0, std::atof(optarg));
+                cfg.mapq_boost.lift.min_frac = std::max(0.0, parse_double_arg_(optarg, "--lift_min_frac"));
                 break;
             }
             case 2005: {
@@ -2651,60 +2705,56 @@ AppConfig main_mapq_boost(int argc, char** argv) {
             }
 
             case 3001: {
-                cfg.mapq_boost.sub_ovlp_frac = std::max(0.0, std::atof(optarg));
+                cfg.mapq_boost.sub_ovlp_frac = std::max(0.0, parse_double_arg_(optarg, "--sub_ovlp_frac"));
                 break;
             }
             case 3002: {
-                cfg.mapq_boost.scale_mapq = std::max(1.0, std::atof(optarg));
+                cfg.mapq_boost.scale_mapq = std::max(1.0, parse_double_arg_(optarg, "--scale_mapq"));
                 break;
             }
             case 3003: {
-                cfg.mapq_boost.scale_rs = std::max(1.0, std::atof(optarg));
+                cfg.mapq_boost.scale_rs = std::max(1.0, parse_double_arg_(optarg, "--scale_rs"));
                 break;
             }
             case 3004: {
-                cfg.mapq_boost.scale_as = std::max(1.0, std::atof(optarg));
+                cfg.mapq_boost.scale_as = std::max(1.0, parse_double_arg_(optarg, "--scale_as"));
                 break;
             }
             case 3005: {
-                cfg.mapq_boost.scale_ml = std::max(1.0, std::atof(optarg));
+                cfg.mapq_boost.scale_ml = std::max(1.0, parse_double_arg_(optarg, "--scale_ml"));
                 break;
             }
             case 3006: {
-                cfg.mapq_boost.scale_nm = std::max(1.0, std::atof(optarg));
+                cfg.mapq_boost.scale_nm = std::max(1.0, parse_double_arg_(optarg, "--scale_nm"));
                 break;
             }
             case 3007: {
-                cfg.mapq_boost.weight_mapq = std::max(1.0, std::atof(optarg));
+                cfg.mapq_boost.weight_mapq = std::max(1.0, parse_double_arg_(optarg, "--weight_mapq"));
                 break;
             }
             case 3008: {
-                cfg.mapq_boost.weight_rs = std::max(1.0, std::atof(optarg));
+                cfg.mapq_boost.weight_rs = std::max(1.0, parse_double_arg_(optarg, "--weight_rs"));
                 break;
             }
             case 3009: {
-                cfg.mapq_boost.weight_as = std::max(1.0, std::atof(optarg));
+                cfg.mapq_boost.weight_as = std::max(1.0, parse_double_arg_(optarg, "--weight_as"));
                 break;
             }
             case 3010: {
-                cfg.mapq_boost.weight_ml = std::max(1.0, std::atof(optarg));
+                cfg.mapq_boost.weight_ml = std::max(1.0, parse_double_arg_(optarg, "--weight_ml"));
                 break;
             }
             case 3011: {
-                cfg.mapq_boost.weight_nm = std::max(1.0, std::atof(optarg));
+                cfg.mapq_boost.weight_nm = std::max(1.0, parse_double_arg_(optarg, "--weight_nm"));
                 break;
             }
             case 3012: {
-                cfg.mapq_boost.close_as_eps = std::max(1e-6, std::atof(optarg));
+                cfg.mapq_boost.close_as_eps = std::max(1e-6, parse_double_arg_(optarg, "--close_as_eps"));
                 break;
             }
 
             case  'e': {
-                cfg.ressit.enzymes.emplace_back(optarg);
-                while (optind < argc && !is_flag_(argv[optind])) {
-                    cfg.ressit.enzymes.emplace_back(argv[optind]);
-                    ++optind;
-                }
+                read_name_list_(optarg, argc, argv, optind, cfg.ressit.enzymes);
                 break;
             }
             case 4001: {
@@ -2713,11 +2763,11 @@ AppConfig main_mapq_boost(int argc, char** argv) {
             }
 
             case 't': {
-                cfg.global.threads = std::max(1, std::atoi(optarg));
+                cfg.global.threads = std::max(1, parse_int_arg_(optarg, "--threads"));
                 break;
             }
             case 5001: {
-                cfg.global.IOthreads = std::max(1, std::atoi(optarg));
+                cfg.global.IOthreads = std::max(1, parse_int_arg_(optarg, "--io_threads"));
                 break;
             }
             case 'd': {
@@ -2750,7 +2800,7 @@ AppConfig main_mapq_boost(int argc, char** argv) {
 void help_liftover(char** argv, bool advanced) {
     HelpPrinter hp;
     std::cerr
-        << "Usage: " << argv[0] << " " << argv[1] << " -m FILE ... -b FILE [options]\n\n"
+        << "Usage: " << argv[0] << " liftover -m FILE ... -b FILE [options]\n\n"
         << "Lift BED intervals over with .map files from collapse, file2map or deoverlap\n";
 
     hp.blank();
@@ -2882,7 +2932,7 @@ AppConfig main_liftover(int argc, char** argv) {
                 break;
             }
             case 1002: {
-                cfg.liftover.min_frac = std::max(0.0, std::min(1.0, std::atof(optarg)));
+                cfg.liftover.min_frac = std::max(0.0, std::min(1.0, parse_double_arg_(optarg, "--min_frac")));
                 break;
             }
             case 1003: {
@@ -2929,7 +2979,7 @@ AppConfig main_liftover(int argc, char** argv) {
             }
 
             case 4001: {
-                cfg.liftover.lift.hops = std::max(1, std::atoi(optarg));
+                cfg.liftover.lift.hops = std::max(1, parse_int_arg_(optarg, "--lift_hops"));
                 break;
             }
             case 4002: {
@@ -2941,7 +2991,7 @@ AppConfig main_liftover(int argc, char** argv) {
                 break;
             }
             case 4004: {
-                cfg.liftover.lift.min_frac = std::max(0.0, std::atof(optarg));
+                cfg.liftover.lift.min_frac = std::max(0.0, parse_double_arg_(optarg, "--lift_min_frac"));
                 break;
             }
             case 4005: {
@@ -2950,7 +3000,7 @@ AppConfig main_liftover(int argc, char** argv) {
             }
 
             case 't': {
-                cfg.global.threads = std::max(1, std::stoi(optarg));
+                cfg.global.threads = std::max(1, parse_int_arg_(optarg, "--threads"));
                 break;
             }
             case 'h': {
@@ -2978,7 +3028,7 @@ AppConfig main_liftover(int argc, char** argv) {
 void help_clean(char** argv, bool advanced) {
     HelpPrinter hp;
     std::cerr
-        << "Usage: " << argv[0] << " " << argv[1] << " -g UTG.gfa -c CTG1.gfa CTG2.gfa [options]\n\n"
+        << "Usage: " << argv[0] << " clean -g UTG.gfa -c CTG1.gfa CTG2.gfa [options]\n\n"
         << "Remove UTG links joining unitigs whose reads lie on different contigs (beta)\n";
 
     hp.blank();
@@ -3052,20 +3102,20 @@ AppConfig main_clean(int argc, char** argv) {
             }
 
             case 1001: {
-                cfg.clean.min_reads = static_cast<uint32_t>(std::stoul(optarg));
+                cfg.clean.min_reads = parse_size_arg_u32_(optarg, argc, argv, optind, "--min_reads");
                 break;
             }
             case 1002: {
-                cfg.clean.min_purity = std::stod(optarg);
+                cfg.clean.min_purity = parse_double_arg_(optarg, "--min_purity");
                 break;
             }
             case 1003: {
-                cfg.clean.min_comp_overlap = std::stod(optarg);
+                cfg.clean.min_comp_overlap = parse_double_arg_(optarg, "--min_comp_overlap");
                 break;
             }
 
             case 't': {
-                cfg.global.threads = std::max(1, std::stoi(optarg));
+                cfg.global.threads = std::max(1, parse_int_arg_(optarg, "--threads"));
                 break;
             }
             case 'd': {
@@ -3094,7 +3144,7 @@ AppConfig main_clean(int argc, char** argv) {
 void help_stat(char** argv) {
     HelpPrinter hp;
     std::cerr
-        << "Usage: " << argv[0] << " " << argv[1] << " -g FILE ...\n\n"
+        << "Usage: " << argv[0] << " stat -g FILE ...\n\n"
         << "Print the node, link, path and read counts and node lengths of GFA files\n";
 
     hp.blank();
@@ -3140,7 +3190,7 @@ AppConfig main_stat(int argc, char** argv) {
             }
 
             case 't': {
-                cfg.global.threads = std::max(1, std::stoi(optarg));
+                cfg.global.threads = std::max(1, parse_int_arg_(optarg, "--threads"));
                 break;
             }
             case 'h':
@@ -3163,7 +3213,7 @@ AppConfig main_stat(int argc, char** argv) {
 void help_seq(char** argv) {
     HelpPrinter hp;
     std::cerr
-        << "Usage: " << argv[0] << " " << argv[1] << " -g FILE ... -p FILE [options]\n\n"
+        << "Usage: " << argv[0] << " seq -g FILE ... -p FILE [options]\n\n"
         << "Write the sequence of each path listed in a file (one per line) as FASTA\n";
 
     hp.blank();
@@ -3222,7 +3272,7 @@ AppConfig main_seq(int argc, char** argv) {
             }
 
             case 't': {
-                cfg.global.threads = std::max(1, std::stoi(optarg));
+                cfg.global.threads = std::max(1, parse_int_arg_(optarg, "--threads"));
                 break;
             }
             case 'h':
@@ -3245,7 +3295,7 @@ AppConfig main_seq(int argc, char** argv) {
 void help_bubble(char** argv, bool advanced) {
     HelpPrinter hp;
     std::cerr
-        << "Usage: " << argv[0] << " " << argv[1] << " -g FILE ... [options]\n\n"
+        << "Usage: " << argv[0] << " bubble -g FILE ... [options]\n\n"
         << "Find bubbles in GFA graphs and write them as GFA, and as VCF with --write_vcf\n";
 
     hp.blank();
@@ -3378,11 +3428,7 @@ AppConfig main_bubble(int argc, char** argv) {
                 break;
             }
             case 'n': {
-                cfg.bubble.gfaNames.emplace_back(optarg);
-                while (optind < argc && !is_flag_(argv[optind])) {
-                    cfg.bubble.gfaNames.emplace_back(argv[optind]);
-                    ++optind;
-                }
+                read_name_list_(optarg, argc, argv, optind, cfg.bubble.gfaNames);
                 break;
             }
             case 'p': {
@@ -3410,7 +3456,7 @@ AppConfig main_bubble(int argc, char** argv) {
                 break;
             }
             case 0006: {
-                cfg.bubble.mosaic_freq = std::stod(optarg);
+                cfg.bubble.mosaic_freq = parse_double_arg_(optarg, "--mosaic_freq");
                 break;
             }
 
@@ -3427,7 +3473,7 @@ AppConfig main_bubble(int argc, char** argv) {
                 break;
             }
             case 1004: {
-                cfg.bubble.path_sim = std::stod(optarg);
+                cfg.bubble.path_sim = parse_double_arg_(optarg, "--path_sim");
                 break;
             }
             case 1005: {
@@ -3468,7 +3514,7 @@ AppConfig main_bubble(int argc, char** argv) {
             }
 
             case 2001: {
-                cfg.bubble.same_sim = std::stod(optarg);
+                cfg.bubble.same_sim = parse_double_arg_(optarg, "--same_sim");
                 break;
             }
             case 2002: {
@@ -3480,7 +3526,7 @@ AppConfig main_bubble(int argc, char** argv) {
                 break;
             }
             case 2004: {
-                cfg.bubble.diff_sim = std::stod(optarg);
+                cfg.bubble.diff_sim = parse_double_arg_(optarg, "--diff_sim");
                 break;
             }
             case 2005: {
@@ -3513,7 +3559,7 @@ AppConfig main_bubble(int argc, char** argv) {
             }
 
             case 't': {
-                cfg.global.threads = std::max(1, std::stoi(optarg));
+                cfg.global.threads = std::max(1, parse_int_arg_(optarg, "--threads"));
                 break;
             }
             case 'd': {
@@ -3543,7 +3589,7 @@ AppConfig main_bubble(int argc, char** argv) {
 void help_augment(char** argv, bool advanced) {
     HelpPrinter hp;
     std::cerr
-        << "Usage: " << argv[0] << " " << argv[1] << " -g FILE -v FILE [options]\n\n"
+        << "Usage: " << argv[0] << " augment -g FILE -v FILE [options]\n\n"
         << "Add the ALT alleles of a VCF to a GFA as bubbles\n";
 
     hp.blank();
@@ -3645,11 +3691,11 @@ AppConfig main_augment(int argc, char** argv) {
                 break;
             }
             case 'k': {
-                cfg.global.kmerLen = std::max(1, std::stoi(optarg));
+                cfg.global.kmerLen = std::max(1, parse_int_arg_(optarg, "--kmer"));
                 break;
             }
             case 'w': {
-                cfg.global.minimizerW = std::max(1, std::stoi(optarg));
+                cfg.global.minimizerW = std::max(1, parse_int_arg_(optarg, "--window"));
                 break;
             }
 
@@ -3662,35 +3708,35 @@ AppConfig main_augment(int argc, char** argv) {
                 break;
             }
             case 'z': {
-                cfg.map.zdrop = std::max(1, std::stoi(optarg));
+                cfg.map.zdrop = std::max(1, parse_int_arg_(optarg, "--zdrop"));
                 cfg.map.zdrop_set = true;
                 break;
             }
             case 2002: {
-                cfg.collapse.min_match = std::max(0.0, std::stod(optarg));
+                cfg.collapse.min_match = std::max(0.0, parse_double_arg_(optarg, "--min_match"));
                 break;
             }
             case 2003: {
-                cfg.collapse.min_ali_ratio = std::max(0.0, std::stod(optarg));
+                cfg.collapse.min_ali_ratio = std::max(0.0, parse_double_arg_(optarg, "--min_ali_ratio"));
                 break;
             }
             case 2004: {
-                const unsigned long value = std::stoul(optarg);
+                const uint32_t value = parse_size_arg_u32_(optarg, argc, argv, optind, "--min_mapq");
                 if (value > 60) { error_stream() << "--min_mapq must be <= 60\n"; std::exit(1); }
                 cfg.collapse.min_mapq = static_cast<uint8_t>(value);
                 break;
             }
 
             case 3001: {
-                cfg.collapse.min_eq = std::stoi(optarg);
+                cfg.collapse.min_eq = static_cast<int>(parse_size_arg_u32_(optarg, argc, argv, optind, "--min_eq"));
                 break;
             }
             case 3002: {
-                cfg.collapse.max_cut_rounds = std::stoi(optarg);
+                cfg.collapse.max_cut_rounds = parse_size_arg_u16_(optarg, argc, argv, optind, "--max_cut_rounds");
                 break;
             }
             case 3003: {
-                parse_abnormal_cut_(optarg, cfg.collapse);
+                parse_abnormal_cut_(read_list_arg_(optarg, argc, argv, optind), cfg.collapse);
                 break;
             }
             case 3004: {
@@ -3699,7 +3745,7 @@ AppConfig main_augment(int argc, char** argv) {
             }
 
             case 't': {
-                cfg.global.threads = std::max(1, std::stoi(optarg));
+                cfg.global.threads = std::max(1, parse_int_arg_(optarg, "--threads"));
                 break;
             }
             case 'd': {
@@ -3728,7 +3774,7 @@ AppConfig main_augment(int argc, char** argv) {
 void help_deoverlap(char** argv, bool advanced) {
     HelpPrinter hp;
     std::cerr
-        << "Usage: " << argv[0] << " " << argv[1] << " -g FILE ... [options]\n\n"
+        << "Usage: " << argv[0] << " deoverlap -g FILE ... [options]\n\n"
         << "Remove the overlaps between linked nodes of GFAs, e.g. hifiasm p_utg\n";
 
     hp.blank();
@@ -3837,11 +3883,7 @@ AppConfig main_deoverlap(int argc, char** argv) {
                 break;
             }
             case 'n': {
-                cfg.collapse.gfaNames.emplace_back(optarg);
-                while (optind < argc && !is_flag_(argv[optind])) {
-                    cfg.collapse.gfaNames.emplace_back(argv[optind]);
-                    ++optind;
-                }
+                read_name_list_(optarg, argc, argv, optind, cfg.collapse.gfaNames);
                 break;
             }
             case 'p': {
@@ -3850,11 +3892,11 @@ AppConfig main_deoverlap(int argc, char** argv) {
             }
 
             case 'k': {
-                cfg.global.kmerLen = std::max(1, std::stoi(optarg));
+                cfg.global.kmerLen = std::max(1, parse_int_arg_(optarg, "--kmer"));
                 break;
             }
             case 'w': {
-                cfg.global.minimizerW = std::max(1, std::stoi(optarg));
+                cfg.global.minimizerW = std::max(1, parse_int_arg_(optarg, "--window"));
                 break;
             }
 
@@ -3867,28 +3909,28 @@ AppConfig main_deoverlap(int argc, char** argv) {
                 break;
             }
             case 2002: {
-                cfg.map.min_freq = std::stod(optarg);
+                cfg.map.min_freq = parse_double_arg_(optarg, "--min_freq");
                 break;
             }
             case 2003: {
-                cfg.map.max_occ = std::stoi(optarg);
+                cfg.map.max_occ = parse_int_arg_(optarg, "--max_occ");
                 break;
             }
             case 'z': {
-                cfg.map.zdrop = std::max(1, std::stoi(optarg));
+                cfg.map.zdrop = std::max(1, parse_int_arg_(optarg, "--zdrop"));
                 cfg.map.zdrop_set = true;
                 break;
             }
             case 2004: {
-                cfg.collapse.min_match = std::max(0.0, std::stod(optarg));
+                cfg.collapse.min_match = std::max(0.0, parse_double_arg_(optarg, "--min_match"));
                 break;
             }
             case 2005: {
-                cfg.collapse.min_ali_ratio = std::max(0.0, std::stod(optarg));
+                cfg.collapse.min_ali_ratio = std::max(0.0, parse_double_arg_(optarg, "--min_ali_ratio"));
                 break;
             }
             case 2006: {
-                const unsigned long v = std::stoul(optarg);
+                const uint32_t v = parse_size_arg_u32_(optarg, argc, argv, optind, "--min_mapq");
                 if (v > 60) {
                     error_stream() << "--min_mapq must be <= 60\n";
                     std::exit(1);
@@ -3901,20 +3943,20 @@ AppConfig main_deoverlap(int argc, char** argv) {
                 break;
             }
             case 2008: {
-                cfg.collapse.trim_ovlp = std::stod(optarg);
+                cfg.collapse.trim_ovlp = parse_double_arg_(optarg, "--trim_ovlp");
                 break;
             }
 
             case 3001: {
-                cfg.collapse.min_eq = std::stoi(optarg);
+                cfg.collapse.min_eq = static_cast<int>(parse_size_arg_u32_(optarg, argc, argv, optind, "--min_eq"));
                 break;
             }
             case 3002: {
-                cfg.collapse.max_cut_rounds = std::stoi(optarg);
+                cfg.collapse.max_cut_rounds = parse_size_arg_u16_(optarg, argc, argv, optind, "--max_cut_rounds");
                 break;
             }
             case 3003: {
-                parse_abnormal_cut_(optarg, cfg.collapse);
+                parse_abnormal_cut_(read_list_arg_(optarg, argc, argv, optind), cfg.collapse);
                 break;
             }
             case 3004: {
@@ -3923,7 +3965,7 @@ AppConfig main_deoverlap(int argc, char** argv) {
             }
 
             case 't': {
-                cfg.global.threads = std::max(1, std::stoi(optarg));
+                cfg.global.threads = std::max(1, parse_int_arg_(optarg, "--threads"));
                 break;
             }
             case 'd': {
@@ -3954,7 +3996,7 @@ AppConfig main_deoverlap(int argc, char** argv) {
 void help_gfa2fa(char** argv) {
     HelpPrinter hp;
     std::cerr
-        << "Usage: " << argv[0] << " " << argv[1] << " -g FILE ... [options]\n\n"
+        << "Usage: " << argv[0] << " gfa2fa -g FILE ... [options]\n\n"
         << "Write the GFA nodes to FASTA, padding nodes under --min_len with sequence of linked nodes\n";
 
     hp.blank();
@@ -4018,15 +4060,15 @@ AppConfig main_gfa2fa(int argc, char** argv) {
                 break;
             }
             case 1001: {
-                cfg.gfa2fa.min_len_xbp = std::stoi(optarg);
+                cfg.gfa2fa.min_len_xbp = static_cast<int>(parse_size_arg_u32_(optarg, argc, argv, optind, "--min_len"));
                 break;
             }
             case 1002: {
-                cfg.gfa2fa.extend_ybp = std::stoi(optarg);
+                cfg.gfa2fa.extend_ybp = static_cast<int>(parse_size_arg_u32_(optarg, argc, argv, optind, "--extend"));
                 break;
             }
             case 1003: {
-                cfg.gfa2fa.wrap_width = std::stoi(optarg);
+                cfg.gfa2fa.wrap_width = parse_int_arg_(optarg, "--wrap");
                 break;
             }
             case 1004: {  // include '*' or zero-len nodes
@@ -4035,7 +4077,7 @@ AppConfig main_gfa2fa(int argc, char** argv) {
             }
 
             case 't': {
-                cfg.global.threads = std::max(1, std::stoi(optarg));
+                cfg.global.threads = std::max(1, parse_int_arg_(optarg, "--threads"));
                 break;
             }
             case 'h':
@@ -4058,15 +4100,15 @@ AppConfig main_gfa2fa(int argc, char** argv) {
 void help_depth(char** argv, bool advanced) {
     HelpPrinter hp;
     std::cerr
-        << "Usage: " << argv[0] << " " << argv[1] << " -g FILE ... [options]\n\n"
+        << "Usage: " << argv[0] << " depth -g FILE ... [options]\n\n"
         << "Compute the read depth of each GFA node\n\n"
         << "Three ways to compute depth:\n"
         << "  1. k-mer mode (provide -r):\n"
-        << "       " << argv[0] << " " << argv[1] << " -g graph.gfa -r reads.fq -o graph.depth\n"
+        << "       " << argv[0] << " depth -g graph.gfa -r reads.fq -o graph.depth\n"
         << "  2. alignment mode (provide --gaf):\n"
-        << "       " << argv[0] << " " << argv[1] << " -g graph.gfa --gaf aln.gaf -o graph.depth\n"
+        << "       " << argv[0] << " depth -g graph.gfa --gaf aln.gaf -o graph.depth\n"
         << "  3. GFA-only mode (no -r or --gaf; uses the read A-lines in the GFA):\n"
-        << "       " << argv[0] << " " << argv[1] << " -g graph.gfa -o graph.depth\n";
+        << "       " << argv[0] << " depth -g graph.gfa -o graph.depth\n";
 
     hp.blank();
 
@@ -4158,21 +4200,21 @@ AppConfig main_depth(int argc, char** argv) {
             }
 
             case 'k': {
-                cfg.global.kmerLen = std::stoi(optarg);
+                cfg.global.kmerLen = parse_int_arg_(optarg, "--kmer");
                 break;
             }
 
             case 2001: {
-                cfg.depth.min_mapq = std::max(0, std::atoi(optarg));
+                cfg.depth.min_mapq = std::max(0, parse_int_arg_(optarg, "--min_mapq"));
                 break;
             }
             case 2002: {
-                cfg.depth.min_frac = std::max(0.0, std::atof(optarg));
+                cfg.depth.min_frac = std::max(0.0, parse_double_arg_(optarg, "--min_frac"));
                 break;
             }
 
             case 't': {
-                cfg.global.threads = std::max(1, std::stoi(optarg));
+                cfg.global.threads = std::max(1, parse_int_arg_(optarg, "--threads"));
                 break;
             }
             case 'd': {
@@ -4202,7 +4244,7 @@ AppConfig main_depth(int argc, char** argv) {
 void help_align(char** argv, bool advanced) {
     HelpPrinter hp;
     std::cerr
-        << "Usage: " << argv[0] << " " << argv[1] << " -g FILE ... -r FILE ... [options]\n\n"
+        << "Usage: " << argv[0] << " align -g FILE ... -r FILE ... [options]\n\n"
         << "Align reads to the node sequences of a GFA, as SAM or PAF (beta)\n";
 
     hp.blank();
@@ -4292,11 +4334,11 @@ AppConfig main_align(int argc, char** argv) {
             }
 
             case 'k': {
-                cfg.global.kmerLen = std::stoi(optarg);
+                cfg.global.kmerLen = parse_int_arg_(optarg, "--kmer");
                 break;
             }
             case 'w': {
-                cfg.global.minimizerW = std::stoi(optarg);
+                cfg.global.minimizerW = parse_int_arg_(optarg, "--window");
                 break;
             }
 
@@ -4305,16 +4347,16 @@ AppConfig main_align(int argc, char** argv) {
                 break;
             }
             case 's': {
-                cfg.map.sec_pri_ratio = std::stod(optarg);
+                cfg.map.sec_pri_ratio = parse_double_arg_(optarg, "--secondary");
                 break;
             }
             case 'N': {
-                cfg.map.sec_pri_num = std::stoi(optarg);
+                cfg.map.sec_pri_num = parse_int_arg_(optarg, "-N");
                 break;
             }
 
             case 't': {
-                cfg.global.threads = std::max(1, std::stoi(optarg));
+                cfg.global.threads = std::max(1, parse_int_arg_(optarg, "--threads"));
                 break;
             }
             case 'd': {
@@ -4344,7 +4386,7 @@ AppConfig main_align(int argc, char** argv) {
 void help_res_cut(char** argv) {
     HelpPrinter hp;
     std::cerr
-        << "Usage: " << argv[0] << " " << argv[1] << " -g FILE -e STR ... [options]\n\n"
+        << "Usage: " << argv[0] << " ressit -g FILE -e STR ... [options]\n\n"
         << "Find the restriction-enzyme cut sites of a genome, written as BED with -o\n";
 
     hp.blank();
@@ -4402,11 +4444,7 @@ AppConfig main_res_cut(int argc, char** argv) {
             }
 
             case 'e': {
-                cfg.ressit.enzymes.emplace_back(optarg);
-                while (optind < argc && !is_flag_(argv[optind])) {
-                    cfg.ressit.enzymes.emplace_back(argv[optind]);
-                    ++optind;
-                }
+                read_name_list_(optarg, argc, argv, optind, cfg.ressit.enzymes);
                 break;
             }
             case 1001: {
@@ -4415,7 +4453,7 @@ AppConfig main_res_cut(int argc, char** argv) {
             }
 
             case 't': {
-                cfg.global.threads = std::max(1, std::stoi(optarg));
+                cfg.global.threads = std::max(1, parse_int_arg_(optarg, "--threads"));
                 break;
             }
             case 'h':
@@ -4438,7 +4476,7 @@ AppConfig main_res_cut(int argc, char** argv) {
 void help_split(char** argv) {
     HelpPrinter hp;
     std::cerr
-        << "Usage: " << argv[0] << " " << argv[1] << " -g FILE ... [options]\n\n"
+        << "Usage: " << argv[0] << " split -g FILE ... [options]\n\n"
         << "Write each connected component of the input GFAs to its own GFA\n";
 
     hp.blank();
@@ -4488,11 +4526,7 @@ AppConfig main_split(int argc, char** argv) {
                 break;
             }
             case 'n': {
-                cfg.split.gfaNames.emplace_back(optarg);
-                while (optind < argc && !is_flag_(argv[optind])) {
-                    cfg.split.gfaNames.emplace_back(argv[optind]);
-                    ++optind;
-                }
+                read_name_list_(optarg, argc, argv, optind, cfg.split.gfaNames);
                 break;
             }
             case 'p': {
@@ -4500,7 +4534,7 @@ AppConfig main_split(int argc, char** argv) {
                 break;
             }
             case 't': {
-                cfg.global.threads = std::max(1, std::stoi(optarg));
+                cfg.global.threads = std::max(1, parse_int_arg_(optarg, "--threads"));
                 break;
             }
             case 'h':

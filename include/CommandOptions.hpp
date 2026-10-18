@@ -138,9 +138,10 @@ struct MsReadsOpts {
     // boundary liftover through the collapse maps; unlike other commands, short indirect matches are kept
     LiftOpts lift{.min_len = 1, .min_frac = 0.0};
 
-    // haploid chromosomes (chrX/chrY of a male)
+    // misplaced contigs: haploid chromosomes (chrX/chrY of a male) split over two haplotypes, and contigs on the wrong haplotype
     double haploid_overlap = 0.5;  // a sample whose two haplotypes overlap on less than this fraction of the shorter one has one copy, moved into the longer one; give msfix the same value
     double haploid_dup = 0.999;  // the shorter of two moved contigs sharing nodes with this similarity is removed or trimmed; give msfix the same value
+    double misplaced_overlap = 0.9;  // a contig the other contigs of its haplotype overlap by this fraction moves into a gap of the other haplotype that leaves as much of it free; give msfix the same value
     uint32_t threads = 1;
 
     static bool is_reads_map(const std::string& path) { return path.ends_with(".reads.map"); }
@@ -155,6 +156,7 @@ struct MsFixOpts {
     uint64_t min_contig = 1'000'000;  // contigs placed on the layout; the value msreads used
     double haploid_overlap = 0.5;  // haploid chromosomes moved onto one haplotype; the value msreads used
     double haploid_dup = 0.999;  // duplicates of the moved contigs removed; the value msreads used
+    double misplaced_overlap = 0.9;  // contigs on the wrong haplotype moved onto the other; the value msreads used
     uint64_t ali_flank = 2'000'000;  // co-assembled contigs are aligned to the backbone within this many bp of their region
 
     // msfix defaults: an alignment stops where haplotypes part, so the rest aligns to a stretch of the other haplotype
@@ -179,21 +181,24 @@ struct GapfillOpts {
     uint32_t stall_rounds = 2;
 
     // phasing
-    std::vector<std::string> full_phase;
+    std::vector<std::string> trio;  // father and mother of the --full_phase children
+    std::vector<std::string> full_phase;  // samples phased along the whole genome, each haplotype from one parent
+    std::vector<std::string> part_phase;  // samples phased only within each contig
     uint32_t phase_len = 10;
     uint64_t phase_win = 500'000;
 
     // gap detection, selection, and replacement
     uint64_t min_contig = 1'000'000;
-    uint64_t max_gap = 10'000'000;
-    uint64_t max_discard = 5'000'000;
+    uint64_t max_gap = 5'000'000;
+    uint64_t max_discard = 500'000;
     double max_overlap = 0.1;
     uint64_t min_shared = 1'000'000;
     double span_sim = 0.7;
 
-    // haploid chromosomes (chrX/chrY of a male)
+    // misplaced contigs: haploid chromosomes (chrX/chrY of a male) split over two haplotypes, and contigs on the wrong haplotype
     double haploid_overlap = 0.0;  // a sample whose two haplotypes overlap on less than this fraction of the shorter one has one copy split over them, moved into the longer one; 0 disables
     double haploid_dup = 0.999;  // the shorter of two moved contigs sharing nodes with this similarity is removed or trimmed; 0 disables
+    double misplaced_overlap = 0.0;  // a contig the other contigs of its haplotype overlap by this fraction moves into a gap of the other haplotype that leaves as much of it free; 0 disables
 
     // misassembly detection
     uint64_t misasm_len = 10'000'000;  // minimum contiguous low-support run at a contig end

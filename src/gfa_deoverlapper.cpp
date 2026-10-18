@@ -2632,6 +2632,7 @@ void GfaDeoverlapExpandRewirer::run() {
     build_piece_queries_();
     sanitize_local_replacements_();
     preserve_isolated_identity_nodes_();
+    take_input_sample_ids_();
     emit_isolated_expanded_nodes_();
     rewire_existing_edges_();
     replace_graph_edges_();
@@ -2761,18 +2762,24 @@ void GfaDeoverlapExpandRewirer::preserve_isolated_identity_nodes_() {
     }
 }
 
+// Take each node's input SN for the chains; a node the merge cuts or moves starts empty and gets SN from the chains that use it
+void GfaDeoverlapExpandRewirer::take_input_sample_ids_() {
+    input_sample_ids_.resize(graph_.nodes_.size());
+    for (uint32_t sid = 0; sid < graph_.nodes_.size(); ++sid) {
+        if (trivial_segment_(sid)) input_sample_ids_[sid] = graph_.nodes_[sid].sample_ids;
+        else input_sample_ids_[sid].swap(graph_.nodes_[sid].sample_ids);
+    }
+}
+
 void GfaDeoverlapExpandRewirer::emit_isolated_expanded_nodes_() {
     for (uint32_t sid = 0; sid < graph_.nodes_.size(); ++sid) {
         if (graph_.nodes_[sid].deleted) continue;
         if (sid >= active_degree_.size() || active_degree_[sid] != 0) continue;
         if (trivial_segment_(sid)) continue;
 
-        std::vector<uint32_t> sample_ids;
-        graph_.merge_sample_ids_into(sample_ids, graph_.nodes_[sid].sample_ids);
-
         Chain_ chain = build_chain_(
             collect_all_pieces_(sid, false),
-            sample_ids,
+            input_sample_ids_[sid],
             graph_.nodes_[sid].aux,
             {},
             {},
@@ -2836,10 +2843,10 @@ void GfaDeoverlapExpandRewirer::rewire_existing_edges_() {
         std::vector<uint32_t> target_sample_ids;
         std::vector<uint32_t> overlap_sample_ids;
 
-        graph_.merge_sample_ids_into(source_sample_ids, graph_.nodes_[v_seg_id].sample_ids);
-        graph_.merge_sample_ids_into(overlap_sample_ids, graph_.nodes_[v_seg_id].sample_ids);
-        graph_.merge_sample_ids_into(target_sample_ids, graph_.nodes_[w_seg_id].sample_ids);
-        graph_.merge_sample_ids_into(overlap_sample_ids, graph_.nodes_[w_seg_id].sample_ids);
+        graph_.merge_sample_ids_into(source_sample_ids, input_sample_ids_[v_seg_id]);
+        graph_.merge_sample_ids_into(overlap_sample_ids, input_sample_ids_[v_seg_id]);
+        graph_.merge_sample_ids_into(target_sample_ids, input_sample_ids_[w_seg_id]);
+        graph_.merge_sample_ids_into(overlap_sample_ids, input_sample_ids_[w_seg_id]);
         GfaAux overlap_tags = graph_.nodes_[v_seg_id].aux;
         graph_.merge_variant_tags_into(overlap_tags, graph_.nodes_[w_seg_id].aux);
 

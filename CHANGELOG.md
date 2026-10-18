@@ -2,11 +2,35 @@
 
 Main work of this branch (v0.1.3 to v0.2): `collapse` gains CTG mode, which collapses the hap1/hap2 contigs of every sample into one graph. `msreads` then extracts the reads of the low-confidence and gap regions, the user co-assembles them, `msfix` brings the co-assemblies into the graph, and `gapfill` fills the contig gaps.
 
+## v0.2-r44 (2026-10-18)
+
+### Added
+
+- `msreads`, `msfix` and `gapfill` take `--misplaced_overlap` (msreads and msfix 0.9, gapfill 0): on a chromosome where every sample has both haplotypes, a contig that other contigs of its haplotype overlap by this much moves into a gap of the other haplotype, as `<sample>.h<hap>mv<number>l`. Before, only a haploid chromosome split over both haplotypes moved.
+- `gapfill --trio PAT,MAT`, run on the graph of a family from `collapse --repeat_mask 0,0,0`: each haplotype of a trio-binned child (`--full_phase`) is filled only with the sequence of the parent it comes from, and each parent only from the child haplotypes it passed on; gapfill then moves no contig to the other haplotype and writes no primary files. Before, any sample could fill a child's or a parent's gaps.
+
+### Changed
+
+- `gapfill --max_gap` and `--max_discard` default to 5 Mb and 500 kb. Before, 10 Mb and 5 Mb.
+- `msfix` keeps the co-assembly of a region only when both co-assembled haplotypes cross it (one on a haploid chromosome), and only the contigs that cross it. Before, every contig the collapse placed was kept.
+- `gapfill --full_phase` lists trio-binned samples and needs `--trio`, and `--part_phase` (beta) takes the Hi-C and Pore-C samples. Before, `--full_phase` took Hi-C, Pore-C or trio-phased samples and let their joins switch haplotype.
+
+### Fixed
+
+- `collapse` merged an unbranched chain of nodes even where a contig started or ended inside it, so that contig took in up to hundreds of kb of the next contig of its haplotype, a second copy in the same haplotype. A contig going around a loop also lost one pass. Now a chain stops where a P line ends, and a chain whose last node links back to its first is not merged.
+- `collapse` listed haplotypes in the SN tag of nodes their contigs do not walk, on thousands of nodes of a few bp per haplotype, so some chains of nodes stayed unmerged. Now SN lists only the haplotypes whose contigs walk the node.
+- `collapse` kept commas in sample and node names. Now a comma becomes `_`, as ':', ';', '-' and '+' do.
+- `gapfill` steered each fill away from every node of the other haplotype's contigs, even the ends its joins cut off and contigs shorter than `--min_contig`, so both primary haplotypes could take the same allele. Now a fill avoids only nodes held by the other haplotype alone, and once that haplotype is filled, only what it keeps.
+
+### Removed (restore from v0.2-r43, commit a922615)
+
+- `msfix` no longer joins two overlapping co-assembled contigs into a P line `<first>_<second>`.
+
 ## v0.2-r43 (2026-10-14)
 
 ### Added
 
-- `file2map`, `clean`, `stat`, `seq`, `gfa2fa` and `split` take `-t`. Every command now parses GFA files on `-t` threads: loading a whole-genome graph with `-t 4` takes about 1/7 of the time and half the memory. Before, GFA files were read on one thread.
+- `file2map`, `clean`, `stat`, `seq`, `gfa2fa` and `split` take `-t`, and every command parses GFA files on `-t` threads. Before, GFA files were read on one thread.
 
 ### Changed
 
@@ -36,12 +60,12 @@ Main work of this branch (v0.1.3 to v0.2): `collapse` gains CTG mode, which coll
 
 ### Added
 
-- `collapse --iterations 0` stops after the sample merge. The last iteration trims the ends of short contigs that only they walk, and records the bp cut off their start and end as `TB:i` and `TE:i` (`--keep_ends` keeps the ends).
+- In CTG mode, `collapse --iterations 0` stops after the sample merge. The last iteration trims the ends of short contigs that only they walk, and records the bp cut off their start and end as `TB:i` and `TE:i` (`--keep_ends` keeps the ends).
 
 ### Changed
 
-- `collapse` merges more short contigs: their hits add up, the contigs left alone are aligned across samples, and within a sample all that shared reads miss is aligned. `--ctg_min_len` drops only short contigs that merged with nothing.
-- `gapfill` puts small components on the haplotype that lacks them and moves contigs under `--min_contig` to lowQ. Before, the primary haplotypes lacked real sequence or held duplicates.
+- `collapse` merges more short contigs, and `--ctg_min_len` drops only those that merged with nothing.
+- `gapfill` puts small primary components on the haplotype that lacks them and moves primary contigs under `--min_contig` to lowQ. Before, the primary haplotypes lacked real sequence or held duplicates.
 
 ### Fixed
 
@@ -61,7 +85,7 @@ Main work of this branch (v0.1.3 to v0.2): `collapse` gains CTG mode, which coll
 
 ### Changed
 
-- `msreads` checks each contig in windows of 50 kb, one every 10 kb, and flags a window when weakly supported nodes cover 0.2 of it (`--win`, `--step`, `--frac`). Before, 100 kb, 20 kb and 0.5.
+- `msreads` defaults to `--win` 50 kb, `--step` 10 kb and `--frac` 0.2. Before, 100 kb, 20 kb and 0.5.
 - `out.msfix.tsv` gives the component of each low-confidence stretch and its `left` and `right` in the loci table, and also lists those next to a gap (status `gap`). Before, it gave only the `contig` and left those out.
 
 ### Fixed
@@ -75,7 +99,7 @@ Main work of this branch (v0.1.3 to v0.2): `collapse` gains CTG mode, which coll
 
 ### Changed
 
-- `collapse`, `gapfill` and `bubble` keep at most `--max_paths` paths per bubble, by default (`auto`) two per sample of the graph and at least 20. Before, `gapfill` and `bubble` always kept 20, whatever the number of samples.
+- `collapse`, `gapfill` and `bubble` keep at most `--max_paths` paths per bubble, by default (`auto`) two per sample of the graph and at least 20. Before, `gapfill` and `bubble` always kept 20.
 
 ### Fixed
 

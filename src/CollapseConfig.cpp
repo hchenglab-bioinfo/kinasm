@@ -161,7 +161,7 @@ CollapseConfig parse_collapse_config(const std::string& filename) {
         if (!inserted) {
             config_error(
                 "row", filename, line_no,
-                "duplicate sample name (first at line " + std::to_string(it->second) + "; ':', ';', '-' and '+' count as '_')",
+                "duplicate sample name (first at line " + std::to_string(it->second) + "; ':', ';', ',', '-' and '+' count as '_')",
                 raw_sample
             );
         }

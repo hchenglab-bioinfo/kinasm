@@ -210,8 +210,10 @@ public:
         uint32_t preferred_source{UINT32_MAX};
         const std::unordered_set<uint32_t>* source_scope{nullptr};
         const std::unordered_map<uint64_t, std::vector<uint32_t>>* transition_sources{nullptr}; // oriented P-path edge -> source IDs
-        const std::vector<uint8_t>* soft_blocked{nullptr};  // dense bit flags indexed by node
-        uint8_t soft_block_mask{1};
+        const std::vector<uint8_t>* soft_blocked{nullptr};  // dense flags indexed by node
+        uint8_t soft_block_flags{1};  // a node whose flags equal these is tried last
+        const std::vector<uint8_t>* allowed_sources{nullptr};  // dense flags indexed by source ID
+        uint8_t allowed_flags{0};  // a link is walked only when one of its sources has one of these flags
         uint32_t max_depth{4096};
         uint64_t max_bp{UINT64_MAX}, max_states{1000000};
         bool skip_complement{false};

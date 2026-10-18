@@ -10,6 +10,8 @@ The main pipeline:
 4. `msfix` brings these co-assemblies into the graph.
 5. `gapfill` fills the contig gaps and writes the final haplotypes.
 
+For a family with trio-binned children, run `collapse` with `--repeat_mask 0,0,0`, skip `msreads` and `msfix`, and run `gapfill --trio PAT,MAT --full_phase CHILD` on `out.iter3.collapse.gfa`, with the sample names of the input table.
+
 `collapse` also writes coordinate maps between the input contigs and the merged graph. Use them with `liftover` to move BED intervals, or with `mapq_boost` to fix the MAPQ of reads aligned to a diploid genome.
 
 ## Installation
@@ -59,7 +61,7 @@ The merged graph is `out.iter3.collapse.gfa`, from the last of three rounds. The
 liftasm msreads -t 16 -g out.iter3.collapse.gfa -i samples.ctg.tsv -m out.*.map
 ```
 
-`out.msreads.loci.tsv` lists the regions. `out.msreads.reads.tsv` lists the reads of each region that needs re-assembly, from all samples (columns `locus`, `sample`, `read`). A region where some sample already has a complete copy needs no reads. If no region is found, skip to step 5 and use `out.iter3.collapse.gfa`.
+`out.msreads.loci.tsv` lists the regions. `out.msreads.reads.tsv` lists the reads of each region that needs re-assembly, from all samples (columns `locus`, `sample`, `read`). A region where some sample already has a complete copy needs no reads. If no region is found, still run `msfix` (step 4) with a `coasm.tsv` that has only its header line.
 
 ### 3. Co-assemble each region
 
@@ -69,7 +71,7 @@ Assemble the reads of each region from all samples together, and list the hap1 a
 mkdir -p coasm && printf "locus\tctg1\tctg2\n" > coasm.tsv
 for L in $(awk -F'\t' 'NR > 1 { print $1 }' out.msreads.reads.tsv | sort -nu); do
     awk -F'\t' -v L=$L 'NR > 1 && $1 == L { print $3 }' out.msreads.reads.tsv > coasm/locus$L.names
-    seqkit grep -f coasm/locus$L.names blood.hifi.fq.gz heart.hifi.fq.gz -o coasm/locus$L.fq.gz
+    seqkit grep -f coasm/locus$L.names blood.reads.fq.gz heart.reads.fq.gz -o coasm/locus$L.fq.gz
     hifiasm -t 16 -o coasm/locus$L coasm/locus$L.fq.gz
     printf "%s\t%s\t%s\n" $L $PWD/coasm/locus$L.bp.hap1.p_ctg.gfa $PWD/coasm/locus$L.bp.hap2.p_ctg.gfa >> coasm.tsv
 done
@@ -81,7 +83,7 @@ done
 liftasm msfix -t 16 -g out.iter3.collapse.gfa -l out.msreads.loci.tsv -a coasm.tsv
 ```
 
-`msfix` replaces each low-confidence stretch with the haplotype of a complete sample, or else with a co-assembled contig, and writes the patched graph `out.msfix.gfa`. If you changed `--min_contig`, `--haploid_overlap` or `--haploid_dup` in `msreads`, give `msfix` the same values.
+`msfix` replaces each low-confidence stretch with the haplotype of a complete sample, or else with a co-assembled contig, and writes the patched graph `out.msfix.gfa`. If you changed `--min_contig`, `--haploid_overlap`, `--haploid_dup` or `--misplaced_overlap` in `msreads`, give `msfix` the same values, and `gapfill` the same `--min_contig`.
 
 ### 5. Fill the gaps
 
@@ -104,11 +106,22 @@ The main outputs:
 | `sample` | Sample name, unique in the table. |
 | `utg` | The sample's `p_utg` GFA. |
 | `ctg1`, `ctg2` | The sample's hap1 and hap2 `p_ctg` GFAs. |
-| `vcf` | Optional: a VCF of the sample's variants, added to its graph. Use `.` for a sample without one. |
+| `vcf` | Optional, CTG mode only: a VCF of the sample's variants, added to its graph. Use `.` for a sample without one. |
 
 With `sample` and `utg` only, `collapse` runs in UTG mode. With `ctg1` and `ctg2` as well, it runs in CTG mode, which the main pipeline needs.
 
 ## Other uses
+
+### Families with trio-binned children
+
+Collapse the family with `--repeat_mask 0,0,0`, then run `gapfill` directly, with the sample names of the input table:
+
+```bash
+liftasm collapse -t 16 -i family.tsv --repeat_mask 0,0,0
+liftasm gapfill -t 16 -g out.iter3.collapse.gfa --trio PAT,MAT --full_phase CHILD
+```
+
+With `--trio`, `gapfill` writes no `out.primary.*` files.
 
 ### Collapse `p_utg` graphs only
 
@@ -133,15 +146,7 @@ liftasm deoverlap -t 16 -g blood.p_utg.gfa -n blood
 `liftover` moves BED intervals through one or more `.map` files, for example between the input contigs and the merged graph:
 
 ```bash
-liftasm liftover -t 8 -m out.iter1.collapse.map out.iter2.collapse.map out.iter3.collapse.map -b regions.bed -o regions.lifted.bed
-```
-
-To reach another assembly or a reference, align to it with minimap2 `-c` and convert the PAF with `file2map`. The two sides must not use the same sequence names.
-
-```bash
-minimap2 -cx asm5 --secondary=no -o aln.paf reference.fa assembly.fa
-liftasm file2map -i aln.paf -o aln.paf.map
-liftasm liftover -t 8 -m graph.map aln.paf.map --paf aln.paf -b regions.bed -o regions.reference.bed
+liftasm liftover -t 8 -m out.*.map -b regions.bed -o regions.lifted.bed
 ```
 
 ### Fix MAPQ with `mapq_boost`

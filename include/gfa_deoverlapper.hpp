@@ -366,6 +366,7 @@ private:
     const SegReplace::Expander& expander_;
 
     std::vector<uint32_t> active_degree_;
+    std::vector<std::vector<uint32_t>> input_sample_ids_;
     std::unordered_map<SegReplace::Seg, PieceQuery_, SegReplace::U128Hash, SegReplace::U128Eq> pieces_;
     std::unordered_set<uint64_t> seen_edges_;
 
@@ -379,6 +380,7 @@ private:
     void build_piece_queries_();
     void sanitize_local_replacements_();
     void preserve_isolated_identity_nodes_();
+    void take_input_sample_ids_();
     void emit_isolated_expanded_nodes_();
     void rewire_existing_edges_();
     void replace_graph_edges_();

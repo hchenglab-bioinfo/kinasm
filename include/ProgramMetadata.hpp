@@ -8,8 +8,8 @@ namespace program {
 
 inline constexpr const char* name        = "liftasm";
 inline constexpr const char* description = "Merge the hifiasm graphs of several samples of one individual and fill the gaps in their contigs.";
-inline constexpr const char* version     = "0.2-r43";
-inline constexpr const char* build_date  = "2026/10/14";
+inline constexpr const char* version     = "0.2-r44";
+inline constexpr const char* build_date  = "2026/10/18";
 inline constexpr const char* author      = "Zezhen Du";
 inline constexpr const char* email       = "dzz0539@gmail.com or zezhen.du@yale.edu";
 

@@ -120,6 +120,7 @@ protected:
         bool eligible{true};  // long enough for gapfill
         bool redundant{false};  // covered by a selected gap
         int32_t relocation{-1};  // relocation record id
+        uint8_t trio_parent{0};  // trio parent of its sequence (1 father, 2 mother, 0 none), the only parent it is filled from
         std::vector<Vertex> vertices;  // oriented path nodes
         std::vector<std::pair<Vertex, uint32_t>> vertex_index;  // oriented vertex -> its index on the path, sorted
         std::vector<uint32_t> bubble_positions;  // bubble node positions
@@ -167,7 +168,7 @@ protected:
             PENDING,             // not selected yet
             KEPT,                // selected
             NO_PATH,             // no bounded source-to-sink graph walk
-            PAIR_CONFLICT,       // incomplete full-phase reciprocal pair
+            PAIR_CONFLICT,       // incomplete part-phase reciprocal pair
             USED_END,            // left/right end already used
             COORDINATE_CONFLICT, // overlaps an already selected connection
             CYCLE                // would create a loop
@@ -180,9 +181,10 @@ protected:
         bool target_overlaps{false};  // whether the target contigs overlap in the graph
         bool homolog_span{false};
         bool coassembled{false};  // bridged by a co-assembled contig, which is taken only where no sample bridges
-        uint32_t phase_group{UINT32_MAX}; // reciprocal full-phase connections selected as one unit
+        bool over_limits{false};  // cuts more than --max_discard or fills more than --max_gap: compared against, never taken
+        uint32_t phase_group{UINT32_MAX}; // reciprocal part-phase connections selected as one unit
         uint32_t phase_locus{UINT32_MAX}; // alternative straight/cross units for one overlapping diploid gap
-        uint8_t walk_hap{0}; // output haplotype track after full-phase exchanges
+        uint8_t walk_hap{0}; // output haplotype track after part-phase exchanges
         std::shared_ptr<FillPath> fill; // final node-level gap sequence
         double phase_score{0.5}; // haplotype support
         Status status{PENDING}; // selection result
@@ -191,7 +193,7 @@ protected:
     // Candidate search result produced independently for one sample/thread.
     struct CandidateBatch {
         std::vector<Candidate> candidates; // within-haplotype gap candidates from one sample
-        std::vector<Candidate> phase_edges; // cross-haplotype assignment evidence for full-phase samples
+        std::vector<Candidate> phase_edges; // cross-haplotype assignment evidence for part-phase samples
         uint64_t tested{0}; // pairs tested
         uint64_t low_support{0}; // not enough shared bp
         uint64_t wrong_group{0}; // wrong sample/component/layout
@@ -208,11 +210,9 @@ protected:
     };
 
     struct RelocationRecord {
-        std::string sample, source, side, status, relocated_contig, target_backbone, strand;
+        std::string sample, source, side, status, relocated_contig, target_backbone;
         uint8_t hap{0};
         uint32_t source_component{UINT32_MAX}, target_component{UINT32_MAX};
-        uint64_t target_beg{0}, target_end{0};
-        double probability{0.0};
         bool used_for_gap{false};
     };
 
@@ -254,7 +254,9 @@ protected:
     } mm2_;
 
     std::vector<uint8_t> bubble_nodes_;
-    std::unordered_set<std::string> full_phase_;  // Samples are assembled with Hi-C, Pore-C or trio-binning, and the contigs are fully phased within a single ctg.
+    std::unordered_set<std::string> full_phase_;  // samples phased along the whole genome (--full_phase), e.g. trio-binned
+    std::unordered_set<std::string> part_phase_;  // samples phased within each contig (--part_phase): Hi-C or Pore-C
+    std::vector<uint8_t> source_parents_;  // source id -> trio parent of the haplotype: 1 father, 2 mother, 0 none
     std::unordered_map<std::string, uint32_t> source_ids_;  // source_ids_["HG002.hap1"] = 0; source_ids_["HG002.hap2"] = 1;
     std::unordered_set<uint32_t> source_scope_;
     std::unordered_map<uint64_t, std::vector<uint32_t>> source_transitions_; // oriented P-path edge -> source IDs
@@ -277,9 +279,10 @@ protected:
     void index_bubble_nodes_(const std::vector<GfaBubble::Bubble>& bubbles);
     void build_fragments_();
     void build_graph_order_();
-    void move_haploid_contigs_();
+    void move_misplaced_contigs_();
     std::pair<size_t, size_t> remove_duplicate_copies_(size_t first, size_t last, uint32_t to_id);
     void index_source_transitions_();
+    void assign_trio_parents_();
     static bool parse_path_name_(const std::string& name, std::string& sample, uint8_t& hap);
     void rebuild_fragment_index_(Fragment& fragment) const;
     size_t lay_contigs_on_backbones_(std::vector<LayoutContig>& contigs);
@@ -293,7 +296,7 @@ protected:
     OverlapSupport overlap_support_(const Fragment& a, const Fragment& b, const PathOverlap& overlap) const;
     bool homolog_spans_(uint32_t left, uint32_t right, const OverlapIndex& overlaps) const;
     static double raw_phase_score_(const Candidate& candidate);
-    void group_full_phase_candidates_(std::vector<Candidate>& candidates, const std::vector<Candidate>& phase_edges) const;
+    void group_part_phase_candidates_(std::vector<Candidate>& candidates, const std::vector<Candidate>& phase_edges) const;
 
     // ================================================= Candidate selection =================================================
     std::vector<Candidate> select_and_walk_(std::vector<Candidate>& candidates);
@@ -304,7 +307,7 @@ protected:
     // ================================================= Node-level gap filling =================================================
     size_t resolve_fill_paths_(std::vector<Candidate>& candidates, std::vector<size_t>& selected) const;
     size_t resolve_sample_fill_paths_(std::vector<Candidate>& candidates, const std::vector<size_t>& selected, size_t begin, size_t end, const std::vector<uint32_t>& sample_fragments) const;
-    bool resolve_fill_path_(Candidate& candidate, const std::vector<uint8_t>& soft_blocked, uint8_t soft_block_mask) const;
+    bool resolve_fill_path_(Candidate& candidate, const std::vector<uint8_t>& soft_blocked, uint8_t soft_block_flags) const;
 
     // ================================================= Misassembly detection and relocation =================================================
     void mark_used_relocations_(const std::vector<Candidate>& selected);

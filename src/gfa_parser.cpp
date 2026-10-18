@@ -250,7 +250,7 @@ void GfaGraph::load_from_GFA(
         const uint32_t group = duplicate_groups.empty() ? file_id : duplicate_groups[file_id];
         const auto [group_it, prefix_inserted] = namespace_groups.emplace(namespace_name, group);
         if (namespace_all && !prefix_inserted && group_it->second != group) {
-            error_stream() << "Two sample names give the same node name prefix after replacing ':', ';', '-' and '+' with '_': '" << namespace_name << "'\n";
+            error_stream() << "Two sample names give the same node name prefix after replacing ':', ';', ',', '-' and '+' with '_': '" << namespace_name << "'\n";
             std::exit(1);
         }
 

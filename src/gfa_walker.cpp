@@ -1025,7 +1025,7 @@ GfaSourceWalker::Result GfaSourceWalker::walk(
     if (!sink_distance.count(source)) return result;
 
     // The DFS is deterministic. Dynamic SN support and soft blocking only order branches;
-    // every reachable branch remains available for backtracking.
+    // every reachable branch remains available for backtracking, except links with no allowed source.
     std::vector<double> source_weight(graph_.sample_names().size(), 0.0);
     std::vector<Vertex> path{source};
     std::unordered_set<NodeId> path_segments{source.node()};
@@ -1090,9 +1090,11 @@ GfaSourceWalker::Result GfaSourceWalker::walk(
                 candidate.added_bp = added;
                 candidate.blocked = next != sink && options.soft_blocked &&
                     segment < options.soft_blocked->size() &&
-                    ((*options.soft_blocked)[segment] & options.soft_block_mask);
+                    (*options.soft_blocked)[segment] == options.soft_block_flags;
 
                 candidate.sources = transition_sources(graph_, frame.vertex, next, options);
+                if (options.allowed_sources && std::none_of(candidate.sources.begin(), candidate.sources.end(),
+                        [&](uint32_t sample) { return (*options.allowed_sources)[sample] & options.allowed_flags; })) continue;
                 candidate.supported = !candidate.sources.empty();
                 for (uint32_t sample : candidate.sources) {
                     if (sample >= source_weight.size()) continue;

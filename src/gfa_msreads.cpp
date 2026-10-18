@@ -24,6 +24,7 @@ GapfillOpts gapfill_options(const MsReadsOpts& options) {
     base.min_contig = options.min_contig;
     base.haploid_overlap = options.haploid_overlap;
     base.haploid_dup = options.haploid_dup;
+    base.misplaced_overlap = options.misplaced_overlap;
     base.threads = options.threads;
     return base;
 }
@@ -148,7 +149,7 @@ void GfaMsReads::find_loci_() {
     // ------------------------------------------ 1. Prepare Layout Information ------------------------------------------
     build_fragments_();  // Build the list of fragments, functions from GfaGapfill
     build_graph_order_();  // Build the order of the graph, functions from GfaGapfill
-    move_haploid_contigs_();  // Move each haploid chromosome split over two haplotypes onto one, functions from GfaGapfill
+    move_misplaced_contigs_();  // Move the misplaced contigs onto their haplotype, functions from GfaGapfill
     samples_ = options_.input.sampleNames;
     for (uint32_t i = 0; i < fragments_.size(); ++i) fragment_of_.emplace(paths_[fragments_[i].path_id].name, i);
 
@@ -619,7 +620,7 @@ void GfaMsReads::place_haplotypes_() {
 
 
 // ================================================= Reads =================================================
-// The P line name of a contig named in the collapse maps or node names, which keep its name from before the haploid move
+// The P line name of a contig named in the collapse maps or node names, which keep its name from before it moved onto the other haplotype
 const std::string& GfaMsReads::find_path_name_(const std::string& contig) const {
     const auto found = moved_names_.find(contig);
     return found == moved_names_.end() ? contig : found->second;

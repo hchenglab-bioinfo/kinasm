@@ -15,7 +15,7 @@
  *                                           MISASSEMBLY READS START
  * ================================================================================================================= */
 // Extracts, for every sample, the reads of low-confidence loci of the final collapsed graph.
-//   1.    Loci: Gap and low-confidence windows between the contigs of one haplotype, once each haploid chromosome split over two haplotypes is moved onto one (--haploid_overlap); no low-confidence window is kept where a gap lies.
+//   1.    Loci: Gap and low-confidence windows between the contigs of one haplotype, once each haploid chromosome split over two haplotypes is moved onto one (--haploid_overlap) and each contig on the wrong haplotype onto the other (--misplaced_overlap); no low-confidence window is kept where a gap lies.
 //   2. Anchors: On each side of a locus, the nearest node shared by all haplotypes of the component that its own contig walks, else the nearest on the layout; a sample is complete when each of its haplotypes walks both on one contig that msfix can walk over every stretch, and a locus with none reaches --flank bp further out for its reads.
 //   3.   Reads: All of the reads which are located in the gap/low-confidence region, for the loci no sample is complete in.
 class GfaMsReads : public GfaGapfill {

@@ -16,7 +16,7 @@ namespace gfa_name_check {
 
 inline std::string normalize_name(std::string name) {
     for (char& c : name) {
-        if (c == ':' || c == ';' || c == '-' || c == '+') c = '_';
+        if (c == ':' || c == ';' || c == ',' || c == '-' || c == '+') c = '_';
     }
     return name;
 }
@@ -164,7 +164,7 @@ public:
         if (!renames_nodes()) return;
 
         log_stream() << "Renaming nodes ...\n";
-        print_one_log_("Changed ':', ';', '-' and '+' to '_' in node names", stats_.invalid_reserved_total, stats_.invalid_reserved_examples);
+        print_one_log_("Changed ':', ';', ',', '-' and '+' to '_' in node names", stats_.invalid_reserved_total, stats_.invalid_reserved_examples);
         print_one_log_("Changed a trailing '+' or '-' to '_' in node names", stats_.trailing_sign_total, stats_.trailing_sign_examples);
         print_one_log_("Added a number suffix to duplicate node names", stats_.duplicate_total, stats_.duplicate_examples);
         print_one_log_("Added the sample name in front of node names", stats_.namespace_total, stats_.namespace_examples);
@@ -181,7 +181,7 @@ private:
 
 private:
     static bool contains_reserved_chars_(const std::string& s) {
-        return s.find_first_of(":;-+") != std::string::npos;
+        return s.find_first_of(":;,-+") != std::string::npos;
     }
 
     static bool is_valid_coord_name_(const std::string& name) {

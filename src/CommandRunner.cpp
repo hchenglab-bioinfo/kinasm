@@ -288,6 +288,7 @@ void run_gapfill(int argc, char** argv, const std::string& command_line)
         const GfaBubble::GfaBubbleFinder& finder,
         const GfaGapfill::PrimaryPaths& paths
     ) {
+        if (!cfg.gapfill.trio.empty()) return;
         for (uint8_t hap = 0; hap < 2; ++hap) {
             const std::string prefix = cfg.gapfill.prefix + ".primary.hap"
                 + std::to_string(hap + 1) + ".gapfill";

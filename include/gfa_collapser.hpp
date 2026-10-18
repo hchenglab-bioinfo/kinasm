@@ -100,9 +100,10 @@ private:
      * @brief Extend from a starting vertex to build a linear chain (unitig).
      *
      *   - each internal node has indegree = 1 and outdegree = 1
-     *   - extension stops when branching or dead-end is encountered
+     *   - extension stops when branching or dead-end is encountered, or where a P line ends
      *
      * @param start          starting vertex ID
+     * @param path_end       1 at each vertex where a P line ends: its last step, and its first step flipped
      * @param chain          output vector of vertex IDs forming the chain
      * @param edge_idx_seq   output indices of arcs used in the chain
      *
@@ -110,6 +111,7 @@ private:
      */
     bool try_build_chain_(
         Vertex start,
+        const std::vector<uint8_t>& path_end,
         std::vector<Vertex>& chain,
         std::vector<size_t>& edge_idx_seq
     );

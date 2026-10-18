@@ -15,33 +15,6 @@
 #include <string>
 #include <vector>
 
-static inline void parse_repeat_mask_(const char* s, CollapseOpts& opt) {
-    unsigned a = 0, b = 0, c = 0;
-    char extra = 0;
-
-    if (!s || std::sscanf(s, "%u,%u,%u%c", &a, &b, &c, &extra) != 3) {
-        error_stream() << "--repeat_mask expects MIN_LEN,MAX_PERIOD,MAX_MISMATCH, e.g. --repeat_mask 24,12,2\n";
-        std::exit(1);
-    }
-
-    opt.repeat_mask_min_len = std::max(0u, a);
-    opt.repeat_mask_max_period = std::max(0u, b);
-    opt.repeat_mask_max_mismatch = std::max(0u, c);
-}
-
-static inline void parse_abnormal_cut_(const char* arg, CollapseOpts& opt) {
-    std::string s(arg ? arg : "");
-    const size_t p = s.find(',');
-
-    if (p == std::string::npos) {
-        error_stream() << "invalid --abnormal_cut, expected LEN,COUNT, got: " << s << "\n";
-        std::exit(1);
-    }
-
-    opt.abnormal_cut_len = std::max<uint32_t>(0, static_cast<uint32_t>(std::stoul(s.substr(0, p))));
-    opt.abnormal_cut_count = std::max<uint32_t>(0, static_cast<uint32_t>(std::stoul(s.substr(p + 1))));
-}
-
 static inline bool is_flag_(const char* s) { return s && s[0] == '-'; }
 
 static inline std::string trim_copy_(const std::string& s) {
@@ -69,6 +42,28 @@ static inline std::string join_size_arg_(const char* arg, int argc, char** argv,
         ++optind;
     }
     return s;
+}
+
+// A number option value read by convert (std::stoi, std::stod, ...); a value that is not exactly one number stops with an error
+template <typename T, typename Convert>
+static inline T parse_number_arg_(const char* arg, const char* opt_name, const char* expected, Convert convert) {
+    const std::string s = trim_copy_(arg ? arg : "");
+    size_t used = 0;
+    T value{};
+    try { value = convert(s, &used); } catch (...) { used = 0; }
+    if (s.empty() || used != s.size()) {
+        error_stream() << "invalid " << opt_name << ", expected " << expected << ", got: " << s << "\n";
+        std::exit(1);
+    }
+    return value;
+}
+
+static inline int parse_int_arg_(const char* arg, const char* opt_name) {
+    return parse_number_arg_<int>(arg, opt_name, "integer", [](const std::string& s, size_t* used) { return std::stoi(s, used); });
+}
+
+static inline double parse_double_arg_(const char* arg, const char* opt_name) {
+    return parse_number_arg_<double>(arg, opt_name, "number", [](const std::string& s, size_t* used) { return std::stod(s, used); });
 }
 
 static inline uint64_t parse_size_arg_(const char* arg, const char* opt_name) {
@@ -156,6 +151,27 @@ static inline std::vector<uint32_t> parse_size_list_u32_(const std::string& s, c
     return out;
 }
 
+static inline void parse_repeat_mask_(const std::string& s, CollapseOpts& opt) {
+    const std::vector<uint32_t> values = parse_size_list_u32_(s, "--repeat_mask");
+    if (values.size() != 3) {
+        error_stream() << "--repeat_mask expects MIN_LEN,MAX_PERIOD,MAX_MISMATCH, e.g. --repeat_mask 24,6,2\n";
+        std::exit(1);
+    }
+    opt.repeat_mask_min_len = values[0];
+    opt.repeat_mask_max_period = values[1];
+    opt.repeat_mask_max_mismatch = values[2];
+}
+
+static inline void parse_abnormal_cut_(const std::string& s, CollapseOpts& opt) {
+    const std::vector<uint32_t> values = parse_size_list_u32_(s, "--abnormal_cut");
+    if (values.size() != 2) {
+        error_stream() << "invalid --abnormal_cut, expected LEN,COUNT, got: " << s << "\n";
+        std::exit(1);
+    }
+    opt.abnormal_cut_len = values[0];
+    opt.abnormal_cut_count = values[1];
+}
+
 static inline std::string format_size_arg_(uint64_t value) {
     if (value < 1000) return std::to_string(value);
 
@@ -194,19 +210,6 @@ static inline std::string join_sizes_(const std::vector<uint32_t>& xs) {
     return out;
 }
 
-static inline std::vector<int> parse_int_list_(const std::string& s) {
-    std::vector<int> out;
-    std::stringstream ss(s);
-    std::string tok;
-
-    while (std::getline(ss, tok, ',')) {
-        if (tok.empty()) continue;
-        out.push_back(std::stoi(tok));
-    }
-
-    return out;
-}
-
 static inline std::string join_ints_(const std::vector<int>& xs) {
     std::string out;
     for (size_t i = 0; i < xs.size(); ++i) {
@@ -216,50 +219,36 @@ static inline std::string join_ints_(const std::vector<int>& xs) {
     return out;
 }
 
-static inline std::vector<uint32_t> parse_uint32_list_(const std::string& s, const char* opt_name) {
-    std::vector<uint32_t> out;
-    std::stringstream ss(s);
-    std::string tok;
-
-    while (std::getline(ss, tok, ',')) {
-        tok = trim_copy_(tok);
-        if (tok.empty()) continue;
-
-        size_t used = 0;
-        unsigned long value = 0;
-        try {
-            value = std::stoul(tok, &used);
-        } catch (...) {
-            error_stream() << "invalid " << opt_name << ", expected comma-separated non-negative integers, got: " << s << "\n";
-            std::exit(1);
-        }
-        if (used != tok.size() || value > std::numeric_limits<uint32_t>::max()) {
-            error_stream() << "invalid " << opt_name << ", expected comma-separated non-negative integers, got: " << s << "\n";
-            std::exit(1);
-        }
-        out.push_back(static_cast<uint32_t>(value));
-    }
-
-    return out;
+// The value of a list option and the following non-option arguments, joined by commas, so a list may use commas or spaces
+static inline std::string read_list_arg_(const char* arg, int argc, char** argv, int& optind) {
+    std::string values = arg ? arg : "";
+    while (optind < argc && !is_flag_(argv[optind])) values += std::string(",") + argv[optind++];
+    return values;
 }
 
-static inline std::string join_uints_(const std::vector<uint32_t>& xs) {
-    std::string out;
-    for (size_t i = 0; i < xs.size(); ++i) {
-        if (i) out += ",";
-        out += std::to_string(xs[i]);
+// Add the names of a list option to names in their order, split at commas
+static inline void read_name_list_(const char* arg, int argc, char** argv, int& optind, std::vector<std::string>& names) {
+    std::stringstream list(read_list_arg_(arg, argc, argv, optind));
+    for (std::string name; std::getline(list, name, ',');) {
+        name = trim_copy_(name);
+        if (!name.empty()) names.push_back(name);
     }
-    return out;
 }
 
-static inline std::vector<double> parse_double_list_(const std::string& s) {
+// Add the samples of a list option to samples, sorted, each sample once
+static inline void parse_sample_list_(const char* arg, int argc, char** argv, int& optind, std::vector<std::string>& samples) {
+    read_name_list_(arg, argc, argv, optind, samples);
+    std::sort(samples.begin(), samples.end());
+    samples.erase(std::unique(samples.begin(), samples.end()), samples.end());
+}
+
+static inline std::vector<double> parse_double_list_(const std::string& s, const char* opt_name) {
     std::vector<double> out;
     std::stringstream ss(s);
     std::string tok;
 
     while (std::getline(ss, tok, ',')) {
-        if (tok.empty()) continue;
-        out.push_back(std::stod(tok));
+        if (!trim_copy_(tok).empty()) out.push_back(parse_double_arg_(tok.c_str(), opt_name));
     }
 
     return out;

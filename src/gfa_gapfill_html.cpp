@@ -120,7 +120,7 @@ td .dot{display:inline-block;width:7px;height:7px;margin-right:6px;border-radius
 #tooltip b{font-weight:600}
 #tooltip .t2{color:#c6ccd3}
 </style></head><body>
-<header><h1>Gap filling report<small>Each join links two neighbouring contigs of one sample through a bridge contig that spans the gap between them; the gap sequence is a walk through the graph.</small></h1><div class="kpis" id="kpis"></div></header>
+<header><h1>Gap filling report<small>Each join links two neighbouring contigs of one sample through a bridge contig that spans the gap between them; the gap sequence is a walk through the graph, or a copy of a phased bridge.</small></h1><div class="kpis" id="kpis"></div></header>
 <main><aside><div class="search"><input id="query" type="search" placeholder="Find a contig or sample" autocomplete="off"><span class="label">Components</span></div><div id="comps"></div></aside>
 <section id="view">
 <div class="vhead"><h2 id="title"></h2><span id="facts"></span><div class="tools"><label><input type="checkbox" id="showDrop"> Show rejected joins</label><button class="btn" id="reset" type="button">Reset zoom</button><button class="btn" id="export" type="button">Download SVG</button></div></div>
@@ -156,7 +156,7 @@ for(const n of N){
 }
 E.forEach((e,i)=>{
   const l=byId.get(e.l),r=byId.get(e.r);
-  e.i=i;e.track=l.s+' hap'+l.h+(r.h!==l.h?'→'+r.h:'');  // a full-phase join may cross to the other haplotype
+  e.i=i;e.track=l.s+' hap'+l.h+(r.h!==l.h?'→'+r.h:'');  // a part-phase join may cross to the other haplotype
   comps.get(e.c).joins.push(e);
 });
 for(const c of comps.values()){
@@ -228,7 +228,7 @@ function bindTooltip(el,html){
   };
   el.onmouseleave=()=>{tip.style.display='none'};
 }
-const describeContig=n=>`<b>${escapeHtml(n.n)}</b><br><span class="t2">${isCoassembly(n.s)?'co-assembly':escapeHtml(n.s)} hap${n.h} · ${formatLength(n.b)}${n.rv?' · reverse strand':''}${n.rl?' · relay of two co-assembled contigs':''}</span><br>Layout ${formatLength(n.x)} – ${formatLength(n.x+n.b)}<br><span class="t2">${escapeHtml(n.a)} … ${escapeHtml(n.z)}</span>`;
+const describeContig=n=>`<b>${escapeHtml(n.n)}</b><br><span class="t2">${isCoassembly(n.s)?'co-assembly':escapeHtml(n.s)} hap${n.h} · ${formatLength(n.b)}${n.rv?' · reverse strand':''}</span><br>Layout ${formatLength(n.x)} – ${formatLength(n.x+n.b)}<br><span class="t2">${escapeHtml(n.a)} … ${escapeHtml(n.z)}</span>`;
 const describeJoin=e=>`<b>${STATUS[e.st][0]}</b> · ${escapeHtml(e.track)}<br>${escapeHtml(byId.get(e.l).n)} → ${escapeHtml(byId.get(e.r).n)}<br><span class="t2">bridge ${escapeHtml(byId.get(e.b).n)}</span><br>Gap ${formatGap(e)} · filled ${e.wl?formatLength(e.wrc-e.wlc):'none'}`;
 
 // ------ Track plot ------
@@ -264,7 +264,7 @@ function drawPlot(){
     const x0=X(n.x),x1=Math.max(X(n.x+n.b),x0+1),y=Y(n);
     if(x1<LABEL||x0>W)continue;
     const [fill,line]=COLOR[isCoassembly(n.s)?0:n.h],hit=q&&n.n.toLowerCase().includes(q);
-    const shape=addSvg('path',{d:outlineContig(x0,x1,y,n.rv),fill,stroke:hit?INK:line,'stroke-width':hit?1.6:.8,'stroke-dasharray':n.rl?'1 2':'none',opacity:dim(n)},g);
+    const shape=addSvg('path',{d:outlineContig(x0,x1,y,n.rv),fill,stroke:hit?INK:line,'stroke-width':hit?1.6:.8,opacity:dim(n)},g);
     bindTooltip(shape,()=>describeContig(n));
     shape.onclick=ev=>{
       const e=c.joins.find(e=>(e.l===n.i||e.r===n.i||e.b===n.i)&&(e.st==='kept'||state.showDrop));
@@ -345,12 +345,11 @@ function markRows(){document.querySelectorAll('#rows tr').forEach(tr=>tr.classLi
 // ------ Header and component list ------
 function drawKpis(){
   const samples=new Set(N.filter(n=>!isCoassembly(n.s)).map(n=>n.s)).size,kept=E.filter(e=>e.st==='kept').length;
-  const kpi=[['Samples',samples],['Components',comps.size],['Contigs',N.filter(n=>!n.rl).length],['Joins tested',E.length],['Gaps filled',kept],['Rejected',E.length-kept]];
+  const kpi=[['Samples',samples],['Components',comps.size],['Contigs',N.length],['Joins tested',E.length],['Gaps filled',kept],['Rejected',E.length-kept]];
   $('kpis').innerHTML=kpi.map(([name,v])=>`<div class="kpi"><b>${formatCount(v)}</b><span>${name}</span></div>`).join('');
-  const swatch=(fill,line,dash)=>`<svg width="22" height="10"><path d="${outlineContig(1,21,5,false)}" fill="${fill}" stroke="${line}" stroke-width=".8" stroke-dasharray="${dash}"/></svg>`;
+  const swatch=(fill,line)=>`<svg width="22" height="10"><path d="${outlineContig(1,21,5,false)}" fill="${fill}" stroke="${line}" stroke-width=".8"/></svg>`;
   const link=(color,dash)=>`<svg width="22" height="10"><path d="M1,5H21" stroke="${color}" stroke-width="1.5" stroke-dasharray="${dash}"/></svg>`;
-  $('legend').innerHTML=`<span>${swatch(...COLOR[1],'none')}hap1 contig</span><span>${swatch(...COLOR[2],'none')}hap2 contig</span><span>${swatch(...COLOR[0],'none')}co-assembly</span>`+
-    (N.some(n=>n.rl)?`<span>${swatch(...COLOR[0],'1 2')}relay of two co-assembled contigs</span>`:'')+
+  $('legend').innerHTML=`<span>${swatch(...COLOR[1])}hap1 contig</span><span>${swatch(...COLOR[2])}hap2 contig</span><span>${swatch(...COLOR[0])}co-assembly</span>`+
     `<span>${link(KEPT,'none')}filled join, via the bridge</span><span>${link(DROP,'4 3')}rejected join</span><span>arrow: contig direction</span>`;
 }
 function drawList(){
@@ -358,7 +357,7 @@ function drawList(){
   $('comps').replaceChildren(...order.filter(c=>!q||c.contigs.some(n=>n.n.toLowerCase().includes(q)||n.s.toLowerCase().includes(q))).map(c=>{
     const el=document.createElement('button'),total=Math.max(1,c.joins.length);
     el.type='button';el.className='comp'+(c===state.comp?' on':'')+(c.joins.length?'':' none');
-    el.innerHTML=`<span class="name">Component ${c.id}</span><span class="meta">${formatLength(c.bb)}</span><span class="meta" style="text-align:left">${c.joins.length?c.kept+' of '+c.joins.length+' joins filled':'no joins'}</span><span class="meta">${c.contigs.filter(n=>!n.rl).length} contigs</span><span class="bar"><i style="width:${c.kept/total*100}%"></i><s style="width:${(c.joins.length-c.kept)/total*100}%"></s></span>`;
+    el.innerHTML=`<span class="name">Component ${c.id}</span><span class="meta">${formatLength(c.bb)}</span><span class="meta" style="text-align:left">${c.joins.length?c.kept+' of '+c.joins.length+' joins filled':'no joins'}</span><span class="meta">${c.contigs.length} contigs</span><span class="bar"><i style="width:${c.kept/total*100}%"></i><s style="width:${(c.joins.length-c.kept)/total*100}%"></s></span>`;
     el.onclick=()=>{state.sel=null;showComp(c,c.lo,c.hi)};
     return el;
   }));
@@ -366,7 +365,7 @@ function drawList(){
 function drawAll(){
   const c=state.comp;
   $('title').textContent='Component '+c.id;
-  $('facts').textContent=`${formatLength(c.bb)} backbone · ${c.contigs.filter(n=>!n.rl).length} contigs · ${c.samples} samples · ${c.joins.length?c.kept+' of '+c.joins.length+' joins filled':'no joins'}`;
+  $('facts').textContent=`${formatLength(c.bb)} backbone · ${c.contigs.length} contigs · ${c.samples} samples · ${c.joins.length?c.kept+' of '+c.joins.length+' joins filled':'no joins'}`;
   drawList();drawPlot();drawMini();drawDetail();drawTable();
 }
 
@@ -464,8 +463,7 @@ void GfaGapfill::write_html_(const std::vector<Candidate>& candidates) const {
             fragment.layout_start, fragment.reverse,
             paths_[fragment.path_id].name, fragment.sample,
             vertex_name(fragment.vertices.front()),
-            vertex_name(fragment.vertices.back()),
-            is_coassembly_relay(paths_[fragment.path_id].name)
+            vertex_name(fragment.vertices.back())
         });
     }
 
@@ -534,8 +532,7 @@ void gapfill_html::save(
              << ",n:" << json_string(contig.name)
              << ",s:" << json_string(contig.sample)
              << ",a:" << json_string(contig.first_vertex)
-             << ",z:" << json_string(contig.last_vertex)
-             << ",rl:" << (contig.relay ? 1 : 0) << "}";
+             << ",z:" << json_string(contig.last_vertex) << "}";
         out.save(line.str());
     }
     out.save("];\nconst E=[");
