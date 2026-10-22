@@ -2,6 +2,12 @@
 
 Main work of this branch (v0.1.3 to v0.2): `collapse` gains CTG mode, which collapses the hap1/hap2 contigs of every sample into one graph. `msreads` then extracts the reads of the low-confidence and gap regions, the user co-assembles them, `msfix` brings the co-assemblies into the graph, and `gapfill` fills the contig gaps.
 
+## v0.2-r45 (2026-10-22)
+
+### Changed
+
+- `gapfill --max_gap` and `--max_discard` default to 2 Mb and 200 kb. Before, 5 Mb and 500 kb.
+
 ## v0.2-r44 (2026-10-18)
 
 ### Added

@@ -173,8 +173,8 @@ The phase options take sample names (the `sample` column of the `collapse` input
 | `--ctg_side INT` `[2Mb]` | Relocated contig ends may also go to contig stretches longer than this that a component backbone misses; `0` disables. |
 | `--min_mapq INT` `[30]` | Minimum mapping quality in relocation and deduplication alignments. |
 | `--min_contig INT` `[1Mb]` | Shortest contig considered as evidence; shorter ones stay out of the primary haplotypes. |
-| `--max_gap INT` `[5Mb]` | Largest graph gap eligible for filling. |
-| `--max_discard INT` `[500kb]` | Maximum sequence discarded from either target contig. |
+| `--max_gap INT` `[2Mb]` | Largest graph gap eligible for filling. |
+| `--max_discard INT` `[200kb]` | Maximum sequence discarded from either target contig. |
 | `--max_overlap FLOAT` `[0.1]` | Largest allowed overlap between the two target contigs. |
 | `--min_shared INT` `[1Mb]` | Sequence of shared nodes a bridging contig needs with each target contig. |
 | `--span_sim FLOAT` `[0.7]` | Prefer joins that the sample's other haplotype spans with this shared-node similarity to each side. |

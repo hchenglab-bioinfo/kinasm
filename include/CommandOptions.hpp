@@ -189,8 +189,8 @@ struct GapfillOpts {
 
     // gap detection, selection, and replacement
     uint64_t min_contig = 1'000'000;
-    uint64_t max_gap = 5'000'000;
-    uint64_t max_discard = 500'000;
+    uint64_t max_gap = 2'000'000;
+    uint64_t max_discard = 200'000;
     double max_overlap = 0.1;
     uint64_t min_shared = 1'000'000;
     double span_sim = 0.7;
