@@ -16,7 +16,7 @@ public:
     GfaGapfillMosaic(
         const GfaGraph& graph,
         const std::vector<GfaBubble::Bubble>& bubbles,
-        const std::vector<GfaBubble::ReferencePath>& primary_paths,
+        const std::vector<GfaBubble::ReferencePath>& reference_paths,
         const std::vector<GfaBubble::MosaicSite>& mosaic_sites,
         uint64_t flank
     );
@@ -26,7 +26,7 @@ public:
 private:
     const GfaGraph& graph_;
     const std::vector<GfaBubble::Bubble>& bubbles_;
-    const std::vector<GfaBubble::ReferencePath>& primary_paths_;
+    const std::vector<GfaBubble::ReferencePath>& reference_paths_;
     const std::vector<GfaBubble::MosaicSite>& mosaic_sites_;
     uint64_t flank_{100'000};
 };

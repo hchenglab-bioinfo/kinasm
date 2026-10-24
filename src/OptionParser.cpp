@@ -141,22 +141,6 @@ static void validate_and_print(int argc, char** argv, AppConfig& cfg) {
                 "--max_cut_rounds must be >= 1"
             );
             ensure(
-                cfg.collapse.repeat_mask_min_len >= 0,
-                "--repeat_mask MIN_LEN must be >= 0"
-            );
-            ensure(
-                cfg.collapse.repeat_mask_max_period >= 0,
-                "--repeat_mask MAX_PERIOD must be >= 0"
-            );
-            ensure(
-                cfg.collapse.repeat_mask_max_period <= cfg.collapse.repeat_mask_min_len,
-                "--repeat_mask MAX_PERIOD should be <= MIN_LEN"
-            );
-            ensure(
-                cfg.collapse.repeat_mask_max_mismatch >= 0,
-                "--repeat_mask MAX_MISMATCH must be >= 0"
-            );
-            ensure(
                 cfg.collapse.repeat_norm_len >= 0,
                 "--repeat_norm_len must be >= 0"
             );
@@ -411,10 +395,22 @@ static void validate_and_print(int argc, char** argv, AppConfig& cfg) {
                 "--full_phase needs a child, a sample not in --trio"
             );
             ensure(
+                cfg.gapfill.vcf_coord == "gapfill" || cfg.gapfill.vcf_coord == "original",
+                "--vcf_coord must be gapfill or original"
+            );
+            ensure(
+                cfg.gapfill.vcf_coord == "gapfill" || cfg.gapfill.vcf_sample != "primary" || !cfg.gapfill.trio.empty(),
+                "--vcf_coord original is not for the primary, which exists only after gap filling: give --vcf_sample"
+            );
+            ensure(
                 std::none_of(cfg.gapfill.part_phase.begin(), cfg.gapfill.part_phase.end(), [&](const std::string& sample) {
                     return std::binary_search(cfg.gapfill.full_phase.begin(), cfg.gapfill.full_phase.end(), sample) || std::count(cfg.gapfill.trio.begin(), cfg.gapfill.trio.end(), sample);
                 }),
                 "a --trio or --full_phase sample cannot also be in --part_phase"
+            );
+            ensure(
+                cfg.gapfill.trio.empty() || cfg.gapfill.mosaic_freq == 0,
+                "--mosaic_freq compares the samples of one individual: leave it at 0 with --trio, which marks de novo alleles"
             );
             ensure(
                 cfg.gapfill.trio.empty() || (cfg.gapfill.haploid_overlap <= 0.0 && cfg.gapfill.misplaced_overlap <= 0.0),
@@ -703,16 +699,6 @@ static void validate_and_print(int argc, char** argv, AppConfig& cfg) {
                 !cfg.bubble.prefix.empty(),
                 "-p/--prefix is required"
             );
-            if (cfg.bubble.write_vcf) {
-                ensure(
-                    cfg.bubble.min_ali_len >= 0,
-                    "--min_ali_len must be >= 0"
-                );
-                ensure(
-                    cfg.bubble.min_mapq >= 0,
-                    "--min_mapq must be >= 0"
-                );
-            }
             ensure(
                 cfg.bubble.max_depth >= 1,
                 "--max_depth must be >= 1"
@@ -2040,8 +2026,6 @@ void help_gapfill(char** argv, bool advanced) {
     hp.line("-p, --prefix", "STR", "output prefix [" + GapfillOpts().prefix + "]");
     hp.note(" * <prefix>.<sample>.hap{1,2}.gapfill.{gfa,noseq.gfa}: each sample's filled haplotypes");
     hp.note(" * <prefix>.primary.hap{1,2}.gapfill.{gfa,noseq.gfa}: the best sample per chromosome; no primary.* files with --trio");
-    hp.note(" * <prefix>.primary.hap{1,2}.gapfill.bubbles.vcf: the variants of the primary");
-    hp.note(" * <prefix>.primary.hap{1,2}.gapfill.mosaic.{gfa,noseq.gfa}: the variants near mosaic sites");
     hp.note(" * <prefix>.primary.hap{1,2}.lowQ.gapfill.{gfa,noseq.gfa}: low-quality primary contigs");
     hp.note(" * <prefix>.gapfill.{tsv,relocations.tsv,html}: filled gaps, moved contig ends, report");
 
@@ -2076,7 +2060,7 @@ void help_gapfill(char** argv, bool advanced) {
 
     hp.section("Phase options");
     hp.line("--trio", "PAT,MAT", "father and mother of the --full_phase children");
-    hp.note(" * collapse the family with --repeat_mask 0,0,0, so that each sample keeps its own tandem-repeat alleles");
+    hp.note(" * build the graph with collapse --repeat_mask 0,0,0, so that each sample keeps its own tandem-repeat alleles");
     hp.line("--full_phase", "STR ...", "samples whose haplotypes each come from one parent, e.g. trio-binned children");
     hp.note(" * needs --trio; a child haplotype takes only its parent's sequence, a parent only what it passed on");
     hp.line("--part_phase", "STR ...", "Hi-C or Pore-C phased samples, trusted only within each contig (beta)");
@@ -2104,6 +2088,7 @@ void help_gapfill(char** argv, bool advanced) {
     if (advanced) {
         hp.section("Misassembly options");
         hp.line("--misasm_len", "INT", "check contig ends whose last INT bp or more have low support [" + format_size_arg_(GapfillOpts().misasm_len) + "]");
+        hp.note(" * no check with --trio");
         hp.line("--min_cov", "FLOAT", "move such an end to the other chromosome whose alignments cover FLOAT of it [" + format_double_(GapfillOpts().min_cov) + "]");
         hp.line("--min_haps", "INT|auto", "a node has low support when fewer than INT haplotypes pass through it [auto]");
         hp.note(" * auto: 2 when the chromosome has 3-4 haplotypes, 3 when it has more; no check with 1-2");
@@ -2116,9 +2101,18 @@ void help_gapfill(char** argv, bool advanced) {
         hp.blank();
     }
 
-    hp.section("Mosaic mutation options");
-    hp.line("--mosaic_freq", "FLOAT", "an ALT allele carried by at most FLOAT of the tissues is mosaic [" + format_double_(GapfillOpts().mosaic_freq) + "]");
-    if (advanced) hp.line("--mosaic_flank", "INT", "in the mosaic GFA, keep only the variants within INT bp of mosaic sites [" + format_size_arg_(GapfillOpts().mosaic_flank) + "]");
+    hp.section("Mutation options");
+    hp.line("--vcf_sample", "STR", "use the contigs of sample STR as the VCF reference [" + GapfillOpts().vcf_sample + "]");
+    hp.note(" * <prefix>.<STR>.hap{1,2}.gapfill.bubbles.vcf; with --trio, the child (give STR with two or more children)");
+    hp.line("--vcf_coord", "STR", "VCF positions after gap filling (gapfill) or on the input contigs (original) [" + GapfillOpts().vcf_coord + "]");
+    hp.note(" * original: <prefix>.<sample>.hap{1,2}.bubbles.vcf; not for the primary");
+    hp.line("--mosaic_freq", "FLOAT", "mark VCF alleles carried by at most FLOAT of the samples as mosaic; 0 disables [" + format_double_(GapfillOpts().mosaic_freq) + "]");
+    hp.note(" * also writes a mosaic GFA per VCF, e.g. <prefix>.<sample>.hap1.gapfill.mosaic.gfa; not with --trio");
+    if (advanced) {
+        hp.line("--mosaic_flank", "INT", "in the mosaic GFA, keep only the variants within INT bp of mosaic sites [" + format_size_arg_(GapfillOpts().mosaic_flank) + "]");
+        hp.line("--repeat_mask", "INT,INT,INT", "with --trio, an allele that differs from a parent allele only inside one tandem repeat is not de novo [" + std::to_string(GapfillOpts().repeat_mask_min_len) + "," + std::to_string(GapfillOpts().repeat_mask_max_period) + "," + std::to_string(GapfillOpts().repeat_mask_max_mismatch) + "]");
+        hp.note(" * min length, max unit length, max mismatches, found as collapse --repeat_mask does; 0,0,0 disables");
+    }
 
     hp.blank();
 
@@ -2188,8 +2182,11 @@ AppConfig main_gapfill(int argc, char** argv) {
         {"dedup_sim",              required_argument, nullptr, 7001},
         {"dedup_len",              required_argument, nullptr, 7002},
 
-        {"mosaic_freq",            required_argument, nullptr, 8001},
-        {"mosaic_flank",           required_argument, nullptr, 8002},
+        {"vcf_sample",             required_argument, nullptr, 8001},
+        {"vcf_coord",              required_argument, nullptr, 8002},
+        {"mosaic_freq",            required_argument, nullptr, 8003},
+        {"mosaic_flank",           required_argument, nullptr, 8004},
+        {"repeat_mask",            required_argument, nullptr, 8005},
 
         {"haploid_overlap",        required_argument, nullptr, 9001},
         {"haploid_dup",            required_argument, nullptr, 9002},
@@ -2349,11 +2346,23 @@ AppConfig main_gapfill(int argc, char** argv) {
                 break;
             }
             case 8001: {
-                cfg.gapfill.mosaic_freq = parse_double_arg_(optarg, "--mosaic_freq");
+                cfg.gapfill.vcf_sample = optarg;
                 break;
             }
             case 8002: {
+                cfg.gapfill.vcf_coord = optarg;
+                break;
+            }
+            case 8003: {
+                cfg.gapfill.mosaic_freq = parse_double_arg_(optarg, "--mosaic_freq");
+                break;
+            }
+            case 8004: {
                 cfg.gapfill.mosaic_flank = parse_size_arg_u64_(optarg, argc, argv, optind, "--mosaic_flank");
+                break;
+            }
+            case 8005: {
+                parse_repeat_mask_(read_list_arg_(optarg, argc, argv, optind), cfg.gapfill);
                 break;
             }
             case 9001: {
@@ -3296,7 +3305,7 @@ void help_bubble(char** argv, bool advanced) {
     HelpPrinter hp;
     std::cerr
         << "Usage: " << argv[0] << " bubble -g FILE ... [options]\n\n"
-        << "Find bubbles in GFA graphs and write them as GFA, and as VCF with --write_vcf\n";
+        << "Find bubbles in GFA graphs and write them as GFA, and as VCF with --vcf_sample\n";
 
     hp.blank();
 
@@ -3305,18 +3314,14 @@ void help_bubble(char** argv, bool advanced) {
     hp.line("-n, --name", "STR ...", "sample name of each GFA, in the same order");
     hp.note(" * default: liftasm SN tags, else file name prefixes");
     hp.line("-p, --prefix", "STR", "output prefix [" + BubbleOpts().prefix + "]");
-    hp.note(" * <prefix>.bubbles.{gfa,noseq.gfa,vcf}");
-    hp.line("--write_vcf", "", "also write the bubbles as VCF");
-    hp.line("--ref", "FILE", "reference FASTA to fill in the VCF REF alleles; needs --paf");
-    hp.line("--paf", "FILE", "contig-to-reference PAF, to give the VCF reference positions");
-    hp.note(" * must contain cg tag; e.g. minimap2 -cx asm5 ref.fa ctg.fa > aln.paf");
-    if (advanced) hp.line("--min_mapq", "INT", "use PAF records with mapping quality at least INT [" + std::to_string(BubbleOpts().min_mapq) + "]");
-    if (advanced) hp.line("--min_ali_len", "INT", "use PAF records of at least INT bp [" + format_size_arg_(BubbleOpts().min_ali_len) + "]");
+    hp.note(" * <prefix>.bubbles.{gfa,noseq.gfa}");
 
     hp.blank();
 
-    hp.section("Mosaic mutation options");
-    hp.line("--mosaic_freq", "FLOAT", "an ALT allele carried by at most FLOAT of the tissues is mosaic [" + format_double_(BubbleOpts().mosaic_freq) + "]");
+    hp.section("Mutation options");
+    hp.line("--vcf_sample", "STR", "also write the VCF, with the contigs (P lines) of sample STR as its reference");
+    hp.note(" * <prefix>.<STR>.hap{1,2}.bubbles.vcf");
+    hp.line("--mosaic_freq", "FLOAT", "mark VCF alleles carried by at most FLOAT of the samples as mosaic; 0 disables [" + format_double_(BubbleOpts().mosaic_freq) + "]");
 
     hp.blank();
 
@@ -3375,12 +3380,8 @@ AppConfig main_bubble(int argc, char** argv) {
         {"gfa",             required_argument, nullptr, 'g'},
         {"name",            required_argument, nullptr, 'n'},
         {"prefix",          required_argument, nullptr, 'p'},
-        {"write_vcf",       no_argument,       nullptr, 0001},
-        {"ref",             required_argument, nullptr, 0002},
-        {"paf",             required_argument, nullptr, 0003},
-        {"min_mapq",        required_argument, nullptr, 0004},
-        {"min_ali_len",     required_argument, nullptr, 0005},
-        {"mosaic_freq",     required_argument, nullptr, 0006},
+        {"vcf_sample",      required_argument, nullptr, 0001},
+        {"mosaic_freq",     required_argument, nullptr, 0002},
 
         {"max_depth",       required_argument, nullptr, 1001},
         {"max_paths",       required_argument, nullptr, 1002},
@@ -3436,26 +3437,10 @@ AppConfig main_bubble(int argc, char** argv) {
                 break;
             }
             case 0001: {
-                cfg.bubble.write_vcf = true;
+                cfg.bubble.vcf_sample = optarg;
                 break;
             }
             case 0002: {
-                cfg.bubble.ref_file = optarg;
-                break;
-            }
-            case 0003: {
-                cfg.bubble.paf_file = optarg;
-                break;
-            }
-            case 0004: {
-                cfg.bubble.min_mapq = parse_size_arg_u32_(optarg, argc, argv, optind, "--min_mapq");
-                break;
-            }
-            case 0005: {
-                cfg.bubble.min_ali_len = parse_size_arg_u32_(optarg, argc, argv, optind, "--min_ali_len");
-                break;
-            }
-            case 0006: {
                 cfg.bubble.mosaic_freq = parse_double_arg_(optarg, "--mosaic_freq");
                 break;
             }

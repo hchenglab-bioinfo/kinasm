@@ -5,7 +5,6 @@
 #include "progress_tracker.hpp"
 
 #include <algorithm>
-#include <cctype>
 #include <deque>
 #include <map>
 #include <unordered_set>
@@ -54,6 +53,14 @@ void append_oriented(std::string& out, const GfaNode& node, bool reverse) {
         out[old_size + i] = complement(node.sequence[node.sequence.size() - i - 1]);
     }
 }
+
+bool interval_free(const std::map<uint32_t, uint32_t>& intervals, uint32_t begin, uint32_t end) {
+    auto next = intervals.lower_bound(begin);
+    if (next != intervals.end() && next->first < end) return false;
+    return next == intervals.begin() || std::prev(next)->second <= begin;
+}
+
+} // namespace
 
 std::vector<uint64_t> build_tandem_repeat_mask(
     const std::string& sequence,
@@ -137,14 +144,6 @@ bool range_is_repeat(const std::vector<uint64_t>& mask, uint32_t begin, uint32_t
     }
     return true;
 }
-
-bool interval_free(const std::map<uint32_t, uint32_t>& intervals, uint32_t begin, uint32_t end) {
-    auto next = intervals.lower_bound(begin);
-    if (next != intervals.end() && next->first < end) return false;
-    return next == intervals.begin() || std::prev(next)->second <= begin;
-}
-
-} // namespace
 
 CtgRepeatNormalizer::CtgRepeatNormalizer(
     GfaCtgCollapser& graph,

@@ -70,7 +70,11 @@ private:
 
 class GfaGapfill : public GfaGraph {
 public:
-    using PrimaryPaths = std::array<std::vector<GfaBubble::ReferencePath>, 2>;
+    struct VcfOutput {
+        std::string prefix;                                          // <prefix>.bubbles.vcf, and <prefix>.mosaic.gfa with --mosaic_freq
+        std::vector<GfaBubble::ReferencePath> reference_paths;       // contigs that give its positions
+        std::unordered_map<std::string, std::string> child_parents;  // with --trio: child haplotype -> its parent, for the denovo MT
+    };
 
     struct MisassemblyContig {
         std::string name, sample, source, side;
@@ -84,7 +88,7 @@ public:
     size_t gapfill(const std::vector<GfaBubble::Bubble>& bubbles);
     std::vector<MisassemblyContig> prepare_misassemblies();
     void set_misassemblies(const std::vector<MisassemblyContig>& records, const std::unordered_set<std::string>& relocated);
-    PrimaryPaths save_samples(const std::string& prefix, const std::string& command_line);
+    std::vector<VcfOutput> save_samples(const std::string& prefix, const std::string& command_line);
     void print_summary(size_t selected) const;
 
 protected:

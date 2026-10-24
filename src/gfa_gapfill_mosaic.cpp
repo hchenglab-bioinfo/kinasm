@@ -32,8 +32,9 @@ struct Occurrence {
 
 struct Placement {
     uint32_t bubble{0};
+    uint32_t place{0};  // 0 for the first place of the bubble, 1 for the second ...
     uint32_t path{0};
-    uint32_t primary_allele{0};
+    uint32_t reference_allele{0};
     uint64_t left{0};
     uint64_t right{0};
     bool reverse{false};
@@ -69,12 +70,12 @@ struct OutputGraph {
     std::vector<PathRecord> paths;
 };
 
-class PrimaryIndex {
+class ReferenceIndex {
 public:
-    PrimaryIndex(
+    ReferenceIndex(
         const GfaGraph& graph,
         const std::vector<GfaBubble::Bubble>& bubbles,
-        const std::vector<GfaBubble::ReferencePath>& primary_paths
+        const std::vector<GfaBubble::ReferencePath>& reference_paths
     ) : graph_(graph), bubbles_(bubbles)
     {
         std::unordered_set<Vertex> anchors;
@@ -86,8 +87,8 @@ public:
         }
         occurrences_.reserve(anchors.size());
 
-        paths_.reserve(primary_paths.size());
-        for (const auto& path : primary_paths) {
+        paths_.reserve(reference_paths.size());
+        for (const auto& path : reference_paths) {
             IndexedPath indexed;
             indexed.path = &path;
             indexed.begins.resize(path.vertices.size());
@@ -132,6 +133,7 @@ public:
 
     const std::vector<IndexedPath>& paths() const { return paths_; }
 
+    // Every place of each bubble on the reference contigs, in allele order, forward before reverse, found like ReferencePathIndex::find_all
     std::vector<Placement> place_bubbles() const
     {
         std::vector<Placement> placements;
@@ -139,11 +141,9 @@ public:
 
         for (uint32_t bubble_id = 0; bubble_id < bubbles_.size(); ++bubble_id) {
             const auto& alleles = bubbles_[bubble_id].get_paths();
-            Placement placement;
-            uint32_t match_begin = 0, match_end = 0;
-            bool found = false, ambiguous = false;
+            std::vector<std::tuple<uint32_t, uint32_t, uint32_t>> places;
 
-            for (uint32_t allele_id = 0; allele_id < alleles.size() && !ambiguous; ++allele_id) {
+            for (uint32_t allele_id = 0; allele_id < alleles.size(); ++allele_id) {
                 const auto& allele = alleles[allele_id];
                 if (allele.size() < 2) continue;
 
@@ -167,32 +167,22 @@ public:
                         if (!equal) continue;
 
                         const uint32_t end = hit.position + static_cast<uint32_t>(allele.size()) - 1;
+                        if (std::find(places.begin(), places.end(), std::make_tuple(hit.path, hit.position, end)) != places.end()) continue;
+                        places.emplace_back(hit.path, hit.position, end);
                         const uint64_t first_pos = path.begins[hit.position]
                             + graph_.node_length(path.path->vertices[hit.position].node()) - 1;
                         const uint64_t last_pos = path.begins[end];
                         const uint64_t source_pos = reverse ? last_pos : first_pos;
                         const uint64_t sink_pos = reverse ? first_pos : last_pos;
 
-                        if (!found) {
-                            placement = {
-                                bubble_id, hit.path, allele_id,
-                                std::min(source_pos, sink_pos) + 1,
-                                std::max(source_pos, sink_pos), reverse
-                            };
-                            match_begin = hit.position;
-                            match_end = end;
-                            found = true;
-                        } else if (placement.path != hit.path || match_begin != hit.position || match_end != end) {
-                            ambiguous = true;
-                            break;
-                        }
+                        const Placement placement{
+                            bubble_id, static_cast<uint32_t>(places.size() - 1), hit.path, allele_id,
+                            std::min(source_pos, sink_pos) + 1,
+                            std::max(source_pos, sink_pos), reverse
+                        };
+                        if (placement.left <= placement.right) placements.push_back(placement);
                     }
-                    if (ambiguous) break;
                 }
-            }
-
-            if (found && !ambiguous && placement.left <= placement.right) {
-                placements.push_back(placement);
             }
         }
         return placements;
@@ -205,6 +195,7 @@ private:
     std::unordered_map<Vertex, std::vector<Occurrence>> occurrences_;
 };
 
+// Mosaic sites (VCF positions on the whole contig) widened by the flank and merged per path, in path positions without the TB trim
 static std::vector<std::vector<Block>> build_blocks(
     const std::vector<IndexedPath>& paths,
     const std::vector<GfaBubble::MosaicSite>& sites,
@@ -222,7 +213,9 @@ static std::vector<std::vector<Block>> build_blocks(
         const auto found = raw.find(path.path->name);
         if (found == raw.end()) continue;
 
-        for (const Block& site : found->second) {
+        const uint64_t trimmed = path.path->trimmed_bp;
+        for (const Block& vcf_site : found->second) {
+            const Block site{vcf_site.begin - trimmed, vcf_site.end - trimmed};
             const uint64_t begin = site.begin > flank ? site.begin - flank : 0;
             const uint64_t end = site.end >= path.length || flank >= path.length - site.end
                 ? path.length : site.end + flank;
@@ -273,10 +266,10 @@ static std::string node_sample_csv(const GfaGraph& graph, NodeId sid)
 GfaGapfillMosaic::GfaGapfillMosaic(
     const GfaGraph& graph,
     const std::vector<GfaBubble::Bubble>& bubbles,
-    const std::vector<GfaBubble::ReferencePath>& primary_paths,
+    const std::vector<GfaBubble::ReferencePath>& reference_paths,
     const std::vector<GfaBubble::MosaicSite>& mosaic_sites,
     uint64_t flank
-) : graph_(graph), bubbles_(bubbles), primary_paths_(primary_paths),
+) : graph_(graph), bubbles_(bubbles), reference_paths_(reference_paths),
     mosaic_sites_(mosaic_sites), flank_(flank)
 {}
 
@@ -284,7 +277,7 @@ void GfaGapfillMosaic::save(const std::string& prefix, const std::string& comman
 {
     log_stream() << "Writing the graph around mosaic sites to " << prefix << ".mosaic.gfa ...\n";
 
-    const PrimaryIndex index(graph_, bubbles_, primary_paths_);
+    const ReferenceIndex index(graph_, bubbles_, reference_paths_);
     const auto& paths = index.paths();
     const std::vector<Placement> placements = index.place_bubbles();
     const std::vector<std::vector<Block>> blocks = build_blocks(paths, mosaic_sites_, flank_);
@@ -344,7 +337,7 @@ void GfaGapfillMosaic::save(const std::string& prefix, const std::string& comman
             if (cuts[i - 1] >= cuts[i]) continue;
             const uint64_t begin = cuts[i - 1];
             const uint64_t end = cuts[i];
-            const std::string name = path.path->name + ':' + std::to_string(begin) + '-' + std::to_string(end);
+            const std::string name = path.path->name + ':' + std::to_string(path.path->trimmed_bp + begin) + '-' + std::to_string(path.path->trimmed_bp + end);
             const std::string sequence = path.sequence.empty() ? "*" : path.sequence.substr(begin, end - begin);
             backbone.push_back(static_cast<uint32_t>(output.segments.size()));
             output.segments.push_back({name, sequence, {}, end - begin});
@@ -354,10 +347,10 @@ void GfaGapfillMosaic::save(const std::string& prefix, const std::string& comman
             output.edges.push_back({backbone[i - 1], backbone[i], false, false});
         }
 
-        PathRecord primary_path;
-        primary_path.name = path.path->name;
-        for (uint32_t segment : backbone) primary_path.segments.push_back({segment, false});
-        output.paths.push_back(std::move(primary_path));
+        PathRecord reference_path;
+        reference_path.name = path.path->name;
+        for (uint32_t segment : backbone) reference_path.segments.push_back({segment, false});
+        output.paths.push_back(std::move(reference_path));
 
         for (const Placement& placement : retained[path_id]) {
             const auto left_cut = std::lower_bound(cuts.begin(), cuts.end(), placement.left);
@@ -371,13 +364,14 @@ void GfaGapfillMosaic::save(const std::string& prefix, const std::string& comman
             const auto& alleles = bubbles_[placement.bubble].get_paths();
             ++retained_bubbles;
             for (uint32_t allele_id = 0; allele_id < alleles.size(); ++allele_id) {
-                if (allele_id == placement.primary_allele || alleles[allele_id].size() < 2) continue;
+                if (allele_id == placement.reference_allele || alleles[allele_id].size() < 2) continue;
 
                 std::vector<Vertex> allele = alleles[allele_id];
                 if (placement.reverse) reverse_walk(allele);
 
                 PathRecord route;
-                route.name = "m" + std::to_string(placement.bubble) + ".p" + std::to_string(allele_id);
+                route.name = "m" + std::to_string(placement.bubble) + (placement.place ? "." + std::to_string(placement.place + 1) : "")
+                    + ".p" + std::to_string(allele_id);
                 const auto& bubble = bubbles_[placement.bubble];
                 route.tags = "\tBI:i:" + std::to_string(placement.bubble)
                     + "\tPI:i:" + std::to_string(allele_id)
@@ -459,6 +453,6 @@ void GfaGapfillMosaic::save(const std::string& prefix, const std::string& comman
     }
 
     log_stream() << "  - Regions around mosaic sites (--mosaic_flank): " << block_count << "\n";
-    log_stream() << "  - Bubbles kept in them: " << retained_bubbles << "\n";
+    log_stream() << "  - Bubbles kept in them (a bubble at several places counts at each): " << retained_bubbles << "\n";
     log_stream() << "  - Nodes written: " << output.segments.size() << "\n\n";
 }

@@ -1,6 +1,7 @@
 #pragma once
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -12,6 +13,8 @@ namespace GfaBubble {
 struct ReferencePath {
     std::string name;
     std::vector<Vertex> vertices;
+    uint64_t trimmed_bp{0};      // bp cut off the start of the contig (P line tag TB:i)
+    uint64_t trimmed_end_bp{0};  // bp cut off the end of the contig (P line tag TE:i)
 };
 
 enum class Type : uint8_t {
@@ -63,6 +66,8 @@ struct VcfRecord {
     std::string chrom;
     uint32_t pos{0};
     uint32_t end{0};
+    uint32_t bubble_pos{0};  // the whole bubble before trimming, 1-based: last base of the source to first base of the sink
+    uint32_t bubble_end{0};
     std::string id;
     std::string ref;
     std::string alt;
@@ -75,10 +80,29 @@ struct VcfRecord {
     std::string mt;
     std::string tf;
     std::vector<std::string> path_names;
-    std::vector<std::string> gt_tokens;         // path-level allel ids
-    std::vector<std::string> sample_gt_tokens;  // sample-level GT columns
-    char gt_sep{'/'};
-    bool mosaic{false};
+    std::vector<std::string> sample_gt_tokens;  // GT column of each sample haplotype
+    bool marked{false};                         // an allele is mosaic (tissue mode) or denovo (trio mode)
+    std::vector<std::pair<uint32_t, uint32_t>> denovo_calls;  // GT column and allele of each child call that makes an allele denovo (trio mode)
+    std::vector<uint32_t> germline_alleles;                   // with denovo calls: the alleles a child haplotype and its parent have
+
+    // REF for 0, else that ALT
+    std::string_view allele(size_t index) const
+    {
+        if (index == 0) return ref;
+        size_t begin = 0;
+        while (--index > 0) begin = alt.find(',', begin) + 1;
+        return std::string_view(alt).substr(begin, alt.find(',', begin) - begin);
+    }
+
+    // This record starts right after before and makes the same change with its ALT: either ALT alone spells the same sequence
+    bool same_change_after(const VcfRecord& before, size_t before_allele, size_t this_allele) const
+    {
+        if (pos != before.end + 1 || before_allele == 0 || this_allele == 0) return false;
+        return std::string(before.allele(before_allele)) + ref == before.ref + std::string(allele(this_allele));
+    }
+
+    // This record's bubble holds the bubble of other
+    bool holds_bubble(const VcfRecord& other) const { return bubble_pos <= other.bubble_pos && other.bubble_end <= bubble_end; }
 };
 
 struct MosaicSite {

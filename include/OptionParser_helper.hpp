@@ -151,10 +151,15 @@ static inline std::vector<uint32_t> parse_size_list_u32_(const std::string& s, c
     return out;
 }
 
-static inline void parse_repeat_mask_(const std::string& s, CollapseOpts& opt) {
+template <typename Opts>
+static inline void parse_repeat_mask_(const std::string& s, Opts& opt) {
     const std::vector<uint32_t> values = parse_size_list_u32_(s, "--repeat_mask");
     if (values.size() != 3) {
         error_stream() << "--repeat_mask expects MIN_LEN,MAX_PERIOD,MAX_MISMATCH, e.g. --repeat_mask 24,6,2\n";
+        std::exit(1);
+    }
+    if (values[1] > values[0]) {
+        error_stream() << "--repeat_mask MAX_PERIOD should be <= MIN_LEN\n";
         std::exit(1);
     }
     opt.repeat_mask_min_len = values[0];

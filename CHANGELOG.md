@@ -2,6 +2,22 @@
 
 Main work of this branch (v0.1.3 to v0.2): `collapse` gains CTG mode, which collapses the hap1/hap2 contigs of every sample into one graph. `msreads` then extracts the reads of the low-confidence and gap regions, the user co-assembles them, `msfix` brings the co-assemblies into the graph, and `gapfill` fills the contig gaps.
 
+## v0.2-r46 (2026-10-24)
+
+### Added
+
+- `gapfill --vcf_sample STR` puts the VCFs on the contigs of sample STR, and `--vcf_coord original` on its contigs before gap filling. Before, the VCFs were always on the gap-filled primary.
+- `bubble --vcf_sample STR` writes one VCF per haplotype on the contigs (P lines) of sample STR. Before, `bubble --write_vcf` took positions from node names or from `--paf`.
+- `gapfill --repeat_mask INT,INT,INT` (default 18,6,2): with `--trio`, a child allele that differs from a parent allele only inside one tandem repeat is not marked `denovo`; `0,0,0` disables.
+
+### Changed
+
+- `gapfill --trio` writes the VCFs on the child (with two or more children, give `--vcf_sample`), where MT marks a child allele `denovo` only when both haplotypes of its parent lack it, and `germline` when its parent has it; it no longer looks for misassembled contig ends. Before, `--trio` wrote no VCF and looked for them.
+
+### Removed (restore from v0.2-r45, commit 74e8d7f)
+
+- `bubble --write_vcf`, `--ref`, `--paf`, `--min_mapq` and `--min_ali_len`: use `--vcf_sample`.
+
 ## v0.2-r45 (2026-10-22)
 
 ### Changed

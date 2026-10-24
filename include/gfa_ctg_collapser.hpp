@@ -252,6 +252,9 @@ private:
 /* ================================================================================================================
  *                                      CTG REPEAT NORMALIZER START
  * ================================================================================================================ */
+std::vector<uint64_t> build_tandem_repeat_mask(const std::string& sequence, uint32_t min_len, uint32_t max_period, uint32_t max_mismatch);
+bool range_is_repeat(const std::vector<uint64_t>& mask, uint32_t begin, uint32_t end);
+
 class CtgRepeatNormalizer {
 public:
     CtgRepeatNormalizer(

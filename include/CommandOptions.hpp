@@ -209,9 +209,14 @@ struct GapfillOpts {
     double dedup_sim = 0.95;
     uint64_t dedup_len = 10'000'000;
 
-    // mosaic output
-    double mosaic_freq = 0.3;
+    // mutation output
+    std::string vcf_sample = "primary";  // sample whose contigs are the VCF reference; primary: the primary, or with --trio the only child
+    std::string vcf_coord = "gapfill";   // positions on the contigs after gap filling (gapfill) or on the input contigs (original)
+    double mosaic_freq = 0;              // mosaic alleles: carried by at most this fraction of the samples; 0 disables
     uint64_t mosaic_flank = 100'000;
+    uint32_t repeat_mask_min_len = 18;   // --trio: not denovo where child and parent alleles differ only inside one tandem repeat; 0 disables
+    uint32_t repeat_mask_max_period = 6;
+    uint32_t repeat_mask_max_mismatch = 2;
 
     // Runtime alignment and output, completed by runner
     opt::AlignmentOptions alignment_options;
@@ -322,13 +327,12 @@ struct BubbleOpts {
     std::vector<std::string> gfaNames;  // will be added to S-line as "SN:Z:" tag in output stats file
     std::string prefix = "out";  // output prefix
 
-    // VCF output
-    bool write_vcf = false;
-    std::string ref_file;          // reference FASTA for REF sequence
-    std::string paf_file;          // PAF used to liftover contig coordinates to reference
-    uint32_t min_ali_len = 50000;  // minimum alignment length to keep in PAF (liftover)
-    uint32_t min_mapq = 5;         // minimum mapping quality to keep in PAF (liftover)
-    double mosaic_freq = 0.3;      // maximum tissue frequency for a mosaic allele
+    // mutation output
+    std::string vcf_sample;   // sample whose P lines are the VCF reference, one VCF per haplotype; empty: no VCF
+    double mosaic_freq = 0;   // mosaic alleles: carried by at most this fraction of the samples; 0 disables
+    uint32_t repeat_mask_min_len = 0;       // trio mode: not denovo where child and parent alleles differ only inside one tandem repeat (gapfill --repeat_mask); 0 disables
+    uint32_t repeat_mask_max_period = 0;
+    uint32_t repeat_mask_max_mismatch = 0;
 
     uint32_t min_bubble_len = 0;    // minimum sequence length for bubble detection
     uint32_t min_bubble_nodes = 0;  // minimum number of nodes in a bubble

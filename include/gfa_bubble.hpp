@@ -25,7 +25,6 @@
 
 #include "bloom_filter.hpp"
 
-#include "liftover.hpp"
 #include "gfa_name.hpp"
 #include "seq_utils.hpp"
 #include "save.hpp"
@@ -48,11 +47,8 @@ public:
     void save_bubble_as_gfa(const std::string& output_file, const uint32_t min_bubble_len, const uint32_t min_bubble_nodes, bool write_seq = true, const std::string& command_line = "") const;
     std::vector<MosaicSite> save_bubble_as_vcf(
         const std::string& output_prefix,
-        const std::string& paf_file,
-        const std::string& ref_file,
-        uint32_t min_mapq,
-        uint32_t min_aln_len,
-        const std::vector<ReferencePath>* reference_paths = nullptr
+        const std::vector<ReferencePath>& reference_paths,
+        const std::unordered_map<std::string, std::string>& child_parents = {}
     ) const;
     void print_bubbles() const;
 
@@ -382,6 +378,10 @@ private:
 /* ================================================================================================================
  *                                         BUBBLE WRITER START
  * ================================================================================================================ */
+class ContigPathIndex;
+class ReferencePathIndex;
+struct ReferencePlace;
+
 class BubbleWriter {
 public:
     BubbleWriter(
@@ -400,23 +400,27 @@ public:
 
     std::vector<MosaicSite> save_vcf(
         const std::string& output_prefix,
-        const std::string& paf_file,
-        const std::string& ref_file,
-        uint32_t min_mapq,
-        uint32_t min_aln_len,
-        const std::vector<ReferencePath>* reference_paths,
-        double mosaic_freq
+        const std::vector<ReferencePath>& reference_paths,
+        const BubbleOpts& params,
+        const std::unordered_map<std::string, std::string>& child_parents
     ) const;
 
 private:
-    struct BoundaryWindow {
-        std::string chrom;
-        uint32_t win_beg{0};
-        uint32_t win_end{0};
-        uint32_t boundary{0};
-        bool boundary_is_left{true};
-    };
-
+    std::vector<VcfRecord> collect_vcf_records_(
+        const ReferencePathIndex& reference_index,
+        const ContigPathIndex& contig_paths,
+        bool keep_nested
+    ) const;
+    void add_vcf_record_(
+        const Bubble& bb,
+        const std::string& chrom,
+        const ReferencePlace& place,
+        const ContigPathIndex& contig_paths,
+        std::vector<VcfRecord>& vcf_records
+    ) const;
+    static std::unordered_set<NodeId> collect_inner_nodes_(const Bubble& bb);
+    bool is_open_bubble_(const Bubble& bb) const;
+    static void select_vcf_records_(std::vector<VcfRecord>& records);
     std::string node_variant_types_(NodeId sid) const;
     std::string collect_variant_types_(const std::unordered_set<NodeId>& segments) const;
 
@@ -425,25 +429,22 @@ private:
     static std::string overlap_string_(const std::vector<uint32_t>& overlaps);
     uint64_t path_span_(const std::vector<Vertex>& path, const std::vector<uint32_t>& overlaps) const;
 
-    bool boundary_window_(const std::string& name_with_sign, bool is_source, uint64_t plain_len, BoundaryWindow& out) const;
-    static bool map_boundary_(const liftover::LIFTresult& hit, const BoundaryWindow& window, uint32_t& ref_pos);
     static bool first_base_all_same_(const std::string& ref, const std::vector<std::string>& alleles);
     static bool can_trim_prefix_(const std::string& ref, const std::vector<std::string>& alleles);
     static bool can_trim_suffix_(const std::string& ref, const std::vector<std::string>& alleles);
-    std::string path_root_(const std::string& path_name) const;
-    std::vector<uint32_t> path_sample_ids_(const std::vector<Vertex>& path, NodeId src_seg, NodeId sink_seg) const;
+    static std::string path_root_(const std::string& path_name);
     std::vector<std::string> sample_gt_tokens_(const std::vector<std::string>& path_gt_tokens, const std::vector<std::vector<uint32_t>>& path_sample_ids, size_t sample_count) const;
     static bool same_vcf_allele_(const VcfRecord& a, const VcfRecord& b);
-    static std::string merge_genotypes_(std::string_view a, std::string_view b);
-    static void merge_sample_genotypes_(VcfRecord& target, const VcfRecord& duplicate);
     static std::string vcf_info_text_(std::string_view value, bool replace_comma = true);
     static std::string vcf_record_string_(const VcfRecord& record);
-    void normalize_vcf_record_(std::vector<VcfRecord>& records, size_t index) const;
+    static void normalize_vcf_record_(std::vector<VcfRecord>& records, size_t index);
 
     const GfaGraph& graph_;
     const std::vector<Bubble>& bubbles_;
     const std::vector<HomologousPath>& homologous_paths_;
 };
+
+std::vector<ReferencePath> collect_reference_paths(const GfaGraph& graph, const std::string& sample, uint8_t hap);
 /* ================================================================================================================
  *                                         BUBBLE WRITER END
  * ================================================================================================================ */

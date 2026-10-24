@@ -121,7 +121,7 @@ liftasm collapse -t 16 -i family.tsv --repeat_mask 0,0,0
 liftasm gapfill -t 16 -g out.iter3.collapse.gfa --trio PAT,MAT --full_phase CHILD
 ```
 
-With `--trio`, `gapfill` writes no `out.primary.*` files.
+With `--trio`, `gapfill` writes no `out.primary.*` files, and the variants are in `out.CHILD.hap1.gapfill.bubbles.vcf` and `hap2`. With two or more children, there is no VCF unless `--vcf_sample` names a sample.
 
 ### Collapse `p_utg` graphs only
 

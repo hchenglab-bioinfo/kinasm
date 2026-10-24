@@ -228,16 +228,17 @@ std::vector<GfaGapfill::MisassemblyContig> GfaGapfill::prepare_misassemblies() {
         move_misplaced_contigs_();
         clear_state_();
     }
-    log_stream() << "Finding misassemblies at contig ends before gap filling ...\n\n";
     build_fragments_();
 
-    // ------------------------------------------------ Validate phase sample names ------------------------------------------------
-    if (!params_.trio.empty() || !part_phase_.empty()) {
+    // ------------------------------------------------ Validate sample names ------------------------------------------------
+    if (!params_.trio.empty() || !part_phase_.empty() || params_.vcf_sample != "primary") {
         std::set<std::string> samples;
         for (const Fragment& fragment : fragments_) {
             if (!is_coassembly_sample(fragment.sample)) samples.insert(fragment.sample);
         }
-        for (const auto& [option, listed] : {std::pair{"--trio", &params_.trio}, std::pair{"--full_phase", &params_.full_phase}}) {
+        std::vector<std::string> vcf_samples;
+        if (params_.vcf_sample != "primary") vcf_samples.push_back(params_.vcf_sample);
+        for (const auto& [option, listed] : {std::pair{"--trio", &params_.trio}, std::pair{"--full_phase", &params_.full_phase}, std::pair{"--vcf_sample", &vcf_samples}}) {
             for (const std::string& sample : *listed) {
                 if (samples.count(sample)) continue;
                 std::string names;
@@ -250,6 +251,8 @@ std::vector<GfaGapfill::MisassemblyContig> GfaGapfill::prepare_misassemblies() {
             if (!samples.count(sample)) warning_stream() << "  ! --part_phase sample " << sample << " has no contigs in the graph\n";
         }
     }
+    if (!params_.trio.empty()) return {};
+    log_stream() << "Finding misassemblies at contig ends before gap filling ...\n\n";
     return GfaGapfillMisassembly(*this).run();
 }
 
@@ -3143,17 +3146,52 @@ void GfaGapfill::print_summary(size_t selected) const {
     log_stream() << "  - Input contigs: " << fragments_.size() << "\n";
     log_stream() << "  - Gaps filled: " << selected << "\n";
     log_stream() << "  - Contigs after gap filling: " << path_count << "\n";
-    log_stream() << "  - Outputs: " << params_.prefix << ".<sample>.hap{1,2}.gapfill.*, "
+    log_stream() << "  - Outputs: " << params_.prefix << ".<sample>.hap{1,2}.*, "
                  << (params_.trio.empty() ? params_.prefix + ".primary.hap{1,2}.gapfill.*, " + params_.prefix + ".primary.hap{1,2}.lowQ.gapfill.*, " : "")
                  << params_.prefix << ".gapfill.{tsv,relocations.tsv,html}\n\n";
 }
 
-// Select representative haplotypes, assemble sequence and write final GFA and reports.
-GfaGapfill::PrimaryPaths GfaGapfill::save_samples(
+// Select representative haplotypes, assemble sequence and write final GFA and reports; return the contigs of each VCF.
+std::vector<GfaGapfill::VcfOutput> GfaGapfill::save_samples(
     const std::string& prefix,
     const std::string& command_line
 ) {
-    PrimaryPaths primary_paths;
+    // ------------------------------------------------ VCF sample ------------------------------------------------
+    std::vector<std::string> children;
+    for (const std::string& sample : params_.full_phase) {
+        if (!std::count(params_.trio.begin(), params_.trio.end(), sample)) children.push_back(sample);
+    }
+    std::string vcf_sample = params_.vcf_sample;
+    if (vcf_sample == "primary" && children.size() == 1) vcf_sample = children[0];
+    const bool original = params_.vcf_coord == "original";
+    std::vector<VcfOutput> vcf_outputs;
+    std::unordered_map<std::string, std::string> child_parents;
+    for (uint32_t id = 0; id < source_parents_.size(); ++id) {
+        const std::string& name = sample_names()[id];
+        if (!std::count(children.begin(), children.end(), name.substr(0, name.rfind(".hap")))) continue;
+        child_parents.emplace(name, params_.trio[source_parents_[id] - 1]);
+    }
+
+    // Write both haplotypes of a sample or of the primary; those of the VCF sample also give the VCF contigs
+    const auto save_haplotype_pair = [&](const std::string& label, const ChainRefs& chains, const std::string& base, bool primary) {
+        const bool is_vcf_sample = label == vcf_sample;
+        for (uint8_t hap = 1; hap <= 2; ++hap) {
+            const std::string hap_prefix = base + ".hap" + std::to_string(hap);
+            if (is_vcf_sample) vcf_outputs.push_back({hap_prefix + (original ? "" : ".gapfill"), {}, child_parents});
+            save_haplotype_(label, hap, chains[hap - 1], hap_prefix, command_line, primary, "pr", is_vcf_sample && !original ? &vcf_outputs.back().reference_paths : nullptr);
+        }
+        if (!is_vcf_sample || !original) return;
+        size_t cut_ends = 0;
+        for (uint8_t hap = 1; hap <= 2; ++hap) {
+            std::vector<GfaBubble::ReferencePath>& reference_paths = vcf_outputs[hap - 1].reference_paths;
+            reference_paths = GfaBubble::collect_reference_paths(*this, label, hap);
+            cut_ends += std::erase_if(reference_paths, [&](const GfaBubble::ReferencePath& path) {
+                return misassembly_index_.count(label + "." + path.name);
+            });
+        }
+        if (cut_ends > 0) log_stream() << "  - Contigs and contig ends cut off as misassemblies, left out of the VCF: " << cut_ends << "\n";
+    };
+
     log_stream() << "Writing gap-filled sample graphs ...\n";
     std::unordered_set<std::string> filenames{"primary"};
     for (const auto& item : sample_chains_) {
@@ -3161,22 +3199,25 @@ GfaGapfill::PrimaryPaths GfaGapfill::save_samples(
         const std::string base = name;
         size_t suffix = 1;
         while (!filenames.insert(name).second) name = base + "_" + std::to_string(suffix++);
-        std::vector<const Chain*> hap1;
-        std::vector<const Chain*> hap2;
-        hap1.reserve(item.second[0].size());
-        hap2.reserve(item.second[1].size());
-        for (const Chain& chain : item.second[0]) hap1.push_back(&chain);
-        for (const Chain& chain : item.second[1]) hap2.push_back(&chain);
-        save_haplotype_(item.first, 1, hap1, prefix + "." + name + ".hap1", command_line);
-        save_haplotype_(item.first, 2, hap2, prefix + "." + name + ".hap2", command_line);
+        ChainRefs chains;
+        for (uint8_t hap = 0; hap < 2; ++hap) {
+            chains[hap].reserve(item.second[hap].size());
+            for (const Chain& chain : item.second[hap]) chains[hap].push_back(&chain);
+        }
+        save_haplotype_pair(item.first, chains, prefix + "." + name, false);
     }
-    log_stream() << "  - Samples written: " << sample_chains_.size() << "\n\n";
+    log_stream() << "  - Samples written: " << sample_chains_.size() << "\n";
+    if (vcf_sample == "primary" && children.size() > 1) {
+        std::string names;
+        for (const std::string& child : children) names += (names.empty() ? "" : ", ") + child;
+        log_stream() << "  - No VCF: --full_phase has " << children.size() << " children (" << names << "); give --vcf_sample a sample name to choose the VCF reference\n";
+    }
+    std::cerr << '\n';
 
     if (params_.trio.empty()) {
         const PrimarySelection primary = select_primary_chains_();
         log_stream() << "Writing primary haplotype graphs ...\n";
-        save_haplotype_("primary", 1, primary.primary[0], prefix + ".primary.hap1", command_line, true, "pr", &primary_paths[0]);
-        save_haplotype_("primary", 2, primary.primary[1], prefix + ".primary.hap2", command_line, true, "pr", &primary_paths[1]);
+        save_haplotype_pair("primary", primary.primary, prefix + ".primary", true);
         std::cerr << '\n';
 
         log_stream() << "Writing low-quality primary graphs ...\n";
@@ -3217,7 +3258,7 @@ GfaGapfill::PrimaryPaths GfaGapfill::save_samples(
         line << (record.used_for_gap ? 1 : 0) << '\n';
         relocation_report.save(line.str());
     }
-    return primary_paths;
+    return vcf_outputs;
 }
 
 void GfaGapfill::save_haplotype_(
@@ -3334,7 +3375,7 @@ void GfaGapfill::save_haplotype_(
         }
         if (!sequence_available) sequence.clear();
 
-        // ------------------------------------------------ Export the exact primary node path ------------------------------------------------
+        // ------------------------------------------------ Export the exact node path for the VCF ------------------------------------------------
         if (reference_paths) {
             uint64_t path_length = 0;
             for (size_t i = 0; i < assembled_vertices.size(); ++i) {
@@ -3346,7 +3387,7 @@ void GfaGapfill::save_haplotype_(
             if (path_length == assembled_length) {
                 reference_paths->push_back({name, assembled_vertices});
             } else {
-                warning_stream() << "  ! Primary contig not used as reference: "
+                warning_stream() << "  ! Contig not used as VCF reference: "
                                  << name << " (node path " << path_length
                                  << " bp, sequence " << assembled_length << " bp)\n";
             }

@@ -6,7 +6,7 @@
 #include <iomanip>
 #include <iterator>
 #include <numeric>
-#include <optional>
+#include <cmath>
 #include <set>
 
 namespace GfaBubble {
@@ -888,16 +888,10 @@ void GfaBubbleFinder::save_bubble_as_gfa(
 
 std::vector<MosaicSite> GfaBubbleFinder::save_bubble_as_vcf(
     const std::string& output_prefix,
-    const std::string& paf_file,
-    const std::string& ref_file,
-    uint32_t min_mapq,
-    uint32_t min_aln_len,
-    const std::vector<ReferencePath>* reference_paths
+    const std::vector<ReferencePath>& reference_paths,
+    const std::unordered_map<std::string, std::string>& child_parents
 ) const {
-    return BubbleWriter(graph_, bubbles_, homologous_paths_).save_vcf(
-        output_prefix, paf_file, ref_file, min_mapq, min_aln_len,
-        reference_paths, params_.mosaic_freq
-    );
+    return BubbleWriter(graph_, bubbles_, homologous_paths_).save_vcf(output_prefix, reference_paths, params_, child_parents);
 }
 
 void GfaBubbleFinder::print_bubbles() const
@@ -3758,20 +3752,7 @@ void BubbleWriter::save_gfa(
 
         const Vertex src_v    = bb.get_source();
         const Vertex sink_v   = bb.get_sink();
-        const NodeId src_seg  = src_v.node();
-        const NodeId sink_seg = sink_v.node();
-
-        std::unordered_set<NodeId> inner_segs;
-        inner_segs.reserve(16);
-
-        for (const auto& p : bb.get_paths()) {
-            for (Vertex v : p) {
-                const NodeId sid = v.node();
-                if (sid == src_seg || sid == sink_seg) continue;
-                inner_segs.insert(sid);
-            }
-        }
-
+        const std::unordered_set<NodeId> inner_segs = collect_inner_nodes_(bb);
         const uint32_t inner_nodes = static_cast<uint32_t>(inner_segs.size());
 
         uint64_t inner_bp = 0;
@@ -4015,8 +3996,6 @@ void BubbleWriter::save_gfa(
 }
 
 // ------------------------------------------------ Contig P-line genotype index ------------------------------------------------
-namespace {
-
 // Match complete bubble alleles against real contig P-lines. Component paths
 // describe graph backbones and must not contribute sample genotypes.
 class ContigPathIndex {
@@ -4077,8 +4056,6 @@ public:
         }
     }
 
-    bool empty() const { return paths_.empty(); }
-    size_t path_count() const { return paths_.size(); }
     const std::vector<std::string>& sample_names() const { return sample_names_; }
 
     std::vector<uint32_t> map_graph_samples(const std::vector<uint32_t>& graph_samples) const
@@ -4160,20 +4137,21 @@ private:
     std::vector<uint32_t> graph_sample_to_path_sample_;
 };
 
-// ------------------------------------------------ Primary path coordinate index ------------------------------------------------
-class PrimaryPathIndex {
-public:
-    struct Match {
-        uint32_t path_id{UINT32_MAX};
-        uint32_t allele_id{UINT32_MAX};
-        uint32_t begin{0};
-        uint32_t end{0};
-        uint64_t source_pos{0};
-        uint64_t sink_pos{0};
-        bool reverse{false};
-    };
+// ------------------------------------------------ Reference path coordinate index ------------------------------------------------
+// One place of a bubble on a reference contig: the allele the contig walks, its first and last steps and the source and sink positions
+struct ReferencePlace {
+    uint32_t path_id{UINT32_MAX};
+    uint32_t allele_id{UINT32_MAX};
+    uint32_t begin{0};
+    uint32_t end{0};
+    uint64_t source_pos{0};
+    uint64_t sink_pos{0};
+    bool reverse{false};
+};
 
-    PrimaryPathIndex(
+class ReferencePathIndex {
+public:
+    ReferencePathIndex(
         const GfaGraph& graph,
         const std::vector<ReferencePath>& reference_paths,
         const std::vector<Bubble>& bubbles
@@ -4193,19 +4171,20 @@ public:
 
     const std::string& name(uint32_t path_id) const { return paths_[path_id].path->name; }
     uint64_t length(uint32_t path_id) const { return paths_[path_id].length; }
+    uint64_t trimmed_bp(uint32_t path_id) const { return paths_[path_id].path->trimmed_bp; }
+    std::string sequence(uint32_t path_id) const { return graph_.get_path_sequence(paths_[path_id].path->vertices); }  // from position trimmed_bp + 1 on
     size_t size() const { return paths_.size(); }
 
-    bool find_unique(const Bubble& bubble, Match& match, bool& multiple) const
+    // Every place where a reference contig walks one of the bubble alleles, in allele order, forward before reverse
+    std::vector<ReferencePlace> find_all(const Bubble& bubble) const
     {
-        match = {};
-        multiple = false;
-        bool found = false;
+        std::vector<ReferencePlace> places;
 
-        const auto record = [&](const Occurrence& occurrence, uint32_t allele_id, uint32_t path_size, bool reverse) {
+        const auto add_place = [&](const Occurrence& occurrence, uint32_t allele_id, uint32_t path_size, bool reverse) {
             const IndexedPath& path = paths_[occurrence.path_id];
             const uint32_t last = occurrence.position + path_size - 1;
 
-            Match candidate;
+            ReferencePlace candidate;
             candidate.path_id = occurrence.path_id;
             candidate.allele_id = allele_id;
             candidate.begin = occurrence.position;
@@ -4222,33 +4201,25 @@ public:
                 candidate.source_pos = path.begins[last];
             }
 
-            if (!found) {
-                match = candidate;
-                found = true;
-                return true;
+            for (const ReferencePlace& place : places) {
+                if (place.path_id == candidate.path_id && place.begin == candidate.begin && place.end == candidate.end) return;
             }
-
-            // Multiple identical alleles at the same primary interval are one placement.
-            if (match.path_id == candidate.path_id && match.begin == candidate.begin && match.end == candidate.end) return true;
-            multiple = true;
-            return false;
+            places.push_back(candidate);
         };
 
         const auto& alleles = bubble.get_paths();
-        for (uint32_t allele_id = 0; allele_id < alleles.size() && !multiple; ++allele_id) {
+        for (uint32_t allele_id = 0; allele_id < alleles.size(); ++allele_id) {
             const std::vector<Vertex>& allele = alleles[allele_id];
             if (allele.empty() || allele.front() != bubble.get_source() || allele.back() != bubble.get_sink()) continue;
 
             find_matches_(allele, false, [&](const Occurrence& occurrence) {
-                return record(occurrence, allele_id, static_cast<uint32_t>(allele.size()), false);
+                add_place(occurrence, allele_id, static_cast<uint32_t>(allele.size()), false);
             });
-            if (multiple) break;
-
             find_matches_(allele, true, [&](const Occurrence& occurrence) {
-                return record(occurrence, allele_id, static_cast<uint32_t>(allele.size()), true);
+                add_place(occurrence, allele_id, static_cast<uint32_t>(allele.size()), true);
             });
         }
-        return found && !multiple;
+        return places;
     }
 
 private:
@@ -4290,11 +4261,11 @@ private:
             const uint64_t overlap = i == 0 ? 0 : std::min<uint64_t>(overlaps[i - 1], node_length);
             if (overlap > assembled) return;
 
-            indexed.begins[i] = assembled - overlap;
+            indexed.begins[i] = path.trimmed_bp + assembled - overlap;
             indexed.hash[i + 1] = indexed.hash[i] * HASH_BASE_ + uint64_t(vertex.id()) + 1;
-            assembled = indexed.begins[i] + node_length;
+            assembled += node_length - overlap;
         }
-        indexed.length = assembled;
+        indexed.length = path.trimmed_bp + assembled + path.trimmed_end_bp;
 
         const uint32_t path_id = static_cast<uint32_t>(paths_.size());
         paths_.push_back(std::move(indexed));
@@ -4342,7 +4313,7 @@ private:
                     break;
                 }
             }
-            if (equal && !callback(occurrence)) return;
+            if (equal) callback(occurrence);
         }
     }
 
@@ -4352,511 +4323,68 @@ private:
     std::unordered_map<Vertex, std::vector<Occurrence>> occurrences_;
 };
 
-} // namespace
+// One haplotype's P lines as VCF reference contigs, named without the sample prefix, positions on the whole contigs
+std::vector<ReferencePath> collect_reference_paths(const GfaGraph& graph, const std::string& sample, uint8_t hap)
+{
+    const std::string haplotype = sample + ".hap" + std::to_string(hap);
+    std::vector<ReferencePath> reference_paths;
+    for (const GfaPath& path : graph.paths()) {
+        if (path.sample != haplotype || path.vertices.empty()) continue;
+        reference_paths.push_back({path.name.substr(sample.size() + 1), path.vertices, path.trimmed_bp, path.trimmed_end_bp});
+    }
+    return reference_paths;
+}
 
-
+// One VCF on the reference contigs, a GT column per haplotype with P lines: the bubble records, the MT of their alleles, each change once per column
 std::vector<MosaicSite> BubbleWriter::save_vcf(
     const std::string& output_prefix,
-    const std::string& paf_file,
-    const std::string& ref_file,
-    uint32_t min_mapq,
-    uint32_t min_aln_len,
-    const std::vector<ReferencePath>* reference_paths,
-    double mosaic_freq
+    const std::vector<ReferencePath>& reference_paths,
+    const BubbleOpts& params,
+    const std::unordered_map<std::string, std::string>& child_parents
 ) const
 {
     // ------------------------------------------------ Initialization ------------------------------------------------
-    const bool use_primary_paths = reference_paths != nullptr;
-    const bool use_liftover = !use_primary_paths && !paf_file.empty();
-    const bool use_ref = !ref_file.empty();
-    const bool use_external_ref_sequence = use_liftover && use_ref;
-    const bool use_ref_sequence = use_primary_paths || use_external_ref_sequence;
-
-    std::optional<PrimaryPathIndex> primary_index;
-    if (use_primary_paths) primary_index.emplace(graph_, *reference_paths, bubbles_);
-
+    const ReferencePathIndex reference_index(graph_, reference_paths, bubbles_);
     const ContigPathIndex contig_paths(graph_, bubbles_);
-    const bool use_p_genotypes = !contig_paths.empty();
+    const std::vector<std::string>& sample_names = contig_paths.sample_names();
+    const BubbleAnnotation annotation(sample_names, params, child_parents);
 
     log_stream() << "Writing bubble VCF to " << output_prefix << ".bubbles.vcf ...\n";
-    if (use_primary_paths) {
-        log_stream() << "  - Primary contigs used as reference: " << primary_index->size() << "\n";
-        if (primary_index->size() != reference_paths->size()) {
-            warning_stream() << "  ! Skipped " << reference_paths->size() - primary_index->size() << " invalid primary contig path(s)\n";
-        }
-    } else if (!use_liftover) {
-        log_stream() << "  - Bubble positions: taken from the graph (no PAF given)\n";
-    }
-    if (!use_primary_paths && !use_ref) {
-        log_stream() << "  - REF alleles: not filled in (no reference given)\n";
-    }
-    if (!use_primary_paths && !use_liftover && use_ref) {
-        log_stream() << "  - REF alleles: not filled in (no PAF given)\n";
-    }
-    if (use_p_genotypes) {
-        log_stream() << "  - Contigs used for genotypes: " << contig_paths.path_count() << " (from " << contig_paths.sample_names().size() << " samples)\n";
-    }
-
-    std::unordered_map<std::string, std::vector<liftover::Pafinfo>> pafs;
-    std::unordered_map<std::string, std::vector<uint32_t>> paf_ends;
-    std::unordered_map<std::string, std::vector<uint32_t>> paf_idx_ends;
-    if (use_liftover) {
-        paf_reader(paf_file, min_mapq, min_aln_len, pafs, paf_ends, paf_idx_ends);
-    }
-
-    liftover::SeqDB db;
-    if (use_external_ref_sequence && !db.load(ref_file)) {
-        error_stream() << "Cannot load the reference sequence: " << ref_file << "\n";
-        std::exit(1);
+    if (reference_index.size() != reference_paths.size()) {
+        warning_stream() << "  ! Skipped " << reference_paths.size() - reference_index.size() << " invalid reference contig path(s)\n";
     }
 
     SAVE saver(output_prefix + ".bubbles.vcf");
     std::ostringstream oss;
 
-    const std::vector<std::string>& sample_names = use_p_genotypes ?
-        contig_paths.sample_names() : graph_.sample_names();
-
-
-    // ------------------------------------------------ VCF Output ------------------------------------------------
+    // ------------------------------------------------ VCF header ------------------------------------------------
     oss << "##fileformat=VCFv4.3\n";
     oss << "##source=liftasm bubble\n";
-    if (use_primary_paths) {
-        for (uint32_t path_id = 0; path_id < primary_index->size(); ++path_id) {
-            oss << "##contig=<ID=" << primary_index->name(path_id)
-                << ",length=" << primary_index->length(path_id) << ">\n";
-        }
-    } else {
-        for (const auto& name : db.names) {
-            const std::string* seq = db.get(name);
-            if (!seq) continue;
-            oss << "##contig=<ID=" << name << ",length=" << seq->size() << ">\n";
-        }
-    }
+    std::vector<uint32_t> contig_order(reference_index.size());
+    std::iota(contig_order.begin(), contig_order.end(), 0);
+    std::sort(contig_order.begin(), contig_order.end(), [&](uint32_t a, uint32_t b) { return reference_index.name(a) < reference_index.name(b); });
+    for (uint32_t path_id : contig_order) oss << "##contig=<ID=" << reference_index.name(path_id) << ",length=" << reference_index.length(path_id) << ">\n";
     oss << "##INFO=<ID=END,Number=1,Type=Integer,Description=\"End position (1-based, inclusive)\">\n";
     oss << "##INFO=<ID=SRC,Number=1,Type=String,Description=\"Source node; reserved label separators are shown as |\">\n";
     oss << "##INFO=<ID=SNK,Number=1,Type=String,Description=\"Sink node; reserved label separators are shown as |\">\n";
     oss << "##INFO=<ID=NS,Number=1,Type=Integer,Description=\"Number of paths\">\n";
     oss << "##INFO=<ID=LN,Number=1,Type=Integer,Description=\"Total inner bp\">\n";
     oss << "##INFO=<ID=NC,Number=1,Type=Integer,Description=\"Number of inner nodes\">\n";
-    oss << "##INFO=<ID=PN,Number=.,Type=String,Description=\"Path names in genotype order; reserved label separators are shown as |\">\n";
+    oss << "##INFO=<ID=PN,Number=.,Type=String,Description=\"Inner nodes of each bubble path, sorted by contig name, not in REF/ALT order; reserved label separators are shown as |\">\n";
     oss << "##INFO=<ID=VT,Number=.,Type=String,Description=\"Variant categories from bubble nodes\">\n";
-    oss << "##INFO=<ID=MT,Number=R,Type=String,Description=\"Mutation type for REF and ALT alleles from tissue frequency\">\n";
-    oss << "##INFO=<ID=TF,Number=R,Type=Float,Description=\"Fraction of callable tissues carrying REF and ALT alleles\">\n";
-    oss << "##FORMAT=<ID=GT,Number=1,Type=String,Description=\"Genotype\">\n";
+    oss << annotation.header();
+    oss << "##FORMAT=<ID=GT,Number=1,Type=String,Description=\"Genotype; . if no contig of the haplotype is here or another record has its change\">\n";
     oss << "#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT";
-    if (sample_names.empty()) {
-        oss << "\t" << output_prefix;
-    } else {
-        for (const auto& s : sample_names) oss << "\t" << s;
-    }
+    for (const auto& s : sample_names) oss << "\t" << s;
     oss << "\n";
     saver.save(oss.str());
-    oss.str(""); oss.clear();
 
-    std::vector<VcfRecord> vcf_records;
-    vcf_records.reserve(bubbles_.size());
-    uint64_t primary_unmatched = 0;
-    uint64_t primary_ambiguous = 0;
-
-    for (const Bubble& bb : bubbles_) {
-        if (bb.get_type() != "Normal") continue;
-
-        const Vertex src_v    = bb.get_source();
-        const Vertex sink_v   = bb.get_sink();
-        const NodeId src_seg  = src_v.node();
-        const NodeId sink_seg = sink_v.node();
-
-        const std::string src_name = graph_.vertex_name(src_v);
-        const std::string sink_name = graph_.vertex_name(sink_v);
-
-        const uint64_t src_len = graph_.node_length(src_seg);
-        const uint64_t sink_len = graph_.node_length(sink_seg);
-        if (src_len == 0 || sink_len == 0) continue;
-
-        std::unordered_set<NodeId> inner_segs;
-        inner_segs.reserve(16);
-        for (const auto& p : bb.get_paths()) {
-            for (Vertex v : p) {
-                const NodeId sid = v.node();
-                if (sid == src_seg || sid == sink_seg) continue;
-                inner_segs.insert(sid);
-            }
-        }
-
-        const uint32_t inner_nodes = static_cast<uint32_t>(inner_segs.size());
-
-        uint64_t inner_bp = 0;
-        for (NodeId sid : inner_segs) {
-            const GfaNode* node = graph_.find_node(sid);
-            if (!node || graph_.node_deleted(sid)) continue;
-            inner_bp += graph_.node_length(sid);
-        }
-        const std::string variant_types = collect_variant_types_(inner_segs);
-
-        std::string chrom;
-        uint32_t ref_src_pos = 0;
-        uint32_t ref_sink_pos = 0;
-        bool bubble_need_rc_to_ref = false;
-        uint32_t primary_allele = UINT32_MAX;
-
-        BoundaryWindow src_bw, sink_bw;
-        if (use_primary_paths) {
-            PrimaryPathIndex::Match match;
-            bool multiple = false;
-            if (!primary_index->find_unique(bb, match, multiple)) {
-                multiple ? ++primary_ambiguous : ++primary_unmatched;
-                continue;
-            }
-            if (match.source_pos > UINT32_MAX || match.sink_pos > UINT32_MAX) continue;
-
-            chrom = primary_index->name(match.path_id);
-            ref_src_pos = static_cast<uint32_t>(match.source_pos);
-            ref_sink_pos = static_cast<uint32_t>(match.sink_pos);
-            bubble_need_rc_to_ref = match.reverse;
-            primary_allele = match.allele_id;
-        } else if (!use_liftover) {
-            if (!boundary_window_(src_name, true, src_len, src_bw)) continue;
-            if (!boundary_window_(sink_name, false, sink_len, sink_bw)) continue;
-            chrom = src_bw.chrom;
-            ref_src_pos = src_bw.boundary;
-            ref_sink_pos = sink_bw.boundary;
-            bubble_need_rc_to_ref = (ref_src_pos > ref_sink_pos);
-        } else {
-            if (!boundary_window_(src_name, true, src_len, src_bw)) continue;
-            if (!boundary_window_(sink_name, false, sink_len, sink_bw)) continue;
-            std::vector<liftover::LIFTresult> src_hits = paf_liftover(
-                pafs, paf_ends, paf_idx_ends, src_bw.chrom, src_bw.win_beg, src_bw.win_end
-            );
-            std::vector<liftover::LIFTresult> sink_hits = paf_liftover(
-                pafs, paf_ends, paf_idx_ends, sink_bw.chrom, sink_bw.win_beg, sink_bw.win_end
-            );
-
-            if (src_hits.empty() || sink_hits.empty()) continue;
-
-            bool found_pair = false;
-            uint64_t best_span = std::numeric_limits<uint64_t>::max();
-
-            for (const auto& sh : src_hits) {
-                uint32_t sref = 0;
-                if (!map_boundary_(sh, src_bw, sref)) continue;
-
-                for (const auto& th : sink_hits) {
-                    if (sh.tname != th.tname) continue;
-                    if (sh.strand != th.strand) continue;
-
-                    uint32_t tref = 0;
-                    if (!map_boundary_(th, sink_bw, tref)) continue;
-
-                    const uint64_t span = (sref > tref) ? (uint64_t(sref) - uint64_t(tref)) : (uint64_t(tref) - uint64_t(sref));
-                    if (!found_pair || span < best_span) {
-                        found_pair = true;
-                        best_span = span;
-                        chrom = sh.tname;
-                        ref_src_pos = sref;
-                        ref_sink_pos = tref;
-                    }
-                }
-            }
-
-            if (!found_pair) continue;
-            bubble_need_rc_to_ref = (ref_src_pos > ref_sink_pos);
-        }
-
-        uint32_t beg = std::min(ref_src_pos, ref_sink_pos);
-        uint32_t end = std::max(ref_src_pos, ref_sink_pos) + 1;
-        if (end <= beg) end = beg + 1;
-
-        if (DEBUG_ENABLED) {
-            debug_stream() << "\n";
-            debug_stream() << "src_name:" << src_name << "; sink_name:" << sink_name
-                           << "; " << chrom << ":" << beg << "-" << end
-                           << "; bubble_need_rc_to_ref:" << (bubble_need_rc_to_ref ? "true" : "false") << "\n";
-        }
-
-        std::string src_seq = graph_.get_path_sequence(std::vector<Vertex>{src_v});
-        std::string sink_seq = graph_.get_path_sequence(std::vector<Vertex>{sink_v});
-        const bool have_src_seq = !(src_seq.empty() || src_seq == "*");
-        const bool have_sink_seq = !(sink_seq.empty() || sink_seq == "*");
-
-        std::vector<std::string> path_names;
-        std::vector<std::string> allele_seqs;   // sequence or ""
-        std::vector<uint8_t> has_allele_seq;    // 1 = real sequence, 0 = missing
-        std::vector<std::vector<uint32_t>> path_sample_ids;
-        std::vector<uint32_t> bubble_path_ids;
-
-        std::vector<std::vector<uint32_t>> allele_sample_ids = use_p_genotypes ?
-            contig_paths.match_samples(bb) :
-            std::vector<std::vector<uint32_t>>(bb.get_paths().size());
-
-        for (uint32_t path_id = 0; path_id < bb.get_paths().size(); ++path_id) {
-            const auto& path = bb.get_paths()[path_id];
-            if (!use_p_genotypes) {
-                allele_sample_ids[path_id] = path_sample_ids_(path, src_seg, sink_seg);
-            }
-
-            std::vector<uint32_t> vcf_samples;
-            for (Vertex vertex : path) {
-                const NodeId sid = vertex.node();
-                if (sid == src_seg || sid == sink_seg || !node_is_vcf_variant(graph_, sid)) continue;
-                for (uint32_t sample : graph_.node_sample_ids(sid)) vcf_samples.push_back(sample);
-            }
-
-            std::sort(vcf_samples.begin(), vcf_samples.end());
-            vcf_samples.erase(std::unique(vcf_samples.begin(), vcf_samples.end()), vcf_samples.end());
-
-            if (!vcf_samples.empty()) {
-                if (use_p_genotypes) vcf_samples = contig_paths.map_graph_samples(vcf_samples);
-                auto& samples = allele_sample_ids[path_id];
-                samples.insert(samples.end(), vcf_samples.begin(), vcf_samples.end());
-                std::sort(samples.begin(), samples.end());
-                samples.erase(std::unique(samples.begin(), samples.end()), samples.end());
-            }
-        }
-
-        path_names.reserve(bb.get_paths().size());
-        allele_seqs.reserve(bb.get_paths().size());
-        has_allele_seq.reserve(bb.get_paths().size());
-        path_sample_ids.reserve(bb.get_paths().size());
-        bubble_path_ids.reserve(bb.get_paths().size());
-
-        for (uint32_t path_id = 0; path_id < bb.get_paths().size(); ++path_id) {
-            const auto& p = bb.get_paths()[path_id];
-            if (p.empty()) continue;
-
-            path_names.push_back(path_name_(p, src_seg, sink_seg));
-            path_sample_ids.push_back(allele_sample_ids[path_id]);
-            bubble_path_ids.push_back(path_id);
-
-            if (!use_ref_sequence) {
-                std::vector<Vertex> inner_path;
-                inner_path.reserve(p.size());
-                for (Vertex v : p) {
-                    const NodeId sid = v.node();
-                    if (sid == src_seg || sid == sink_seg) continue;
-                    inner_path.push_back(v);
-                }
-
-                if (inner_path.empty()) {
-                    allele_seqs.emplace_back("");
-                    has_allele_seq.push_back(1);
-                } else {
-                    std::string alt_seq = graph_.get_path_sequence(inner_path);
-                    if (alt_seq.empty() || alt_seq == "*") {
-                        allele_seqs.emplace_back("");
-                        has_allele_seq.push_back(0);
-                    } else {
-                        if (bubble_need_rc_to_ref) alt_seq = seqUtils::revcomp(alt_seq);
-                        allele_seqs.push_back(std::move(alt_seq));
-                        has_allele_seq.push_back(1);
-                    }
-                }
-            } else {
-                if (!have_src_seq || !have_sink_seq) {
-                    allele_seqs.emplace_back("");
-                    has_allele_seq.push_back(0);
-                    continue;
-                }
-
-                std::string full = graph_.get_path_sequence(p);
-                if (full.empty() || full == "*") {
-                    allele_seqs.emplace_back("");
-                    has_allele_seq.push_back(0);
-                    continue;
-                }
-
-                if (bubble_need_rc_to_ref) {
-                    full = seqUtils::revcomp(full);
-                }
-
-                const size_t left_anchor = bubble_need_rc_to_ref ? (sink_seq.size() - 1) : (src_seq.size() - 1);
-                const size_t right_anchor = bubble_need_rc_to_ref ? (full.size() - src_seq.size()) : (full.size() - sink_seq.size());
-
-                if (left_anchor >= full.size() || right_anchor >= full.size() || right_anchor < left_anchor) {
-                    allele_seqs.emplace_back("");
-                    has_allele_seq.push_back(0);
-                    continue;
-                }
-
-                allele_seqs.push_back(full.substr(left_anchor, right_anchor - left_anchor + 1));
-                has_allele_seq.push_back(1);
-            }
-        }
-
-        if (path_names.empty()) continue;
-
-        const bool have_any_allele_seq = std::find(has_allele_seq.begin(), has_allele_seq.end(), uint8_t(1)) != has_allele_seq.end();
-
-        if (!use_ref_sequence) {
-            VcfRecord rec;
-            rec.chrom = chrom;
-            rec.pos = beg + 1;
-            rec.end = end;
-            rec.src = src_name;
-            rec.snk = sink_name;
-            rec.ns = static_cast<uint32_t>(bb.get_paths().size());
-            rec.ln = inner_bp;
-            rec.nc = inner_nodes;
-            rec.vt = variant_types;
-            rec.path_names = std::move(path_names);
-
-            if (!have_any_allele_seq) {
-                rec.ref = ".";
-                rec.alt = ".";
-                rec.gt_tokens.assign(rec.path_names.size(), ".");
-                rec.sample_gt_tokens = sample_gt_tokens_(rec.gt_tokens, path_sample_ids, sample_names.size());
-                vcf_records.push_back(std::move(rec));
-                continue;
-            }
-
-            rec.ref = "N";
-
-            std::vector<std::string> alt_alleles;
-            std::unordered_map<std::string, int> alt_index;
-            rec.gt_tokens.reserve(allele_seqs.size());
-
-            for (size_t i = 0; i < allele_seqs.size(); ++i) {
-                if (!has_allele_seq[i]) {
-                    rec.gt_tokens.push_back(".");
-                    continue;
-                }
-
-                const std::string& seq = allele_seqs[i];
-                auto it = alt_index.find(seq);
-                if (it == alt_index.end()) {
-                    const int idx = static_cast<int>(alt_alleles.size()) + 1;
-                    alt_alleles.push_back(seq.empty() ? "." : seq);
-                    alt_index.emplace(seq, idx);
-                    rec.gt_tokens.push_back(std::to_string(idx));
-                } else {
-                    rec.gt_tokens.push_back(std::to_string(it->second));
-                }
-            }
-
-            if (alt_alleles.empty()) {
-                rec.alt = ".";
-                if (rec.gt_tokens.empty()) rec.gt_tokens.assign(rec.path_names.size(), ".");
-            } else {
-                rec.alt = join_strings_(alt_alleles, ",");
-            }
-
-            rec.sample_gt_tokens = sample_gt_tokens_(rec.gt_tokens, path_sample_ids, sample_names.size());
-            vcf_records.push_back(std::move(rec));
-            continue;
-        }
-
-        VcfRecord rec;
-        rec.chrom = chrom;
-        rec.pos = beg + 1;
-        rec.end = end;
-        rec.src = src_name;
-        rec.snk = sink_name;
-        rec.ns = static_cast<uint32_t>(bb.get_paths().size());
-        rec.ln = inner_bp;
-        rec.nc = inner_nodes;
-        rec.vt = variant_types;
-        rec.path_names = std::move(path_names);
-
-        if (!have_any_allele_seq) {
-            rec.ref = ".";
-            rec.alt = ".";
-            rec.gt_tokens.assign(rec.path_names.size(), ".");
-            rec.sample_gt_tokens = sample_gt_tokens_(rec.gt_tokens, path_sample_ids, sample_names.size());
-            vcf_records.push_back(std::move(rec));
-            continue;
-        }
-
-        const std::string* ref_ptr = nullptr;
-        std::string ref_seq;
-
-        if (use_primary_paths) {
-            const auto selected = std::find(bubble_path_ids.begin(), bubble_path_ids.end(), primary_allele);
-            if (selected == bubble_path_ids.end()) continue;
-
-            const size_t selected_index = static_cast<size_t>(selected - bubble_path_ids.begin());
-            if (!has_allele_seq[selected_index]) continue;
-            ref_seq = allele_seqs[selected_index];
-        } else {
-            ref_ptr = db.get(chrom);
-            if (!ref_ptr || end > ref_ptr->size()) continue;
-            ref_seq = ref_ptr->substr(beg, end - beg);
-        }
-        if (ref_seq.empty()) continue;
-
-        uint32_t out_pos1 = beg + 1;
-
-        std::vector<std::string> called_alleles;
-        called_alleles.reserve(allele_seqs.size());
-
-        for (size_t i = 0; i < allele_seqs.size(); ++i) {
-            if (!has_allele_seq[i]) continue;
-            called_alleles.push_back(allele_seqs[i]);
-        }
-
-        while (!called_alleles.empty() && !first_base_all_same_(ref_seq, called_alleles)) {
-            if (use_primary_paths) break;
-            if (beg == 0) break;
-            --beg;
-            out_pos1 = beg + 1;
-            ref_seq.insert(ref_seq.begin(), (*ref_ptr)[beg]);
-            for (auto& a : called_alleles) {
-                a.insert(a.begin(), (*ref_ptr)[beg]);
-            }
-        }
-        if (use_primary_paths && !first_base_all_same_(ref_seq, called_alleles)) continue;
-
-        while (can_trim_prefix_(ref_seq, called_alleles)) {
-            ref_seq.erase(ref_seq.begin());
-            for (auto& a : called_alleles) a.erase(a.begin());
-            ++out_pos1;
-        }
-
-        while (can_trim_suffix_(ref_seq, called_alleles)) {
-            ref_seq.pop_back();
-            for (auto& a : called_alleles) a.pop_back();
-        }
-
-        std::vector<std::string> alt_alleles;
-        std::unordered_map<std::string, int> alt_index;
-        rec.gt_tokens.reserve(allele_seqs.size());
-
-        size_t ci = 0;
-        for (size_t i = 0; i < allele_seqs.size(); ++i) {
-            if (!has_allele_seq[i]) {
-                rec.gt_tokens.push_back(".");
-                continue;
-            }
-
-            const std::string& seq = called_alleles[ci++];
-            if (seq == ref_seq) {
-                rec.gt_tokens.push_back("0");
-            } else {
-                auto it = alt_index.find(seq);
-                if (it == alt_index.end()) {
-                    const int idx = static_cast<int>(alt_alleles.size()) + 1;
-                    alt_alleles.push_back(seq);
-                    alt_index.emplace(seq, idx);
-                    rec.gt_tokens.push_back(std::to_string(idx));
-                } else {
-                    rec.gt_tokens.push_back(std::to_string(it->second));
-                }
-            }
-        }
-
-        if (alt_alleles.empty()) continue;
-
-        rec.pos = out_pos1;
-        rec.end = out_pos1 + static_cast<uint32_t>(ref_seq.size()) - 1;
-        rec.ref = std::move(ref_seq);
-        rec.alt = join_strings_(alt_alleles, ",");
-        rec.sample_gt_tokens = sample_gt_tokens_(rec.gt_tokens, path_sample_ids, sample_names.size());
-        vcf_records.push_back(std::move(rec));
-    }
-
-    // Nested bubbles can normalize to the same VCF allele. Keep the larger
-    // bubble as the representative and merge its sample evidence below.
+    // ------------------------------------------------ VCF records ------------------------------------------------
+    std::vector<VcfRecord> vcf_records = collect_vcf_records_(reference_index, contig_paths, params.keep_nested);
     std::sort(vcf_records.begin(), vcf_records.end(), [](const VcfRecord& a, const VcfRecord& b) {
         if (a.chrom != b.chrom) return a.chrom < b.chrom;
         if (a.pos != b.pos) return a.pos < b.pos;
+        if (a.end != b.end) return a.end > b.end;
         if (a.ref != b.ref) return a.ref < b.ref;
         if (a.alt != b.alt) return a.alt < b.alt;
         if (a.ln != b.ln) return a.ln > b.ln;
@@ -4865,50 +4393,378 @@ std::vector<MosaicSite> BubbleWriter::save_vcf(
         if (a.src != b.src) return a.src < b.src;
         return a.snk < b.snk;
     });
+    vcf_records.erase(std::unique(vcf_records.begin(), vcf_records.end(), same_vcf_allele_), vcf_records.end());
 
-    const size_t before_merge = vcf_records.size();
-    size_t kept = 0;
-    for (size_t i = 0; i < vcf_records.size(); ++i) {
-        if (kept > 0 && same_vcf_allele_(vcf_records[kept - 1], vcf_records[i])) {
-            // A complete P-line match is already a haploid call. Keep the
-            // larger representative instead of combining nested-bubble calls.
-            if (!use_p_genotypes) {
-                merge_sample_genotypes_(vcf_records[kept - 1], vcf_records[i]);
-            }
-            continue;
+    // ------------------------------------------------ Mutation annotation ------------------------------------------------
+    if (annotation.writes_mt()) {
+        std::unordered_map<std::string_view, uint32_t> path_ids;
+        for (uint32_t path_id = 0; path_id < reference_index.size(); ++path_id) path_ids.emplace(reference_index.name(path_id), path_id);
+        std::vector<std::pair<size_t, size_t>> contig_records;
+        for (size_t begin = 0, end = 0; begin < vcf_records.size(); begin = end) {
+            while (end < vcf_records.size() && vcf_records[end].chrom == vcf_records[begin].chrom) ++end;
+            contig_records.emplace_back(begin, end);
         }
-        if (kept != i) vcf_records[kept] = std::move(vcf_records[i]);
-        ++kept;
+        ThreadPool pool(std::max<uint32_t>(1, params.threads));
+        ProgressTracker prog(contig_records.size());
+        pool.parallel_for(contig_records.size(), [&](size_t i) {
+            const auto [begin, end] = contig_records[i];
+            const uint32_t path_id = path_ids.at(vcf_records[begin].chrom);
+            const std::string sequence = annotation.uses_sequence() ? reference_index.sequence(path_id) : std::string();
+            annotation.annotate({vcf_records.data() + begin, end - begin}, sequence, reference_index.trimmed_bp(path_id));
+            prog.hit();
+        });
+        pool.stop();
+        prog.finish();
     }
-    vcf_records.resize(kept);
-
-    BubbleAnnotation annotation(sample_names, mosaic_freq);
     std::vector<MosaicSite> mosaic_sites;
+    for (const VcfRecord& record : vcf_records) {
+        if (!record.marked || params.mosaic_freq <= 0) continue;
+        bool anchored = true;
+        for (size_t allele = 1; anchored && allele < 2 + std::count(record.alt.begin(), record.alt.end(), ','); ++allele) anchored = record.allele(allele).front() == record.ref.front();
+        const uint32_t begin = record.pos - 1 + anchored;
+        mosaic_sites.push_back({record.chrom, begin, std::max(record.end, begin + 1)});
+    }
+
+    // ------------------------------------------------ Output ------------------------------------------------
+    select_vcf_records_(vcf_records);
+    uint64_t marked_records = 0;
     for (size_t i = 0; i < vcf_records.size(); ++i) {
         normalize_vcf_record_(vcf_records, i);
-        annotation.annotate(vcf_records[i]);
-        if (vcf_records[i].mosaic && vcf_records[i].pos > 0) {
-            mosaic_sites.push_back({
-                vcf_records[i].chrom,
-                vcf_records[i].pos - 1,
-                vcf_records[i].end
-            });
-        }
+        annotation.clear_unwritten_denovo(vcf_records[i]);
+        marked_records += vcf_records[i].marked;
         saver.save(vcf_record_string_(vcf_records[i]));
     }
-
-    if (use_primary_paths && primary_unmatched > 0) {
-        log_stream() << "  - Bubbles skipped (no allele exactly on a primary contig): " << primary_unmatched << '\n';
-    }
-    if (use_primary_paths && primary_ambiguous > 0) {
-        log_stream() << "  - Bubbles skipped (found at several places on the primary contigs): " << primary_ambiguous << '\n';
-    }
-    if (before_merge > vcf_records.size()) {
-        log_stream() << "  - Duplicate VCF alleles merged: "
-                     << before_merge - vcf_records.size() << "\n";
-    }
+    if (marked_records > 0) log_stream() << "  - VCF records with a " << annotation.marked_type() << " allele: " << marked_records << "\n";
     log_stream() << "  - VCF records written: " << vcf_records.size() << "\n\n";
     return mosaic_sites;
+}
+
+// A record at each place of each bubble on the reference contigs; with nested bubbles kept, an open bubble gets none where an end lies inside a closed bubble's record
+std::vector<VcfRecord> BubbleWriter::collect_vcf_records_(
+    const ReferencePathIndex& reference_index,
+    const ContigPathIndex& contig_paths,
+    bool keep_nested
+) const
+{
+    std::vector<VcfRecord> records;
+    records.reserve(bubbles_.size());
+    std::vector<std::vector<std::pair<uint32_t, uint32_t>>> closed_steps(reference_index.size());
+
+    // A step strictly inside a closed record: sorted by first step, the second step is the largest last step so far
+    const auto inside_closed = [&](uint32_t path_id, uint32_t step) {
+        const auto& steps = closed_steps[path_id];
+        const auto after = std::lower_bound(steps.begin(), steps.end(), std::make_pair(step, uint32_t(0)));
+        return after != steps.begin() && std::prev(after)->second > step;
+    };
+
+    const auto add_records = [&](const Bubble& bb, bool open) {
+        for (const ReferencePlace& place : reference_index.find_all(bb)) {
+            if (open && (inside_closed(place.path_id, place.begin) || inside_closed(place.path_id, place.end))) continue;
+            const size_t before = records.size();
+            add_vcf_record_(bb, reference_index.name(place.path_id), place, contig_paths, records);
+            if (!open && records.size() > before) closed_steps[place.path_id].emplace_back(place.begin, place.end);
+        }
+    };
+
+    std::vector<const Bubble*> open_bubbles;
+    for (const Bubble& bb : bubbles_) {
+        if (bb.get_type() != "Normal") continue;
+        if (graph_.node_length(bb.get_source().node()) == 0 || graph_.node_length(bb.get_sink().node()) == 0) continue;
+        if (keep_nested && is_open_bubble_(bb)) open_bubbles.push_back(&bb);
+        else add_records(bb, false);
+    }
+    for (auto& steps : closed_steps) {
+        std::sort(steps.begin(), steps.end());
+        for (size_t i = 1; i < steps.size(); ++i) steps[i].second = std::max(steps[i].second, steps[i - 1].second);
+    }
+    for (const Bubble* bb : open_bubbles) add_records(*bb, true);
+    return records;
+}
+
+// One VCF record of a bubble at one place: REF from the allele the reference contig walks there, a GT column per haplotype with P lines
+void BubbleWriter::add_vcf_record_(
+    const Bubble& bb,
+    const std::string& chrom,
+    const ReferencePlace& place,
+    const ContigPathIndex& contig_paths,
+    std::vector<VcfRecord>& vcf_records
+) const
+{
+    if (place.source_pos > UINT32_MAX || place.sink_pos > UINT32_MAX) return;
+
+    const Vertex src_v    = bb.get_source();
+    const Vertex sink_v   = bb.get_sink();
+    const NodeId src_seg  = src_v.node();
+    const NodeId sink_seg = sink_v.node();
+
+    const std::string src_name = graph_.vertex_name(src_v);
+    const std::string sink_name = graph_.vertex_name(sink_v);
+
+    const std::unordered_set<NodeId> inner_segs = collect_inner_nodes_(bb);
+    const uint32_t inner_nodes = static_cast<uint32_t>(inner_segs.size());
+
+    uint64_t inner_bp = 0;
+    for (NodeId sid : inner_segs) {
+        const GfaNode* node = graph_.find_node(sid);
+        if (!node || graph_.node_deleted(sid)) continue;
+        inner_bp += graph_.node_length(sid);
+    }
+    const std::string variant_types = collect_variant_types_(inner_segs);
+
+    const bool bubble_need_rc_to_ref = place.reverse;
+    const uint32_t beg = static_cast<uint32_t>(std::min(place.source_pos, place.sink_pos));
+    uint32_t end = static_cast<uint32_t>(std::max(place.source_pos, place.sink_pos)) + 1;
+    if (end <= beg) end = beg + 1;
+
+    if (DEBUG_ENABLED) {
+        debug_stream() << "\n";
+        debug_stream() << "src_name:" << src_name << "; sink_name:" << sink_name
+                       << "; " << chrom << ":" << beg << "-" << end
+                       << "; bubble_need_rc_to_ref:" << (bubble_need_rc_to_ref ? "true" : "false") << "\n";
+    }
+
+    // ------------------------------------------------ Allele sequences and their samples ------------------------------------------------
+    std::string src_seq = graph_.get_path_sequence(std::vector<Vertex>{src_v});
+    std::string sink_seq = graph_.get_path_sequence(std::vector<Vertex>{sink_v});
+    const bool have_src_seq = !(src_seq.empty() || src_seq == "*");
+    const bool have_sink_seq = !(sink_seq.empty() || sink_seq == "*");
+
+    std::vector<std::string> path_names;
+    std::vector<std::string> allele_seqs;   // sequence or ""
+    std::vector<uint8_t> has_allele_seq;    // 1 = real sequence, 0 = missing
+    std::vector<std::vector<uint32_t>> path_sample_ids;
+    std::vector<uint32_t> bubble_path_ids;
+
+    std::vector<std::vector<uint32_t>> allele_sample_ids = contig_paths.match_samples(bb);
+
+    path_names.reserve(bb.get_paths().size());
+    allele_seqs.reserve(bb.get_paths().size());
+    has_allele_seq.reserve(bb.get_paths().size());
+    path_sample_ids.reserve(bb.get_paths().size());
+    bubble_path_ids.reserve(bb.get_paths().size());
+
+    for (uint32_t path_id = 0; path_id < bb.get_paths().size(); ++path_id) {
+        const auto& p = bb.get_paths()[path_id];
+        if (p.empty()) continue;
+
+        std::vector<uint32_t> variant_samples;
+        for (Vertex vertex : p) {
+            const NodeId sid = vertex.node();
+            if (sid == src_seg || sid == sink_seg || !node_is_vcf_variant(graph_, sid)) continue;
+            for (uint32_t sample : graph_.node_sample_ids(sid)) variant_samples.push_back(sample);
+        }
+        std::vector<uint32_t>& samples = allele_sample_ids[path_id];
+        if (!variant_samples.empty()) {
+            for (uint32_t sample : contig_paths.map_graph_samples(variant_samples)) samples.push_back(sample);
+            std::sort(samples.begin(), samples.end());
+            samples.erase(std::unique(samples.begin(), samples.end()), samples.end());
+        }
+
+        path_names.push_back(path_name_(p, src_seg, sink_seg));
+        path_sample_ids.push_back(samples);
+        bubble_path_ids.push_back(path_id);
+
+        if (!have_src_seq || !have_sink_seq) {
+            allele_seqs.emplace_back("");
+            has_allele_seq.push_back(0);
+            continue;
+        }
+
+        std::string full = graph_.get_path_sequence(p);
+        if (full.empty() || full == "*") {
+            allele_seqs.emplace_back("");
+            has_allele_seq.push_back(0);
+            continue;
+        }
+
+        if (bubble_need_rc_to_ref) {
+            full = seqUtils::revcomp(full);
+        }
+
+        const size_t left_anchor = bubble_need_rc_to_ref ? (sink_seq.size() - 1) : (src_seq.size() - 1);
+        const size_t right_anchor = bubble_need_rc_to_ref ? (full.size() - src_seq.size()) : (full.size() - sink_seq.size());
+
+        if (left_anchor >= full.size() || right_anchor >= full.size() || right_anchor < left_anchor) {
+            allele_seqs.emplace_back("");
+            has_allele_seq.push_back(0);
+            continue;
+        }
+
+        allele_seqs.push_back(full.substr(left_anchor, right_anchor - left_anchor + 1));
+        has_allele_seq.push_back(1);
+    }
+
+    if (path_names.empty()) return;
+
+    const bool have_any_allele_seq = std::find(has_allele_seq.begin(), has_allele_seq.end(), uint8_t(1)) != has_allele_seq.end();
+
+    // ------------------------------------------------ REF, ALT and genotypes ------------------------------------------------
+    VcfRecord rec;
+    rec.chrom = chrom;
+    rec.pos = beg + 1;
+    rec.end = end;
+    rec.bubble_pos = beg + 1;
+    rec.bubble_end = end;
+    rec.src = src_name;
+    rec.snk = sink_name;
+    rec.ns = static_cast<uint32_t>(bb.get_paths().size());
+    rec.ln = inner_bp;
+    rec.nc = inner_nodes;
+    rec.vt = variant_types;
+    rec.path_names = std::move(path_names);
+
+    if (!have_any_allele_seq) {
+        rec.ref = ".";
+        rec.alt = ".";
+        rec.sample_gt_tokens.assign(contig_paths.sample_names().size(), ".");
+        vcf_records.push_back(std::move(rec));
+        return;
+    }
+
+    const auto selected = std::find(bubble_path_ids.begin(), bubble_path_ids.end(), place.allele_id);
+    if (selected == bubble_path_ids.end()) return;
+    const size_t selected_index = static_cast<size_t>(selected - bubble_path_ids.begin());
+    if (!has_allele_seq[selected_index]) return;
+    std::string ref_seq = allele_seqs[selected_index];
+    if (ref_seq.empty()) return;
+
+    std::vector<std::string> called_alleles;
+    called_alleles.reserve(allele_seqs.size());
+
+    for (size_t i = 0; i < allele_seqs.size(); ++i) {
+        if (!has_allele_seq[i]) continue;
+        called_alleles.push_back(allele_seqs[i]);
+    }
+    if (!first_base_all_same_(ref_seq, called_alleles)) return;
+
+    while (can_trim_suffix_(ref_seq, called_alleles)) {
+        ref_seq.pop_back();
+        for (auto& a : called_alleles) a.pop_back();
+    }
+
+    while (can_trim_prefix_(ref_seq, called_alleles)) {
+        ref_seq.erase(ref_seq.begin());
+        for (auto& a : called_alleles) a.erase(a.begin());
+        ++rec.pos;
+    }
+
+    std::vector<std::string> alt_alleles;
+    std::unordered_map<std::string, int> alt_index;
+    std::vector<std::string> gt_tokens;
+    gt_tokens.reserve(allele_seqs.size());
+
+    size_t ci = 0;
+    for (size_t i = 0; i < allele_seqs.size(); ++i) {
+        if (!has_allele_seq[i]) {
+            gt_tokens.push_back(".");
+            continue;
+        }
+
+        const std::string& seq = called_alleles[ci++];
+        if (seq == ref_seq) {
+            gt_tokens.push_back("0");
+        } else {
+            auto it = alt_index.find(seq);
+            if (it == alt_index.end()) {
+                const int idx = static_cast<int>(alt_alleles.size()) + 1;
+                alt_alleles.push_back(seq);
+                alt_index.emplace(seq, idx);
+                gt_tokens.push_back(std::to_string(idx));
+            } else {
+                gt_tokens.push_back(std::to_string(it->second));
+            }
+        }
+    }
+
+    if (alt_alleles.empty()) return;
+
+    rec.end = rec.pos + static_cast<uint32_t>(ref_seq.size()) - 1;
+    rec.ref = std::move(ref_seq);
+    rec.alt = join_strings_(alt_alleles, ",");
+    rec.sample_gt_tokens = sample_gt_tokens_(gt_tokens, path_sample_ids, contig_paths.sample_names().size());
+    vcf_records.push_back(std::move(rec));
+}
+
+// Inner nodes of a bubble: the nodes of its paths other than the source and the sink
+std::unordered_set<NodeId> BubbleWriter::collect_inner_nodes_(const Bubble& bb)
+{
+    const NodeId src_seg = bb.get_source().node();
+    const NodeId sink_seg = bb.get_sink().node();
+    std::unordered_set<NodeId> inner_segs;
+    inner_segs.reserve(16);
+    for (const auto& p : bb.get_paths()) {
+        for (Vertex v : p) {
+            if (v.node() != src_seg && v.node() != sink_seg) inner_segs.insert(v.node());
+        }
+    }
+    return inner_segs;
+}
+
+// Open bubble: an inner node links to a node outside it, so haplotypes can enter or leave it in the middle
+bool BubbleWriter::is_open_bubble_(const Bubble& bb) const
+{
+    const NodeId src_seg = bb.get_source().node();
+    const NodeId sink_seg = bb.get_sink().node();
+    const std::unordered_set<NodeId> inner_segs = collect_inner_nodes_(bb);
+    for (NodeId sid : inner_segs) {
+        for (Vertex side : {sid.forward(), sid.forward().flip()}) {
+            for (const GfaArc& arc : graph_.out_arcs(side)) {
+                const NodeId next = arc.target.node();
+                if (next != src_seg && next != sink_seg && !inner_segs.contains(next)) return true;
+            }
+        }
+    }
+    return false;
+}
+
+// Each change once per GT column, in VCF order: a repeat becomes ., or replaces the kept calls its bubble strictly holds; '/' calls stay; records left with only . go
+void BubbleWriter::select_vcf_records_(std::vector<VcfRecord>& records)
+{
+    const size_t columns = records.empty() ? 0 : records.front().sample_gt_tokens.size();
+    std::vector<std::vector<size_t>> kept_calls(columns);
+    std::vector<std::vector<size_t>> reaching_calls(columns);
+    std::vector<uint8_t> called(records.size(), 0);
+
+    for (size_t i = 0; i < records.size(); ++i) {
+        VcfRecord& record = records[i];
+        if (i > 0 && record.chrom != records[i - 1].chrom) {
+            for (auto& calls : kept_calls) calls.clear();
+            for (auto& reaching : reaching_calls) reaching.clear();
+        }
+        for (size_t column = 0; column < columns; ++column) {
+            std::string& gt = record.sample_gt_tokens[column];
+            if (gt == "." || gt.find('/') != std::string::npos) continue;
+            called[i] = 1;
+            auto& calls = kept_calls[column];
+            auto& reaching = reaching_calls[column];
+            std::erase_if(reaching, [&](size_t k) { return records[k].bubble_end < record.pos; });
+            const VcfRecord* last = calls.empty() ? nullptr : &records[calls.back()];
+            const bool holds_last = last && record.pos <= last->end && record.holds_bubble(*last) && !last->holds_bubble(record);
+            const bool after_last = last && !holds_last
+                && (record.pos <= last->end || record.same_change_after(*last, std::stoul(last->sample_gt_tokens[column]), std::stoul(gt)));
+            const bool inside_kept = std::any_of(reaching.begin(), reaching.end(), [&](size_t k) { return records[k].holds_bubble(record); });
+            if (after_last || inside_kept) {
+                gt = ".";
+                continue;
+            }
+            for (size_t k = calls.size(); k-- > 0 && records[calls[k]].pos >= record.bubble_pos;) {
+                VcfRecord& inner = records[calls[k]];
+                std::string& inner_gt = inner.sample_gt_tokens[column];
+                if (inner_gt != "." && record.holds_bubble(inner)) inner_gt = ".";
+            }
+            calls.push_back(i);
+            reaching.push_back(i);
+        }
+    }
+
+    size_t written = 0;
+    for (size_t i = 0; i < records.size(); ++i) {
+        const auto& gts = records[i].sample_gt_tokens;
+        if (called[i] && std::all_of(gts.begin(), gts.end(), [](const std::string& gt) { return gt == "."; })) continue;
+        if (written != i) records[written] = std::move(records[i]);
+        ++written;
+    }
+    records.resize(written);
 }
 
 std::string BubbleWriter::node_variant_types_(NodeId sid) const
@@ -4998,72 +4854,6 @@ uint64_t BubbleWriter::path_span_(
     return total >= overlap_bp ? total - overlap_bp : 0;
 }
 
-bool BubbleWriter::boundary_window_(
-    const std::string& name_with_sign,
-    bool is_source,
-    uint64_t plain_len,
-    BoundaryWindow& out
-) const {
-    static constexpr uint32_t FLANK = 100;
-    out = {};
-    if (name_with_sign.empty()) return false;
-
-    std::string base = name_with_sign;
-    bool reverse = false;
-    if (base.back() == '+' || base.back() == '-') {
-        reverse = base.back() == '-';
-        base.pop_back();
-    }
-    if (base.empty()) return false;
-
-    if (base.find(':') == std::string::npos) {
-        if (plain_len == 0) return false;
-        out.chrom = base;
-        out.win_end = static_cast<uint32_t>(std::min<uint64_t>(plain_len, UINT32_MAX));
-        if (out.win_end == 0) return false;
-        out.boundary = is_source ? (reverse ? 0 : out.win_end - 1) : (reverse ? out.win_end - 1 : 0);
-        out.boundary_is_left = out.boundary == 0;
-        return true;
-    }
-
-    gfaName parser(';');
-    const auto pieces = parser.parse_composite_with_dir(parser.force_name_dir(base, reverse));
-    if (pieces.empty()) return false;
-
-    const auto& piece = is_source ? pieces.back() : pieces.front();
-    if (piece.hi <= piece.lo) return false;
-    out.chrom = piece.root;
-
-    const bool take_head = is_source ? piece.rev : !piece.rev;
-    if (take_head) {
-        out.win_beg = static_cast<uint32_t>(piece.lo);
-        out.win_end = static_cast<uint32_t>(std::min<uint64_t>(piece.hi, piece.lo + FLANK));
-        out.boundary = out.win_beg;
-        out.boundary_is_left = true;
-    } else {
-        out.win_beg = static_cast<uint32_t>(piece.hi > FLANK ? std::max<uint64_t>(piece.lo, piece.hi - FLANK) : piece.lo);
-        out.win_end = static_cast<uint32_t>(piece.hi);
-        if (out.win_end <= out.win_beg) return false;
-        out.boundary = out.win_end - 1;
-        out.boundary_is_left = false;
-    }
-    return out.win_end > out.win_beg;
-}
-
-bool BubbleWriter::map_boundary_(
-    const liftover::LIFTresult& hit,
-    const BoundaryWindow& window,
-    uint32_t& ref_pos
-) {
-    if (hit.tend <= hit.tbeg) return false;
-    if (window.boundary_is_left) {
-        ref_pos = hit.strand == '+' ? static_cast<uint32_t>(hit.tbeg) : static_cast<uint32_t>(hit.tend - 1);
-    } else {
-        ref_pos = hit.strand == '+' ? static_cast<uint32_t>(hit.tend - 1) : static_cast<uint32_t>(hit.tbeg);
-    }
-    return true;
-}
-
 bool BubbleWriter::first_base_all_same_(const std::string& ref, const std::vector<std::string>& alleles)
 {
     if (ref.empty()) return false;
@@ -5091,7 +4881,8 @@ bool BubbleWriter::can_trim_suffix_(const std::string& ref, const std::vector<st
     return true;
 }
 
-std::string BubbleWriter::path_root_(const std::string& path_name) const
+// Sort key of a path label: the contig of the last piece of its first node name (<root>:<lo>-<hi>;...), else that node name
+std::string BubbleWriter::path_root_(const std::string& path_name)
 {
     if (path_name.empty() || path_name == "*") return {};
 
@@ -5099,23 +4890,11 @@ std::string BubbleWriter::path_root_(const std::string& path_name) const
     if (name.front() == '<' || name.front() == '>') name.erase(name.begin());
     const size_t cut = name.find_first_of("<>,");
     if (cut != std::string::npos) name.resize(cut);
+    if (name.empty() || name.find(':') == std::string::npos) return name;
 
-    BoundaryWindow window;
-    return boundary_window_(name, true, 1, window) ? window.chrom : name;
-}
-
-std::vector<uint32_t> BubbleWriter::path_sample_ids_(
-    const std::vector<Vertex>& path,
-    NodeId src_seg,
-    NodeId sink_seg
-) const {
-    std::vector<uint32_t> ids;
-    for (Vertex vertex : path) {
-        const NodeId sid = vertex.node();
-        if (sid == src_seg || sid == sink_seg) continue;
-        graph_.merge_sample_ids_into(ids, graph_.node_sample_ids(sid));
-    }
-    return ids;
+    gfaName parser(';');
+    const auto pieces = parser.parse_composite_with_dir(parser.force_name_dir(name, false));
+    return !pieces.empty() && pieces.back().hi > pieces.back().lo ? pieces.back().root : name;
 }
 
 std::vector<std::string> BubbleWriter::sample_gt_tokens_(
@@ -5158,50 +4937,6 @@ bool BubbleWriter::same_vcf_allele_(const VcfRecord& a, const VcfRecord& b)
     return a.chrom == b.chrom && a.pos == b.pos && a.ref == b.ref && a.alt == b.alt;
 }
 
-std::string BubbleWriter::merge_genotypes_(std::string_view a, std::string_view b)
-{
-    std::vector<uint32_t> alleles;
-    auto collect = [&alleles](std::string_view genotype) {
-        uint32_t allele = 0;
-        bool have_allele = false;
-        for (size_t i = 0; i <= genotype.size(); ++i) {
-            const char c = i < genotype.size() ? genotype[i] : '/';
-            if (c >= '0' && c <= '9') {
-                allele = allele * 10 + static_cast<uint32_t>(c - '0');
-                have_allele = true;
-            } else if (c == '/' || c == '|') {
-                if (have_allele) alleles.push_back(allele);
-                allele = 0;
-                have_allele = false;
-            }
-        }
-    };
-    collect(a);
-    collect(b);
-    if (alleles.empty()) return ".";
-
-    std::sort(alleles.begin(), alleles.end());
-    alleles.erase(std::unique(alleles.begin(), alleles.end()), alleles.end());
-    std::string merged;
-    for (uint32_t allele : alleles) {
-        if (!merged.empty()) merged.push_back('/');
-        merged += std::to_string(allele);
-    }
-    return merged;
-}
-
-void BubbleWriter::merge_sample_genotypes_(VcfRecord& target, const VcfRecord& duplicate)
-{
-    if (target.sample_gt_tokens.size() < duplicate.sample_gt_tokens.size()) {
-        target.sample_gt_tokens.resize(duplicate.sample_gt_tokens.size(), ".");
-    }
-    for (size_t i = 0; i < duplicate.sample_gt_tokens.size(); ++i) {
-        target.sample_gt_tokens[i] = merge_genotypes_(
-            target.sample_gt_tokens[i], duplicate.sample_gt_tokens[i]
-        );
-    }
-}
-
 // Keep graph labels readable while replacing characters that delimit VCF INFO values.
 std::string BubbleWriter::vcf_info_text_(std::string_view value, bool replace_comma)
 {
@@ -5217,7 +4952,6 @@ std::string BubbleWriter::vcf_info_text_(std::string_view value, bool replace_co
 
 std::string BubbleWriter::vcf_record_string_(const VcfRecord& record)
 {
-    const std::vector<std::string>& gt = record.sample_gt_tokens.empty() ? record.gt_tokens : record.sample_gt_tokens;
     std::vector<std::string> path_names;
     path_names.reserve(record.path_names.size());
     for (const std::string& name : record.path_names) {
@@ -5237,16 +4971,17 @@ std::string BubbleWriter::vcf_record_string_(const VcfRecord& record)
     if (!record.vt.empty()) out << ";VT=" << vcf_info_text_(record.vt, false);
     if (!record.mt.empty()) out << ";MT=" << record.mt;
     if (!record.tf.empty()) out << ";TF=" << record.tf;
-    out << "\tGT\t" << join_strings_(gt, "\t") << '\n';
+    out << "\tGT\t" << join_strings_(record.sample_gt_tokens, "\t") << '\n';
     return out.str();
 }
 
-void BubbleWriter::normalize_vcf_record_(std::vector<VcfRecord>& records, size_t index) const
+// Number the record and order its path names by contig; names without a contig take the previous record's unused contigs
+void BubbleWriter::normalize_vcf_record_(std::vector<VcfRecord>& records, size_t index)
 {
     VcfRecord& record = records[index];
     record.id = std::to_string(index);
     const size_t n = record.path_names.size();
-    if (n <= 1 || record.gt_tokens.size() != n) return;
+    if (n <= 1) return;
 
     std::vector<std::string> roots(n);
     std::vector<size_t> missing_indices;
@@ -5287,15 +5022,9 @@ void BubbleWriter::normalize_vcf_record_(std::vector<VcfRecord>& records, size_t
     if (unchanged) return;
 
     std::vector<std::string> names;
-    std::vector<std::string> genotypes;
     names.reserve(n);
-    genotypes.reserve(n);
-    for (size_t i : order) {
-        names.push_back(std::move(record.path_names[i]));
-        genotypes.push_back(std::move(record.gt_tokens[i]));
-    }
+    for (size_t i : order) names.push_back(std::move(record.path_names[i]));
     record.path_names = std::move(names);
-    record.gt_tokens = std::move(genotypes);
 }
 /* ================================================================================================================
  *                                         BUBBLE WRITER END

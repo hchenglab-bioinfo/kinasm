@@ -1,3 +1,4 @@
+#include <array>
 #include <iostream>
 #include <string>
 #include <iomanip>
@@ -274,6 +275,9 @@ void run_gapfill(int argc, char** argv, const std::string& command_line)
         params.path_sim = cfg.gapfill.path_sim;
         params.stall_rounds = cfg.gapfill.stall_rounds;
         params.mosaic_freq = cfg.gapfill.mosaic_freq;
+        params.repeat_mask_min_len = cfg.gapfill.repeat_mask_min_len;
+        params.repeat_mask_max_period = cfg.gapfill.repeat_mask_max_period;
+        params.repeat_mask_max_mismatch = cfg.gapfill.repeat_mask_max_mismatch;
         params.keep_nested = true;
 
         const bool debug = DEBUG_ENABLED;
@@ -283,23 +287,17 @@ void run_gapfill(int argc, char** argv, const std::string& command_line)
         DEBUG_ENABLED = debug;
         return finder;
     };
-    auto save_primary_outputs = [&cfg, &command_line](
+    auto save_vcf_outputs = [&cfg, &command_line](
         const GfaGraph& graph,
         const GfaBubble::GfaBubbleFinder& finder,
-        const GfaGapfill::PrimaryPaths& paths
+        const std::vector<GfaGapfill::VcfOutput>& outputs
     ) {
-        if (!cfg.gapfill.trio.empty()) return;
-        for (uint8_t hap = 0; hap < 2; ++hap) {
-            const std::string prefix = cfg.gapfill.prefix + ".primary.hap"
-                + std::to_string(hap + 1) + ".gapfill";
-            const std::vector<GfaBubble::MosaicSite> sites = finder.save_bubble_as_vcf(
-                prefix,
-                "", "", cfg.bubble.min_mapq, cfg.bubble.min_ali_len,
-                &paths[hap]
-            );
+        for (const GfaGapfill::VcfOutput& output : outputs) {
+            const std::vector<GfaBubble::MosaicSite> sites = finder.save_bubble_as_vcf(output.prefix, output.reference_paths, output.child_parents);
+            if (cfg.gapfill.mosaic_freq == 0) continue;
             GfaGapfillMosaic(
-                graph, finder.get_bubbles(), paths[hap], sites, cfg.gapfill.mosaic_flank
-            ).save(prefix, command_line);
+                graph, finder.get_bubbles(), output.reference_paths, sites, cfg.gapfill.mosaic_flank
+            ).save(output.prefix, command_line);
         }
     };
     std::vector<std::string> intermediate_gfas;
@@ -332,10 +330,10 @@ void run_gapfill(int argc, char** argv, const std::string& command_line)
         if (misassemblies.empty()) {
             auto finder = find_gapfill_bubbles(preliminary);
             const size_t filled = preliminary.gapfill(finder->get_bubbles());
-            const GfaGapfill::PrimaryPaths primary_paths = preliminary.save_samples(
+            const std::vector<GfaGapfill::VcfOutput> vcf_outputs = preliminary.save_samples(
                 cfg.gapfill.prefix, command_line
             );
-            save_primary_outputs(preliminary, *finder, primary_paths);
+            save_vcf_outputs(preliminary, *finder, vcf_outputs);
             preliminary.print_summary(filled);
             gapfill_complete = true;
         } else {
@@ -390,10 +388,10 @@ void run_gapfill(int argc, char** argv, const std::string& command_line)
         G.build_topo_index(false);
         auto finder = find_gapfill_bubbles(G);
         const size_t filled = G.gapfill(finder->get_bubbles());
-        const GfaGapfill::PrimaryPaths primary_paths = G.save_samples(
+        const std::vector<GfaGapfill::VcfOutput> vcf_outputs = G.save_samples(
             cfg.gapfill.prefix, command_line
         );
-        save_primary_outputs(G, *finder, primary_paths);
+        save_vcf_outputs(G, *finder, vcf_outputs);
         G.print_summary(filled);
     }
     cleanup_gapfill_intermediates();
@@ -473,6 +471,14 @@ void run_bubble(int argc, char** argv, const std::string& command_line)
     G.load_from_GFA(cfg.bubble.gfaFiles, cfg.bubble.gfaNames);
     G.build_component_index();
     G.build_topo_index();
+    std::array<std::vector<GfaBubble::ReferencePath>, 2> reference_paths;
+    if (!cfg.bubble.vcf_sample.empty()) {
+        for (uint8_t hap = 1; hap <= 2; ++hap) reference_paths[hap - 1] = GfaBubble::collect_reference_paths(G, cfg.bubble.vcf_sample, hap);
+        if (reference_paths[0].empty() && reference_paths[1].empty()) {
+            error_stream() << "--vcf_sample sample " << cfg.bubble.vcf_sample << " has no P lines in the graph: check the name, without .hap1 or .hap2\n";
+            std::exit(1);
+        }
+    }
     if (cfg.bubble.check_complex) {
         G.detect_complex_regions(
             cfg.bubble.cx_branch_deg, cfg.bubble.cx_hub_deg,
@@ -490,8 +496,10 @@ void run_bubble(int argc, char** argv, const std::string& command_line)
 
     finder.save_bubble_as_gfa(cfg.bubble.prefix + ".bubbles.gfa", cfg.bubble.min_bubble_len, cfg.bubble.min_bubble_nodes, /*write_seq=*/true, command_line);
     finder.save_bubble_as_gfa(cfg.bubble.prefix + ".bubbles.noseq.gfa", cfg.bubble.min_bubble_len, cfg.bubble.min_bubble_nodes, /*write_seq=*/false, command_line);
-    if (cfg.bubble.write_vcf) {
-        finder.save_bubble_as_vcf(cfg.bubble.prefix, cfg.bubble.paf_file, cfg.bubble.ref_file, cfg.bubble.min_mapq, cfg.bubble.min_ali_len);
+    if (!cfg.bubble.vcf_sample.empty()) {
+        for (uint8_t hap = 1; hap <= 2; ++hap) {
+            finder.save_bubble_as_vcf(cfg.bubble.prefix + "." + cfg.bubble.vcf_sample + ".hap" + std::to_string(hap), reference_paths[hap - 1]);
+        }
     }
 }
 
