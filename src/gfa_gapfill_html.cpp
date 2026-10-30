@@ -139,7 +139,7 @@ const COLOR={1:['#d4e5f2','#0072b2'],2:['#f7dbc8','#d55e00'],0:['#e6e8eb','#6e77
 const KEPT='#009e73',DROP='#a3abb5',INK='#1b1f24',NS='http://www.w3.org/2000/svg';
 const LABEL=118,AXIS=24,LANE=20,GROUP=8,BAR=10,RIGHT=12;
 const STATUS={kept:['Filled','Filled'],no_path:['No walk','No graph walk joins the two contigs'],pair_conflict:['Pair failed','Its partner join on the other haplotype failed'],
-  used_end:['End used','A contig end was already joined'],coordinate_conflict:['Conflict','Clashes with a filled join on these contigs, overlaps too much (--max_overlap), or its locus is filled'],
+  used_end:['End used','A contig end was already joined'],coordinate_conflict:['Conflict','Clashes with a filled join on these contigs, overlaps too much (--max_overlap), or the other phase choice for this gap is filled'],
   cycle:['Loop','Would close a loop'],pending:['Not reached','Not reached by the selection']};
 const $=id=>document.getElementById(id);
 const isCoassembly=s=>/^coasm\d+$/.test(s);
@@ -365,7 +365,7 @@ function drawList(){
 function drawAll(){
   const c=state.comp;
   $('title').textContent='Component '+c.id;
-  $('facts').textContent=`${formatLength(c.bb)} backbone · ${c.contigs.length} contigs · ${c.samples} samples · ${c.joins.length?c.kept+' of '+c.joins.length+' joins filled':'no joins'}`;
+  $('facts').textContent=`${formatLength(c.bb)} component path · ${c.contigs.length} contigs · ${c.samples} samples · ${c.joins.length?c.kept+' of '+c.joins.length+' joins filled':'no joins'}`;
   drawList();drawPlot();drawMini();drawDetail();drawTable();
 }
 

@@ -33,6 +33,7 @@
 #include "../include/gfa_msreads.hpp"
 #include "../include/gfa_msfix.hpp"
 #include "../include/aligner.hpp"
+#include "../include/sexchr_kmers.hpp"
 #include "../include/CommandRunner.hpp"
 
 using namespace wfa;
@@ -357,6 +358,7 @@ void run_gapfill(int argc, char** argv, const std::string& command_line)
         GfaCtgCollapser collapser(std::move(collapse_params));
         collapser.set_opts(build_graph_alignment_options(cfg));
         collapser.set_threads(cfg.global.threads);
+        log_stream() << "Reloading the graph with the misassembled ends cut off (temporary) ...\n\n";
         collapser.load_from_GFA({cfg.gapfill.prefix + ".gapfill.ms.gfa"});
         collapser.build_component_index(false);
         // The component each misassembled end leaves, by its source contig: the reload renumbers the components
@@ -381,6 +383,7 @@ void run_gapfill(int argc, char** argv, const std::string& command_line)
 
     if (!gapfill_complete) {
         GfaGapfill G(params);
+        log_stream() << "Loading the graph with the cut-off ends placed (temporary) ...\n\n";
         G.set_misassemblies(misassemblies, relocated);
         G.set_threads(cfg.global.threads);
         G.load_from_GFA({input});
@@ -622,6 +625,13 @@ void run_split(int argc, char** argv, const std::string& command_line)
     );
 }
 
+void run_sexkmers(int argc, char** argv, const std::string& command_line)
+{
+    AppConfig cfg = main_sexkmers(argc, argv);
+    cfg.sexkmers.threads = static_cast<uint32_t>(cfg.global.threads);
+    write_sexchr_kmers(cfg.sexkmers, command_line);
+}
+
 }  // namespace
 
 int run_command(
@@ -700,6 +710,10 @@ int run_command(
     }
     if (subcommand == "split") {
         run_split(argc, argv, command_line);
+        return 0;
+    }
+    if (subcommand == "sexkmers") {
+        run_sexkmers(argc, argv, command_line);
         return 0;
     }
 

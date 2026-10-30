@@ -14,10 +14,10 @@
 /* =================================================================================================================
  *                                           MISASSEMBLY READS START
  * ================================================================================================================= */
-// Extracts, for every sample, the reads of low-confidence loci of the final collapsed graph.
-//   1.    Loci: Gap and low-confidence windows between the contigs of one haplotype, once each haploid chromosome split over two haplotypes is moved onto one (--haploid_overlap) and each contig on the wrong haplotype onto the other (--misplaced_overlap); no low-confidence window is kept where a gap lies.
-//   2. Anchors: On each side of a locus, the nearest node shared by all haplotypes of the component that its own contig walks, else the nearest on the layout; a sample is complete when each of its haplotypes walks both on one contig that msfix can walk over every stretch, and a locus with none reaches --flank bp further out for its reads.
-//   3.   Reads: All of the reads which are located in the gap/low-confidence region, for the loci no sample is complete in.
+// Extracts, for every sample, the reads of low-confidence regions of the final collapsed graph.
+//   1.    Regions: Gap and low-confidence windows between the contigs of one haplotype, once each haploid chromosome split over two haplotypes is moved onto one (--haploid_overlap) and each contig on the wrong haplotype onto the other (--misplaced_overlap); no low-confidence window is kept where a gap lies.
+//   2. Anchors: On each side of a region, the nearest node shared by all haplotypes of the component that its own contig walks, else the nearest on the layout; a sample is complete when each of its haplotypes walks both on one contig that msfix can walk over every stretch, and a region with none reaches --flank bp further out for its reads.
+//   3.   Reads: All of the reads which are located in the gap/low-confidence region, for the regions no sample is complete in.
 class GfaMsReads : public GfaGapfill {
 public:
     explicit GfaMsReads(MsReadsOpts options);
@@ -26,9 +26,9 @@ public:
 
 private:
     /**
-     * An anchor point: one bp inside a shared node next to the locus, or --flank bp of shared sequence outside it when the locus needs
-     * reads. A locus has its nearest anchor and the anchor of its reads on each side; the reads between the two reads anchors are the
-     * reads collected for the locus.
+     * An anchor point: one bp inside a shared node next to the region, or --flank bp of shared sequence outside it when the region needs
+     * reads. A region has its nearest anchor and the anchor of its reads on each side; the reads between the two reads anchors are the
+     * reads collected for the region.
      *
      * Example: left anchor = {vertex=s1+, node_bp=500,000, layout_bp=5,000,000}
      *   = bp 500,000 of node s1 = layout bp 5,000,000 (the same point)
@@ -43,16 +43,16 @@ private:
     enum Cause : uint8_t { GAP = 1, LOWCONF = 2 };
     using Haplotype = std::pair<std::string, uint8_t>;  // (sample, hap)
 
-    // Gaps and low-confidence intervals that overlap are merged into one locus.
-    struct Locus {
+    // Gaps and low-confidence intervals that overlap are merged into one region.
+    struct Region {
         uint32_t component{0};
         int64_t layout_begin{0}, layout_end{0};  // on the layout, between the nearest anchors; an open side reaches the outer end of the stretch, or the far end of the contig past a gap
         std::map<Haplotype, uint8_t> causes;  // haplotype -> GAP | LOWCONF found on it
         std::map<uint32_t, std::vector<std::pair<uint64_t, uint64_t>>> stretch_path_bp;  // contig (fragment) -> its low-confidence stretches, [begin, end) in path bp, by begin
         Anchor near_left, near_right;  // the nearest anchors: shared nodes the contigs it was found on walk, else on the layout (the outer ones once merged)
-        Anchor reads_left, reads_right;  // the anchors of the reads and of the table: the nearest ones, or --flank further out when the locus needs reads
-        std::map<Haplotype, std::pair<uint32_t, uint32_t>> contigs;  // haplotype -> its first and last contig (fragment) across the locus
-        std::vector<std::string> complete;  // samples whose haplotypes (one on a haploid chromosome) cross the locus whole: msfix fills the others from them, so no reads are needed
+        Anchor reads_left, reads_right;  // the anchors of the reads and of the table: the nearest ones, or --flank further out when the region needs reads
+        std::map<Haplotype, std::pair<uint32_t, uint32_t>> contigs;  // haplotype -> its first and last contig (fragment) across the region
+        std::vector<std::string> complete;  // samples whose haplotypes (one on a haploid chromosome) cross the region whole: msfix fills the others from them, so no reads are needed
     };
 
     // A node every haplotype of its component walks through, one way along the layout, >= --min_node: an anchor node
@@ -113,13 +113,13 @@ private:
         std::vector<ContigWindow> contigs;  // windows of the haplotype's contigs the anchor was lifted through
     };
 
-    // Reads of one haplotype of one sample at one locus.
+    // Reads of one haplotype of one sample at one region.
     struct Walk {
         std::string status;  // spanned; open = anchors not connected; unmapped = an anchor was not lifted
         Lift left, right;
         int64_t shortest{0};  // bp of the shortest walk between the anchor points
-        std::vector<NodeId> unitigs;  // unitigs walked, when the walk spans the locus
-        std::vector<ContigWindow> parts;  // contig intervals inside the locus, when it does not
+        std::vector<NodeId> unitigs;  // unitigs walked, when the walk spans the region
+        std::vector<ContigWindow> parts;  // contig intervals inside the region, when it does not
         std::vector<uint32_t> reads;
     };
 
@@ -138,7 +138,7 @@ private:
     std::vector<uint32_t> shared_index_;  // node -> its index in shared_nodes_ of its component, UINT32_MAX when it is not placed (not shared, or no contig places it)
 
     // Results
-    std::vector<Locus> loci_;  // gap/low-confidence regions
+    std::vector<Region> regions_;  // gap/low-confidence regions
     std::unordered_map<std::string, uint32_t> fragment_of_;  // contig name -> fragment
 
     // Input information from -m files
@@ -148,33 +148,33 @@ private:
     std::vector<ContigRows> contig_rows_;  // sample -> its rows of <prefix>.<sample>.reads.map
     coordmap::CoordMap maps_;  // the other -m files
 
-    // ================================================= Loci =================================================
-    void find_loci_();  // Find gap/low-confidence regions
+    // ================================================= Regions =================================================
+    void find_regions_();  // Find gap/low-confidence regions
     void index_support_();
     uint32_t compute_min_haps_(uint32_t component) const;
     Anchor nearest_anchor_(const Fragment& fragment, int64_t i, bool leftward, const Anchor& beyond) const;
-    void add_locus_(const Fragment& left, uint64_t begin_path_bp, const Fragment& right, uint64_t end_path_bp, Cause cause, const Anchor& near_left, const Anchor& near_right);
+    void add_region_(const Fragment& left, uint64_t begin_path_bp, const Fragment& right, uint64_t end_path_bp, Cause cause, const Anchor& near_left, const Anchor& near_right);
     void add_gap_(const Fragment& left, const Fragment& right);
     void add_lowconf_(uint32_t contig);
-    void merge_loci_();
-    void anchor_loci_();
+    void merge_regions_();
+    void anchor_regions_();
     void place_haplotypes_();
-    static void absorb_(Locus& into, const Locus& from);
+    static void absorb_(Region& into, const Region& from);
 
     // ================================================= Reads =================================================
     const std::string& find_path_name_(const std::string& contig) const;
     void load_reads_from_ctg_(const std::vector<std::string>& paths);
     void load_reads_from_utg_(size_t index, Sample& sample);
     Lift lift_(const Anchor& anchor, const Sample& sample, uint8_t hap) const;
-    Walk walk_(const Locus& locus, size_t index, const Sample& sample, uint8_t hap) const;
+    Walk walk_(const Region& region, size_t index, const Sample& sample, uint8_t hap) const;
     static std::unordered_map<Vertex, int64_t> reach_(const GfaGraph& unitigs, const std::vector<AnchorUnitig>& starts, int64_t limit);
-    void add_contig_reads_(const Locus& locus, size_t index, const Sample& sample, uint8_t hap, Walk& walk) const;
+    void add_contig_reads_(const Region& region, size_t index, const Sample& sample, uint8_t hap, Walk& walk) const;
 
     // ================================================= Output =================================================
-    void save_loci_() const;
-    void save_walk_(Tables& tables, size_t locus, size_t index, uint8_t hap, const Sample& sample, const Walk& walk) const;
+    void save_regions_() const;
+    void save_walk_(Tables& tables, size_t region, size_t index, uint8_t hap, const Sample& sample, const Walk& walk) const;
     std::string anchor_name_(const Anchor& anchor) const;
-    uint64_t locus_path_bp_(uint32_t contig, const Locus& locus, bool end) const;
+    uint64_t region_path_bp_(uint32_t contig, const Region& region, bool end) const;
 };
 /* =================================================================================================================
  *                                            MISASSEMBLY READS END

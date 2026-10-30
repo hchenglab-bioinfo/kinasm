@@ -3,6 +3,7 @@
 #include "../include/progress_tracker.hpp"
 #include "../include/ThreadPool.hpp"
 
+#include <filesystem>
 #include <iomanip>
 #include <iterator>
 #include <numeric>
@@ -3709,7 +3710,7 @@ void BubbleWriter::save_gfa(
     bool write_seq,
     const std::string& command_line
 ) const {
-    log_stream() << "Writing bubbles and homologous paths ...\n";
+    log_stream() << "Writing bubbles and homologous paths to " << std::filesystem::path(output_file).filename().string() << " ...\n";
 
     const std::size_t nb = bubbles_.size();
     const std::size_t nh = homologous_paths_.size();

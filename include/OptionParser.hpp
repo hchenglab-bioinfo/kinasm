@@ -76,4 +76,8 @@ void help_res_cut(char** argv);
 AppConfig main_split(int argc, char** argv);
 void help_split(char** argv);
 
+// write a chrX/chrY k-mer library to build into liftasm (gapfill --haploid_xy)
+AppConfig main_sexkmers(int argc, char** argv);
+void help_sexkmers(char** argv, bool advanced);
+
 void finalize_opt_cfg(AppConfig& cfg);

@@ -9,7 +9,7 @@
 | `p_utg` and hap1/hap2 `p_ctg` GFAs of several tissues or samples | `collapse -i samples.ctg.tsv` | CTG mode: merges the contigs into one graph |
 | hifiasm `p_utg` GFAs | `collapse -i samples.utg.tsv` | UTG mode: collapses the shared sequence into one graph |
 | The CTG-mode graph | `msreads`, `msfix`, `gapfill` | patch low-confidence regions, then fill contig gaps |
-| SAM/BAM | `mapq_boost -m` | raises MAPQ lowered only by homologous copies |
+| SAM/BAM | `mapq_boost -m` | raises MAPQ lowered only by sequence the two haplotypes share |
 | BED intervals | `liftover -m -b` | moves intervals through `.map` files |
 | A non-overlap GFA for another tool | `deoverlap -g` | removes the overlaps and writes a map |
 
@@ -45,14 +45,14 @@ Outputs: `out.iter3.collapse.{gfa,noseq.gfa,map}`; in CTG mode also each sample'
 | `--min_ali_ratio FLOAT[,..]` `[0.05,0.01,0.001]` | aligned fraction of the shorter sequence |
 | `--min_mapq INT` `[30]` | mapping quality of an alignment |
 | `--min_cov FLOAT[,..]` `[0.8]` | shared fraction of the shorter sequence to align or merge two sequences |
-| `--min_eq INT[,..]` `[1000,3,3]` | shortest exact match used as a cut point |
+| `--min_eq INT[,..]` `[1000,3,3]` | shortest exact match merged |
 | `--max_depth INT` `[100000]` | most nodes walked in a bubble |
 | `--max_paths INT\|auto` `[auto]` | most paths kept per bubble; `auto`: two per sample, at least 20 |
-| `--ctg_min_len INT` `[2Mb]` | CTG: drop shorter contigs that merge with no other; `0` keeps them |
+| `--ctg_min_len INT` `[2Mb]` | CTG: drop shorter contigs that merge with no other; `0` disables |
 | `--keep_ends` | CTG: keep the unshared ends of contigs under `--ctg_min_len` |
 | `--ctg_side INT` `[2Mb]` | CTG: also align divergent contig stretches longer than this; `0` disables |
-| `--anchor_only` | CTG: align only shared-read anchors |
-| `--repeat_mask INT,INT,INT` `[24,6,2]` | tandem repeats: UTG leaves them unmerged; CTG: repeat-only bubbles keep their longest branch; `0,0,0` for a family graph |
+| `--anchor_only` | CTG: align paired hap1 and hap2 contigs only where they share reads |
+| `--repeat_mask INT,INT,INT` `[24,6,2]` | tandem repeats: UTG leaves them unmerged; CTG: bubbles inside a repeat become their longest path; `0,0,0` disables (use it for a family graph) |
 | `--resume` | continue a stopped run |
 
 A list option takes one value per round; the last repeats. In UTG mode, `--no_cx` also merges complex regions, which is less reliable. A family graph collapsed without `--repeat_mask 0,0,0` needs only its last round again: delete `out.iter3.collapse.gfa` and rerun the same command with `--resume --repeat_mask 0,0,0`.
@@ -65,31 +65,31 @@ Finds the gaps and low-confidence regions of the CTG-mode graph and lists each s
 liftasm msreads -t 16 -g out.iter3.collapse.gfa -i samples.ctg.tsv -m out.*.map
 ```
 
-Outputs: `out.msreads.loci.tsv` (the regions), `out.msreads.samples.tsv`, `out.msreads.unitigs.tsv` and `out.msreads.reads.tsv` (read names per region and sample).
+Outputs: `out.msreads.regions.tsv` (the regions), `out.msreads.samples.tsv`, `out.msreads.unitigs.tsv` and `out.msreads.reads.tsv` (read names per region and sample).
 
 | Option | What it controls |
 | --- | --- |
 | `--min_haps INT\|auto` `[auto]` | a node has low support when fewer haplotypes pass through it |
 | `--win` `[50kb]`, `--step` `[10kb]`, `--frac` `[0.2]` | window size and step along each contig, and the low-support share that makes a window low-confidence |
 | `--min_contig INT` `[1Mb]` | shortest contig used; give `msfix` and `gapfill` the same value |
-| `--flank INT` `[1Mb]` | shared sequence added to each side of a region |
-| `--haploid_overlap FLOAT` `[0.5]` | moves a chrX/chrY split over two haplotypes onto one; give `msfix` the same value |
+| `--flank INT` `[1Mb]` | up to this much shared sequence added to each side of a region needing reads |
+| `--haploid_overlap FLOAT` `[0.5]` | moves a component's shorter haplotype into the longer when less than this share of it overlaps (e.g. a chrX/chrY split over both); give `msfix` the same value |
 | `--haploid_dup FLOAT` `[0.999]` | removes or trims the duplicates that move leaves; give `msfix` the same value |
 | `--misplaced_overlap FLOAT` `[0.9]` | moves a contig on the wrong haplotype into a gap of the other; give `msfix` the same value |
 
 ## `msfix`
 
-Adds the co-assembled contigs to the graph and replaces each low-confidence stretch with the haplotype of a sample complete over the region, or else with a co-assembled contig.
+Adds the co-assembled contigs to the graph and replaces low-confidence stretches, where it can, with the haplotype of a sample complete over the region, or else with a co-assembled contig.
 
 ```bash
-liftasm msfix -t 16 -g out.iter3.collapse.gfa -l out.msreads.loci.tsv -a coasm.tsv
+liftasm msfix -t 16 -g out.iter3.collapse.gfa -r out.msreads.regions.tsv -a coasm.tsv
 ```
 
 Outputs: `out.msfix.{gfa,noseq.gfa}` (for `gapfill`), `out.msfix.{collapse.map,paf,all.paf}` and `out.msfix.tsv` (each stretch and what replaced it).
 
 | Option | What it controls |
 | --- | --- |
-| `-a FILE` | table with `locus`, `ctg1` and `ctg2`: the hap1 and hap2 `p_ctg` GFAs co-assembled for each region |
+| `-a FILE` | table with `region`, `ctg1` and `ctg2`: the hap1 and hap2 `p_ctg` GFAs co-assembled for each region |
 | `--min_cov FLOAT` `[0.8]` | aligned fraction a co-assembled contig needs to be merged |
 | `--ali_flank INT` `[2Mb]` | how far from its region a co-assembled contig is aligned |
 | `--ctg_side INT` `[500kb]` | also align to divergent stretches longer than this; `0` disables |
@@ -105,7 +105,7 @@ Fills each sample's contig gaps with contigs that span them and writes the final
 liftasm gapfill -t 16 -g out.msfix.gfa
 ```
 
-Outputs: `out.gapfill.{tsv,relocations.tsv,html}` (filled gaps, moved contig ends, report), the haplotype GFAs of each sample and of the primary (the best sample per chromosome; `lowQ`: its low-quality contigs), and the VCFs `out.primary.hap{1,2}.gapfill.bubbles.vcf`.
+Outputs: `out.gapfill.{tsv,relocations.tsv,html}` (filled gaps, moved contig ends, report), the haplotype GFAs of each sample and of the primary (the best sample per component, a graph part of about a chromosome; `lowQ`: its low-quality contigs), and the VCFs `out.primary.hap{1,2}.gapfill.bubbles.vcf`.
 
 For a family, build the graph with `collapse --repeat_mask 0,0,0`, skip `msreads` and `msfix`, and run `gapfill --trio PAT,MAT --full_phase CHILD` on `out.iter3.collapse.gfa`, e.g. `--trio NA12889,NA12890 --full_phase NA12877`. Each child haplotype takes only its parent's sequence; the VCFs go on the child, with de novo alleles marked (MT tag), and no `out.primary.*` files are written.
 
@@ -120,6 +120,7 @@ For a family, build the graph with `collapse --repeat_mask 0,0,0`, skip `msreads
 | `--vcf_coord STR` `[gapfill]` | VCF positions after gap filling, or on the input contigs (`original`: `out.<sample>.hap{1,2}.bubbles.vcf`) |
 | `--mosaic_freq FLOAT` `[0]` | mark alleles carried by at most this share of the samples as mosaic (MT, TF) and write a mosaic GFA; `0` disables, not with `--trio` |
 | `--haploid_overlap`, `--misplaced_overlap` `[0]` | move contigs as `msreads` does; set e.g. `0.5` and `0.9` on a graph not from `msfix`; not with `--trio` |
+| `--haploid_xy INT` `[1Mb]` | a sample with this much chrY is male: each of its chrX and chrY is moved into the haplotype covering more of it, at any overlap, and deduplicated as with `--haploid_dup`; primary: chrX on hap1, chrY on hap2. Only a component whose contigs of at least `--min_contig` are all chrX, or all chrY. X/Y come from T2T-CHM13v2.0 k-mers built into liftasm (`sexkmers` writes another library); `0` disables, off with `--trio` |
 | `--max_depth` `[100000]`, `--max_states` `[1000000]` | search limits of a bubble or gap walk |
 | `--max_discard INT` `[200kb]` | most sequence cut from either contig of a gap |
 | `--max_overlap FLOAT` `[0.1]` | largest overlap of the two contigs of a gap |
@@ -127,9 +128,9 @@ For a family, build the graph with `collapse --repeat_mask 0,0,0`, skip `msreads
 | `--span_sim FLOAT` `[0.7]` | prefer joins the sample's other haplotype also spans |
 | `--phase_len INT` `[10]`, `--phase_win INT` `[500kb]` | match haplotypes across a gap with bubbles whose paths are at most `--phase_len` bp, within `--phase_win` of each end |
 | `--dedup_sim FLOAT` `[0.95]` | drop a contig when this much of it matches a filled gap or a larger contig |
-| `--dedup_len INT` `[10Mb]` | primary components up to this size go on the haplotype that lacks them, else lowQ |
+| `--dedup_len INT` `[10Mb]` | a primary component up to this size goes on the haplotype that lacks it; it goes to lowQ instead when that haplotype already has it, or when it lies inside a component with large contigs on the other haplotype only (e.g. male chrY) |
 | `--repeat_mask INT,INT,INT` `[18,6,2]` | `--trio`: a child allele that differs from a parent allele only inside one tandem repeat is not de novo; `0,0,0` disables |
-| `--misasm_len INT` `[10Mb]`, `--min_haps INT\|auto` `[auto]`, `--min_cov FLOAT` `[0.7]`, `--ctg_side INT` `[2Mb]` | a contig end with at least `--misasm_len` bp of low support (`--min_haps`) is cut off and moved to the chromosome covering `--min_cov` of it (also to divergent stretches over `--ctg_side`); no check with `--trio` |
+| `--misasm_len INT` `[10Mb]`, `--min_haps INT\|auto` `[auto]`, `--min_cov FLOAT` `[0.7]`, `--ctg_side INT` `[2Mb]` | a contig end with at least `--misasm_len` bp of low support (`--min_haps`) is cut off and moved to the one component covering `--min_cov` of it (also to divergent stretches over `--ctg_side`); no check with `--trio` |
 | `--min_match` `[0.9]`, `--min_ali_ratio` `[0.05]`, `--min_mapq` `[30]` | alignment filters for moves and deduplication |
 
 ## `file2map` and `liftover`
@@ -139,7 +140,7 @@ For a family, build the graph with `collapse --repeat_mask 0,0,0`, skip `msreads
 ```bash
 minimap2 -cx asm5 --secondary=no reference.fa assembly.fa > assembly.paf
 liftasm file2map -i assembly.paf -o assembly.paf.map
-liftasm liftover -t 8 -m out.*.map assembly.paf.map --paf assembly.paf -b intervals.bed -o intervals.reference.bed
+liftasm liftover -t 8 -m out.*.collapse.map assembly.paf.map --paf assembly.paf -b intervals.bed -o intervals.reference.bed
 ```
 
 | Option | What it controls |
@@ -153,7 +154,7 @@ liftasm liftover -t 8 -m out.*.map assembly.paf.map --paf assembly.paf -b interv
 
 ## `mapq_boost`
 
-Raises the MAPQ of reads aligned to their own diploid genome when their other placements are homologous copies in the map. Keep all secondary alignments of a read (as records or tags like `XA`), next to each other as aligners write them; sort a coordinate-sorted BAM by read name first.
+Raises the MAPQ of reads aligned to their own diploid genome when their other placements are linked to the best one by the map. Keep all secondary alignments of a read (as records or tags like `XA`), next to each other as aligners write them; sort a coordinate-sorted BAM by read name first.
 
 ```bash
 minimap2 -t 8 --eqx -cx asm5 --secondary=no hap1.fa hap2.fa -o hap1_hap2.paf
@@ -168,7 +169,7 @@ liftasm mapq_boost -t 8 --name_check -m hap1_hap2.map -i reads.namesort.bam -o r
 | `--mapq_cap INT` `[60]` | highest MAPQ given |
 | `--name_check` | stop if the input is not sorted by read name |
 | `--sub_ovlp_frac FLOAT` `[0.95]` | read overlap for two alignments to be compared |
-| `--lift_hops INT` `[8]` | search depth through the map |
+| `--lift_hops INT` `[8]` | most map records chained |
 | `--io_threads INT` `[4]` | input/output threads |
 | `-g FASTA -e MOTIF ... --rc` | restriction sites for Hi-C, Pore-C or CiFi reads; `^` marks the cut |
 

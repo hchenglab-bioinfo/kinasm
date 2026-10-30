@@ -53,7 +53,7 @@ heart     heart.p_utg.gfa      heart.hap1.p_ctg.gfa         heart.hap2.p_ctg.gfa
 liftasm collapse -t 16 -i samples.ctg.tsv
 ```
 
-The merged graph is `out.iter3.collapse.gfa`, from the last of three rounds. The `out.*.map` files link it to the input contigs, and `out.<sample>.reads.map` to the reads. `collapse` can need about 5 GB of memory per thread.
+The merged graph is `out.iter3.collapse.gfa`, from the last of three rounds. The `out.*.collapse.map` files link it to the input contigs, and `out.<sample>.reads.map` to the reads. `collapse` can need about 5 GB of memory per thread.
 
 ### 2. Find the regions to re-assemble
 
@@ -61,29 +61,29 @@ The merged graph is `out.iter3.collapse.gfa`, from the last of three rounds. The
 liftasm msreads -t 16 -g out.iter3.collapse.gfa -i samples.ctg.tsv -m out.*.map
 ```
 
-`out.msreads.loci.tsv` lists the regions. `out.msreads.reads.tsv` lists the reads of each region that needs re-assembly, from all samples (columns `locus`, `sample`, `read`). A region where some sample already has a complete copy needs no reads. If no region is found, still run `msfix` (step 4) with a `coasm.tsv` that has only its header line.
+`out.msreads.regions.tsv` lists the regions. `out.msreads.reads.tsv` lists the reads of each region that needs re-assembly, from all samples (columns `region`, `sample`, `read`). A region where some sample already has a complete copy needs no reads. If no region is found, still run `msfix` (step 4) with a `coasm.tsv` that has only its header line.
 
 ### 3. Co-assemble each region
 
 Assemble the reads of each region from all samples together, and list the hap1 and hap2 `p_ctg` graphs of each region in `coasm.tsv`. For example, with seqkit and hifiasm:
 
 ```bash
-mkdir -p coasm && printf "locus\tctg1\tctg2\n" > coasm.tsv
+mkdir -p coasm && printf "region\tctg1\tctg2\n" > coasm.tsv
 for L in $(awk -F'\t' 'NR > 1 { print $1 }' out.msreads.reads.tsv | sort -nu); do
-    awk -F'\t' -v L=$L 'NR > 1 && $1 == L { print $3 }' out.msreads.reads.tsv > coasm/locus$L.names
-    seqkit grep -f coasm/locus$L.names blood.reads.fq.gz heart.reads.fq.gz -o coasm/locus$L.fq.gz
-    hifiasm -t 16 -o coasm/locus$L coasm/locus$L.fq.gz
-    printf "%s\t%s\t%s\n" $L $PWD/coasm/locus$L.bp.hap1.p_ctg.gfa $PWD/coasm/locus$L.bp.hap2.p_ctg.gfa >> coasm.tsv
+    awk -F'\t' -v L=$L 'NR > 1 && $1 == L { print $3 }' out.msreads.reads.tsv > coasm/region$L.names
+    seqkit grep -f coasm/region$L.names blood.reads.fq.gz heart.reads.fq.gz -o coasm/region$L.fq.gz
+    hifiasm -t 16 -o coasm/region$L coasm/region$L.fq.gz
+    printf "%s\t%s\t%s\n" $L $PWD/coasm/region$L.bp.hap1.p_ctg.gfa $PWD/coasm/region$L.bp.hap2.p_ctg.gfa >> coasm.tsv
 done
 ```
 
 ### 4. Patch the graph
 
 ```bash
-liftasm msfix -t 16 -g out.iter3.collapse.gfa -l out.msreads.loci.tsv -a coasm.tsv
+liftasm msfix -t 16 -g out.iter3.collapse.gfa -r out.msreads.regions.tsv -a coasm.tsv
 ```
 
-`msfix` replaces each low-confidence stretch with the haplotype of a complete sample, or else with a co-assembled contig, and writes the patched graph `out.msfix.gfa`. If you changed `--min_contig`, `--haploid_overlap`, `--haploid_dup` or `--misplaced_overlap` in `msreads`, give `msfix` the same values, and `gapfill` the same `--min_contig`.
+`msfix` replaces low-confidence stretches, where it can, with the haplotype of a complete sample, or else with a co-assembled contig, and writes the patched graph `out.msfix.gfa`. If you changed `--min_contig`, `--haploid_overlap`, `--haploid_dup` or `--misplaced_overlap` in `msreads`, give `msfix` the same values, and `gapfill` the same `--min_contig`.
 
 ### 5. Fill the gaps
 
@@ -146,7 +146,7 @@ liftasm deoverlap -t 16 -g blood.p_utg.gfa -n blood
 `liftover` moves BED intervals through one or more `.map` files, for example between the input contigs and the merged graph:
 
 ```bash
-liftasm liftover -t 8 -m out.*.map -b regions.bed -o regions.lifted.bed
+liftasm liftover -t 8 -m out.*.collapse.map -b regions.bed -o regions.lifted.bed
 ```
 
 ### Fix MAPQ with `mapq_boost`

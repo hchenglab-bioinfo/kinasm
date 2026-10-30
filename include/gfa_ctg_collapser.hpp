@@ -216,6 +216,7 @@ private:
         const std::vector<std::string>& sample_names,
         const std::string& prefix,
         uint32_t ctg_short,
+        bool colinear_cover,
         const std::unordered_map<std::string, uint32_t>* query_targets = nullptr,
         ContigTarget direction = ContigTarget::away_from,
         uint32_t reference_sample = UINT32_MAX
@@ -224,12 +225,14 @@ private:
     std::vector<PathPair> build_path_pairs_(
         std::vector<std::vector<PathHit>> hits,
         const std::vector<AlignedPath>& aligned_paths,
-        uint32_t ctg_short
+        uint32_t ctg_short,
+        bool colinear_cover
     ) const;
     std::vector<std::vector<PathHit>> select_sample_hits_(
         std::vector<std::vector<PathHit>> hits,
         const std::vector<AlignedPath>& aligned_paths,
-        uint32_t ctg_short
+        uint32_t ctg_short,
+        bool colinear_cover
     ) const;
     std::vector<std::vector<PathHit>> select_placement_hits_(
         std::vector<std::vector<PathHit>> hits,

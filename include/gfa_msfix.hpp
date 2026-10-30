@@ -12,7 +12,7 @@
 /* =================================================================================================================
  *                                               MSFIX START
  * ================================================================================================================= */
-// Collapses the co-assemblies of the msreads loci in as gapfill bridges, and replaces the low-confidence stretches by complete
+// Collapses the co-assemblies of the msreads regions in as gapfill bridges, and replaces the low-confidence stretches by complete
 // haplotypes or co-assemblies
 class GfaMsFix : public GfaCtgCollapser {
 public:
@@ -23,7 +23,7 @@ public:
 private:
     class Layout;  // contig layout of the graph, misplaced contigs moved onto their haplotype
 
-    // One row of a locus: a haplotype on its contigs along the layout, a low-confidence one once per stretch
+    // One row of a region: a haplotype on its contigs along the layout, a low-confidence one once per stretch
     struct Row {
         std::string sample, type;  // type: gap, lowconf, gap,lowconf or normal (msreads)
         std::string left, right;  // the msreads table columns: "contig:bp+" where the row begins and ends
@@ -34,9 +34,9 @@ private:
         uint64_t begin_path_bp{0}, end_path_bp{0};  // path bp where the row begins on its first contig and ends on its last: the stretch itself on a low-confidence row
     };
 
-    struct Locus {
+    struct Region {
         uint32_t id{0}, component{0};
-        int64_t layout_begin{0}, layout_end{0};  // the locus on the layout
+        int64_t layout_begin{0}, layout_end{0};  // the region on the layout
         Vertex left_anchor{Vertex::none()}, right_anchor{Vertex::none()};  // the anchor vertices of the table, before the collapse; none on an open side
         std::vector<Row> rows;  // msreads rows: those of a sample are consecutive, hap1 first
         std::vector<std::string> complete;  // samples whose haplotypes (one on a haploid chromosome) cross it whole (msreads)
@@ -46,7 +46,7 @@ private:
 
     // A low-confidence stretch and the walk replacing it.
     struct Replacement {
-        const Locus* locus{nullptr};
+        const Region* region{nullptr};
         const Row* row{nullptr};
         std::string status;  // replaced, unchanged, or why not: gap (a gap lies there too, left to gapfill), no_anchor, no_span, overlap, loop
         std::string source;  // the contig replacing it: a haplotype of a complete sample, or a co-assembled contig
@@ -62,16 +62,16 @@ private:
     };
 
     MsFixOpts options_;
-    std::vector<Locus> loci_;
-    std::unordered_set<std::string> kept_;  // co-assembled contigs kept: placed into their locus and crossing it, where both co-assembled haplotypes do
+    std::vector<Region> regions_;
+    std::unordered_set<std::string> kept_;  // co-assembled contigs kept: placed into their region and crossing it, where both co-assembled haplotypes do
     std::unordered_map<std::string, size_t> path_of_;  // P line name -> index in paths_
     std::unordered_map<std::string, LayoutWalk> layout_walks_;  // P line name -> its walk along the layout
     std::vector<std::vector<Vertex>> duplicate_walks_;  // the copies the haploid duplicate removal gave up, removed with the replaced stretches
 
-    void load_loci_();  // read -a and -l
-    void add_coassembly_(Locus& locus, const std::vector<std::string>& gfas);
+    void load_regions_();  // read -a and -r
+    void add_coassembly_(Region& region, const std::vector<std::string>& gfas);
     void place_coassemblies_();
-    void replace_lowconf_(const Locus& locus, std::vector<Replacement>& replacements);
+    void replace_lowconf_(const Region& region, std::vector<Replacement>& replacements);
     std::vector<std::vector<Vertex>> apply_replacements_(std::vector<Replacement>& replacements);
     void remove_unused_(const std::vector<std::vector<Vertex>>& vacated);
     void save_report_(const std::vector<Replacement>& replacements) const;

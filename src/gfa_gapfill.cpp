@@ -4,14 +4,17 @@
 #include "gfa_walker.hpp"
 
 #include "../include/ThreadPool.hpp"
+#include "OptionParser_helper.hpp"
 #include "logger.hpp"
 #include "progress_tracker.hpp"
 #include "save.hpp"
+#include "sexchr_kmers.hpp"
 
 #include <algorithm>
 #include <cctype>
 #include <cmath>
 #include <cstdlib>
+#include <filesystem>
 #include <iomanip>
 #include <numeric>
 #include <queue>
@@ -203,6 +206,7 @@ size_t GfaGapfill::gapfill(const std::vector<GfaBubble::Bubble>& bubbles) {
     clear_state_();
     index_bubble_nodes_(bubbles);
     build_fragments_();
+    find_male_samples_();
     build_graph_order_();
     index_source_transitions_();
     assign_trio_parents_();
@@ -222,13 +226,14 @@ size_t GfaGapfill::gapfill(const std::vector<GfaBubble::Bubble>& bubbles) {
 std::vector<GfaGapfill::MisassemblyContig> GfaGapfill::prepare_misassemblies() {
     clear_state_();
     bubble_nodes_.assign(node_count(), 0);
-    if (params_.haploid_overlap > 0.0 || params_.misplaced_overlap > 0.0) {  // misplaced contigs move first, so the ends cut off them are named after their new haplotype
-        build_fragments_();
+    build_fragments_();
+    find_male_samples_();
+    if (params_.haploid_overlap > 0.0 || params_.misplaced_overlap > 0.0 || !male_samples_.empty()) {  // misplaced contigs move first, so the ends cut off them are named after their new haplotype
         build_graph_order_();
         move_misplaced_contigs_();
         clear_state_();
+        build_fragments_();
     }
-    build_fragments_();
 
     // ------------------------------------------------ Validate sample names ------------------------------------------------
     if (!params_.trio.empty() || !part_phase_.empty() || params_.vcf_sample != "primary") {
@@ -324,9 +329,7 @@ void GfaGapfill::index_bubble_nodes_(const std::vector<GfaBubble::Bubble>& bubbl
         ++bubble_node_count;
         bubble_bp += nodes_[segment].length;
     }
-    log_stream() << "  - Bubbles checked: " << bubbles.size() << '\n';
-    log_stream() << "  - Bubble nodes used for phasing: " << bubble_node_count << '\n';
-    log_stream() << "  - Length of these nodes: " << bubble_bp << " bp\n\n";
+    log_stream() << "  - Bubble nodes used for phasing: " << bubble_node_count << " (" << bubble_bp << " bp)\n\n";
 }
 
 void GfaGapfill::build_fragments_() {
@@ -432,7 +435,7 @@ void GfaGapfill::build_fragments_() {
             RelocationRecord& record = relocations_[relocation->second];
             if (record.status == "relocated") {
                 record.target_component = fragment.component;
-                record.target_backbone = "component" + std::to_string(fragment.component);
+                record.target_component_path = "component" + std::to_string(fragment.component);
             }
         }
 
@@ -508,12 +511,59 @@ void GfaGapfill::build_graph_order_() {
     log_stream() << "  - Contigs ordered: " << layout.size() << "\n\n";
 }
 
+// Labels the contigs chrX or chrY with the built-in k-mers and finds the samples with --haploid_xy bp of chrY
+void GfaGapfill::find_male_samples_() {
+    if (params_.haploid_xy == 0 || !params_.trio.empty() || node_sexchr_bp_.size() == node_count()) return;
+    log_stream() << "Finding male samples by their chrY contigs (built-in " << sexchr_kmers_library() << " k-mers, --haploid_xy " << format_size_arg_(params_.haploid_xy) << ") ...\n";
+    node_sexchr_bp_.assign(node_count(), {0, 0});
+    ThreadPool pool(params_.threads);
+    constexpr size_t BLOCK = 10000;
+    ProgressTracker progress(node_count());
+    pool.parallel_for((node_count() + BLOCK - 1) / BLOCK, [&](size_t block) {
+        const size_t end = std::min(node_count(), (block + 1) * BLOCK);
+        for (size_t node = block * BLOCK; node < end; ++node) node_sexchr_bp_[node] = count_sexchr_bp(nodes_[node].sequence);
+        progress.add(end - block * BLOCK);
+    });
+    progress.finish();
+
+    // ------------------------------------------------ chrY bp of each sample ------------------------------------------------
+    std::map<std::string, uint64_t> y_bp;
+    for (Fragment& fragment : fragments_) {
+        fragment.sexchr = label_sexchr_(fragment.vertices, fragment.length);
+        if (!is_coassembly_sample(fragment.sample)) y_bp[fragment.sample] += fragment.sexchr == 2 ? fragment.length : 0;
+    }
+    male_samples_.clear();
+    std::string males, others;
+    for (const auto& [sample, bp] : y_bp) {
+        if (bp >= params_.haploid_xy) male_samples_.insert(sample);
+        std::string& list = bp >= params_.haploid_xy ? males : others;
+        list += (list.empty() ? " " : ", ") + sample + ' ' + format_decimal(bp / 1e6, 1);
+    }
+    log_stream() << (males.empty() ? "  - Male samples: none" : "  - Male samples, chrY in Mb:" + males) << '\n';
+    if (!others.empty()) log_stream() << "  - Other samples, chrY in Mb:" << others << '\n';
+    log_stream() << '\n';
+}
+
+// 0 none (also under --min_contig), 1 chrX, 2 chrY
+uint8_t GfaGapfill::label_sexchr_(const std::vector<Vertex>& vertices, uint64_t length) const {
+    if (node_sexchr_bp_.empty() || length < params_.min_contig) return 0;
+    uint64_t bp[2] = {0, 0};
+    for (Vertex vertex : vertices) {
+        bp[0] += node_sexchr_bp_[vertex.node()][0];
+        bp[1] += node_sexchr_bp_[vertex.node()][1];
+    }
+    if (bp[0] >= bp[1] + SEXCHR_SHARE * length) return 1;
+    if (bp[1] >= bp[0] + SEXCHR_SHARE * length) return 2;
+    return 0;
+}
+
 // Moves the contigs on the wrong haplotype: split haploid chromosomes into the longer haplotype, then single contigs into a gap of the other one
 void GfaGapfill::move_misplaced_contigs_() {
-    if (params_.haploid_overlap <= 0.0 && params_.misplaced_overlap <= 0.0) return;
-    log_stream() << "Moving the contigs placed on the wrong haplotype (--haploid_overlap " << format_decimal(params_.haploid_overlap, 2)
-                 << (params_.haploid_overlap > 0.0 && params_.haploid_dup > 0.0 ? ", --haploid_dup " + format_decimal(params_.haploid_dup, 4) : "")
-                 << ", --misplaced_overlap " << format_decimal(params_.misplaced_overlap, 2) << ") ...\n";
+    if (params_.haploid_overlap <= 0.0 && params_.misplaced_overlap <= 0.0 && male_samples_.empty()) return;
+    log_stream() << "Moving the contigs placed on the wrong haplotype (--haploid_overlap " << format_double_(params_.haploid_overlap)
+                 << (!male_samples_.empty() ? ", --haploid_xy " + format_size_arg_(params_.haploid_xy) : "")
+                 << ((params_.haploid_overlap > 0.0 || !male_samples_.empty()) && params_.haploid_dup > 0.0 ? ", --haploid_dup " + format_double_(params_.haploid_dup) : "")
+                 << ", --misplaced_overlap " << format_double_(params_.misplaced_overlap) << ") ...\n";
 
     // ------------------------------------------------ Contigs of each sample in each component ------------------------------------------------
     std::vector<std::pair<size_t, size_t>> groups;  // [first, last) of fragments_, which run by sample, component and layout start
@@ -541,9 +591,11 @@ void GfaGapfill::move_misplaced_contigs_() {
         // [0] is what either haplotype covers, [1] and [2] what hap1 and hap2 do: two copies lie over each other, a split one tiles
         int64_t reach[3] = {INT64_MIN, INT64_MIN, INT64_MIN};
         uint64_t covered[3] = {0, 0, 0};
+        uint8_t labels = 0;  // sexchr labels of the eligible contigs, as bits
         for (size_t i = first; i < last; ++i) {
             const Fragment& fragment = fragments_[i];
             if (!fragment.eligible) continue;
+            labels |= static_cast<uint8_t>(1u << fragment.sexchr);
             const int64_t begin = fragment.layout_start, end = layout_end(fragment);
             for (const uint8_t hap : {uint8_t{0}, fragment.hap}) {
                 covered[hap] += static_cast<uint64_t>(std::max<int64_t>(0, end - std::max(begin, reach[hap])));
@@ -551,7 +603,8 @@ void GfaGapfill::move_misplaced_contigs_() {
             }
         }
         const uint64_t overlap = covered[1] + covered[2] - covered[0], shorter = std::min(covered[1], covered[2]);
-        if (shorter == 0 || static_cast<double>(overlap) >= params_.haploid_overlap * static_cast<double>(shorter)) continue;  // one haplotype, or two copies
+        const uint8_t sexchr = male_samples_.count(fragments_[first].sample) && (labels == 2 || labels == 4) ? labels / 2 : 0;  // a male's chrX or chrY: any overlap is a second copy
+        if (shorter == 0 || (!sexchr && static_cast<double>(overlap) >= params_.haploid_overlap * static_cast<double>(shorter))) continue;  // one haplotype, or two copies
 
         // ------------------------------------------------ Move the shorter haplotype into the longer one ------------------------------------------------
         const std::string& sample = fragments_[first].sample;
@@ -559,13 +612,13 @@ void GfaGapfill::move_misplaced_contigs_() {
         const uint8_t to = covered[1] >= covered[2] ? 1 : 2, from = static_cast<uint8_t>(3 - to);
         const std::string from_hap = "hap" + std::to_string(from), to_hap = "hap" + std::to_string(to);
         const uint32_t from_id = SN_id_or_add_(sample + '.' + from_hap), to_id = SN_id_or_add_(sample + '.' + to_hap);
-        log_stream() << "  - " << sample << ", component " << component << ": " << from_hap << " into " << to_hap << " (overlap: " << overlap * 100 / shorter << "% of " << from_hap << ")\n";
+        log_stream() << "  - " << sample << ", component " << component << ": " << from_hap << " into " << to_hap << " (" << (sexchr == 1 ? "chrX, moved at any overlap: " : sexchr == 2 ? "chrY, moved at any overlap: " : "overlap: ") << overlap * 100 / shorter << "% of " << from_hap << ")\n";
         haploid_components_.insert(component);
         for (size_t i = first; i < last; ++i) {
             Fragment& fragment = fragments_[i];
             if (fragment.hap != from) continue;
             const std::string old_name = paths_[fragment.path_id].name;
-            const std::string where = fragment.eligible ? " at " + format_decimal(fragment.layout_start / 1e6, 2) + '-' + format_decimal(layout_end(fragment) / 1e6, 2) + " Mb" : ", shorter than --min_contig";
+            const std::string where = fragment.eligible ? " at " + format_decimal(fragment.layout_start / 1e6, 2) + '-' + format_decimal(layout_end(fragment) / 1e6, 2) + " Mb of the component" : ", shorter than --min_contig";
             move_onto(fragment, to);
             log_stream() << "    - " << old_name << " (" << format_decimal(fragment.length / 1e6, 2) << " Mb" << where << ") -> " << paths_[fragment.path_id].name << '\n';
             for (Vertex vertex : fragment.vertices) {
@@ -578,7 +631,7 @@ void GfaGapfill::move_misplaced_contigs_() {
         }
         ++chromosomes;
         if (params_.haploid_dup <= 0.0) continue;
-        const auto [group_removed, group_trimmed] = remove_duplicate_copies_(first, last, to_id);
+        const auto [group_removed, group_trimmed] = remove_duplicate_copies_(first, last, to_id, sexchr != 0);
         removed += group_removed;
         trimmed += group_trimmed;
     }
@@ -641,8 +694,8 @@ void GfaGapfill::move_misplaced_contigs_() {
             const std::string old_name = paths_[fragment.path_id].name;
             move_onto(fragment, to);
             log_stream() << "  - " << fragment.sample << ", component " << fragment.component << ": " << old_name << " (" << format_decimal(fragment.length / 1e6, 2) << " Mb at "
-                         << format_decimal(fragment.layout_start / 1e6, 2) << '-' << format_decimal(layout_end(fragment) / 1e6, 2) << " Mb, " << own_bp * 100 / fragment.length
-                         << "% under hap" << static_cast<uint32_t>(from) << ", " << other_bp * 100 / fragment.length << "% under hap" << static_cast<uint32_t>(to) << ") -> " << paths_[fragment.path_id].name << '\n';
+                         << format_decimal(fragment.layout_start / 1e6, 2) << '-' << format_decimal(layout_end(fragment) / 1e6, 2) << " Mb of the component; " << own_bp * 100 / fragment.length
+                         << "% covered by other hap" << static_cast<uint32_t>(from) << " contigs, " << other_bp * 100 / fragment.length << "% by hap" << static_cast<uint32_t>(to) << " contigs) -> " << paths_[fragment.path_id].name << '\n';
             moved_here.push_back(i);
         }
 
@@ -680,16 +733,16 @@ void GfaGapfill::move_misplaced_contigs_() {
         paths_ = std::move(remaining);
         for (Fragment& fragment : fragments_) fragment.path_id = new_id[fragment.path_id];
     }
-    log_stream() << "  - Haploid chromosomes moved: " << chromosomes << " (" << moved << " contigs in " << haploid_components_.size() << " components)\n";
+    log_stream() << "  - Haplotypes moved: " << chromosomes << " (" << moved << " contigs in " << haploid_components_.size() << " components)\n";
     log_stream() << "  - Duplicate copies removed: " << removed << '\n';
     log_stream() << "  - Duplicate copies trimmed: " << trimmed << '\n';
     log_stream() << "  - Contigs moved onto the other haplotype: " << misplaced << "\n\n";
 }
 
-// Removes the shorter of two moved-haplotype contigs when it lies inside the longer one, or trims it where they overlap end to end
-std::pair<size_t, size_t> GfaGapfill::remove_duplicate_copies_(size_t first, size_t last, uint32_t to_id) {
+// Removes the shorter of two moved-haplotype contigs when it lies inside the longer one, or trims it where they overlap end to end (on a male's chrX or chrY, also where the longer one runs on past the overlap, by less than the shorter one does)
+std::pair<size_t, size_t> GfaGapfill::remove_duplicate_copies_(size_t first, size_t last, uint32_t to_id, bool sexchr_group) {
     size_t removed = 0, trimmed = 0;
-    const size_t first_walk = duplicate_walks_.size();  // the duplicates given up here
+    const size_t first_walk = duplicate_walks_.size();
     for (size_t i = first; i < last; ++i) {
         for (size_t j = i + 1; j < last; ++j) {
             // ------------------------------------------------ Nodes the pair shares ------------------------------------------------
@@ -713,9 +766,12 @@ std::pair<size_t, size_t> GfaGapfill::remove_duplicate_copies_(size_t first, siz
             if (support.similarity < params_.haploid_dup) continue;
 
             // ------------------------------------------------ The shorter one gives up the shared stretch ------------------------------------------------
+            const bool copy_shared = sexchr_group && overlap.bp >= params_.haploid_dup * (copy.path_bp[overlap.a_end + 1] - copy.path_bp[overlap.a_begin]);  // a male's chrX or chrY with the copy's stretch shared: the longer one may run on past it, by less than the copy does
+            const uint64_t copy_before = copy.path_bp[overlap.a_begin], copy_after = copy.length - copy.path_bp[overlap.a_end + 1];
+            const uint64_t kept_before = kept.path_bp[overlap.b_begin], kept_after = kept.length - kept.path_bp[overlap.b_end + 1];
             const bool inside = overlap.a_begin == 0 && overlap.a_end + 1 == copy.vertices.size();  // removed whole
-            const bool tail = overlap.a_end + 1 == copy.vertices.size() && overlap.b_begin == 0;  // its tail is the head of the longer one
-            const bool head = overlap.a_begin == 0 && overlap.b_end + 1 == kept.vertices.size();  // its head is the tail of the longer one
+            const bool tail = overlap.a_end + 1 == copy.vertices.size() && (overlap.b_begin == 0 || (copy_shared && kept_before < copy_before));  // its tail is the head of the longer one
+            const bool head = overlap.a_begin == 0 && (overlap.b_end + 1 == kept.vertices.size() || (copy_shared && kept_after < copy_after));  // its head is the tail of the longer one
             if (!inside && !tail && !head) continue;  // a stretch inside both is no duplicate end
             const size_t rest_begin = head && !inside ? overlap.a_end + 1 : 0, rest_end = inside ? 0 : tail ? overlap.a_begin : copy.vertices.size();  // what the copy keeps
             const uint64_t duplicate_bp = copy.path_bp[rest_begin] + copy.length - copy.path_bp[rest_end];
@@ -835,9 +891,8 @@ void GfaGapfill::assign_trio_parents_() {
         for (uint8_t hap = 0; hap < 2; ++hap) {
             const uint8_t parent = (hap == 0) == hap1_father[child] ? 0 : 1;
             const uint64_t all = counts[hap][0] + counts[hap][1];
-            log_stream() << "  - " << children[child] << ".hap" << hap + 1 << ": " << params_.trio[parent] << (parent == 0 ? " (father)" : " (mother)") << ", "
-                         << format_decimal(all ? 100.0 * counts[hap][parent] / all : 0.0, 2) << "% of the " << all << " one-parent nodes it has and hap" << 2 - hap << " lacks (father-only "
-                         << counts[hap][0] << ", mother-only " << counts[hap][1] << ")\n";
+            log_stream() << "  - " << children[child] << ".hap" << hap + 1 << " from " << params_.trio[parent] << (parent == 0 ? " (father)" : " (mother)") << ": " << all << " nodes in one parent only and not in hap" << 2 - hap
+                         << ", " << format_decimal(all ? 100.0 * counts[hap][parent] / all : 0.0, 2) << "% of them " << params_.trio[parent] << "'s\n";
         }
     }
     for (uint32_t id = 0; id < names.size(); ++id) {
@@ -1030,10 +1085,10 @@ size_t GfaGapfill::lay_contigs_on_backbones_(std::vector<LayoutContig>& contigs)
         contig.start = starts.empty() ? other_start[i] : layout_median(starts);
     }
 
-    log_stream() << "  - Component backbones: " << backbones.size() << '\n';
-    log_stream() << "  - Contigs laid on a backbone: " << laid << '\n';
+    log_stream() << "  - Component paths: " << backbones.size() << '\n';
+    log_stream() << "  - Contigs laid on a component path: " << laid << '\n';
     log_stream() << "  - Contigs reversed to run the same way as the others: " << turned.size() << '\n';
-    log_stream() << "  - Contigs without a backbone node, laid by other contigs: " << contigs.size() - laid << '\n';
+    log_stream() << "  - Contigs without a component path node, laid by other contigs: " << contigs.size() - laid << '\n';
     return laid;
 }
 
@@ -2958,6 +3013,12 @@ GfaGapfill::PrimarySelection GfaGapfill::select_primary_chains_() const {
         );
     }
 
+    // ------------------------------------------------ Put a male's chrX on hap1 and chrY on hap2 ------------------------------------------------
+    for (auto& component : primary_components) {
+        const auto [sexchr, hap] = label_component_sexchr_(component.second, chain_lengths);
+        if (sexchr && hap != sexchr - 1) std::swap(component.second[0], component.second[1]);
+    }
+
     // ------------------------------------------------ Collect final primary chains ------------------------------------------------
     for (const auto& component : primary_components) {
         selection.primary[0].insert(selection.primary[0].end(), component.second[0].begin(), component.second[0].end());
@@ -2966,7 +3027,31 @@ GfaGapfill::PrimarySelection GfaGapfill::select_primary_chains_() const {
     return selection;
 }
 
-// Put small components on the haplotype that does not hold their chains; held, short or repeated chains go to lowQ, contained ones are dropped
+// chrX (1) or chrY (2) of a male's component by its longest chain, and that chain's haplotype; {0, 0} when another chain has the other label or that label on the other haplotype
+std::pair<uint8_t, uint8_t> GfaGapfill::label_component_sexchr_(const ChainRefs& pair, const std::unordered_map<const Chain*, uint64_t>& chain_lengths) const {
+    const Chain* longest = nullptr;
+    uint8_t hap = 0;
+    for (uint8_t h = 0; h < 2; ++h) {
+        for (const Chain* chain : pair[h]) {
+            if (longest == nullptr || chain_lengths.at(chain) > chain_lengths.at(longest)) {
+                longest = chain;
+                hap = h;
+            }
+        }
+    }
+    if (longest == nullptr || !male_samples_.count(longest->sample)) return {0, 0};
+    const uint8_t sexchr = label_sexchr_(longest->vertices, chain_lengths.at(longest));
+    if (sexchr == 0) return {0, 0};
+    for (uint8_t h = 0; h < 2; ++h) {
+        for (const Chain* chain : pair[h]) {
+            const uint8_t label = label_sexchr_(chain->vertices, chain_lengths.at(chain));
+            if (label == 3 - sexchr || (label == sexchr && h != hap)) return {0, 0};
+        }
+    }
+    return {sexchr, hap};
+}
+
+// Put small components on the haplotype that does not hold their chains; held, short, repeated or one_hap_copy chains go to lowQ, contained ones are dropped (a male's chrX or chrY piece: contained on either haplotype instead of held or one_hap_copy, lowQ instead of dropped)
 GfaGapfill::ChainRefs GfaGapfill::place_small_primary_chains_(
     std::map<uint32_t, ChainRefs>& components,
     const std::unordered_map<const Chain*, uint64_t>& chain_lengths
@@ -2980,12 +3065,16 @@ GfaGapfill::ChainRefs GfaGapfill::place_small_primary_chains_(
         uint8_t hap{0};
         bool held[2]{false, false};
         bool contained[2]{false, false};
+        bool one_hap_copy[2]{false, false};  // contained in a large chain of a component with large chains on one haplotype only
+        uint8_t sexchr{0};  // chrX (1) or chrY (2) of a male, labelled as its component
         std::vector<SequenceHit> peer_hits;
         bool placed{false};
     };
     std::vector<Query> queries;
     ChainRefs large;
+    std::unordered_map<uint32_t, uint8_t> large_haps;  // component -> haplotypes with a large chain, as bits
     for (const auto& component : components) {
+        const uint8_t sexchr = label_component_sexchr_(component.second, chain_lengths).first;
         uint64_t hap_bp[2]{0, 0};
         for (uint8_t hap = 0; hap < 2; ++hap) {
             for (const Chain* chain : component.second[hap]) hap_bp[hap] += chain_lengths.at(chain);
@@ -2994,8 +3083,13 @@ GfaGapfill::ChainRefs GfaGapfill::place_small_primary_chains_(
         for (uint8_t hap = 0; hap < 2; ++hap) {
             for (const Chain* chain : component.second[hap]) {
                 const bool short_chain = chain_lengths.at(chain) < params_.min_contig;
-                if (!small_component && !short_chain) large[hap].push_back(chain);
-                else queries.push_back({chain, hap, small_component && !short_chain, get_path_sequence(chain->vertices), hap});
+                if (!small_component && !short_chain) {
+                    large[hap].push_back(chain);
+                    large_haps[component.first] |= static_cast<uint8_t>(1u << hap);
+                } else {
+                    queries.push_back({chain, hap, small_component && !short_chain, get_path_sequence(chain->vertices), hap});
+                    queries.back().sexchr = sexchr && label_sexchr_(chain->vertices, chain_lengths.at(chain)) == sexchr ? sexchr : 0;
+                }
             }
         }
     }
@@ -3032,14 +3126,17 @@ GfaGapfill::ChainRefs GfaGapfill::place_small_primary_chains_(
         );
         mm_mapopt_t options = map_options;
         mm_mapopt_update(&options, index);
+        std::vector<uint8_t> large_sexchr(large[hap].size());
+        for (size_t c = 0; c < large[hap].size(); ++c) large_sexchr[c] = label_sexchr_(large[hap][c]->vertices, chain_lengths.at(large[hap][c]));
         pool.parallel_for(queries.size(), [&](size_t i) {
             Query& query = queries[i];
             std::vector<std::pair<uint32_t, uint32_t>> spans;
             for (const SequenceHit& hit : map_sequence(index, options, query.sequence, nullptr)) {
                 if (!hit.primary || hit.mapq < mm2_.min_mapq) continue;
                 if (2 * hit.matches >= hit.block) spans.emplace_back(hit.beg, hit.end);
-                if (hit.matches >= mm2_.min_match * hit.block && hit.matches >= params_.dedup_sim * query.sequence.size()) {
+                if (hit.matches >= mm2_.min_match * hit.block && hit.matches >= params_.dedup_sim * query.sequence.size() && query.sexchr + large_sexchr[hit.target] != 3) {  // not chrX inside chrY
                     query.contained[hap] = true;
+                    query.one_hap_copy[hap] |= large_haps.at(large[hap][hit.target]->component) != 3;
                 }
             }
             query.held[hap] = 2 * interval_union_length(std::move(spans)) >= query.sequence.size();
@@ -3067,7 +3164,8 @@ GfaGapfill::ChainRefs GfaGapfill::place_small_primary_chains_(
     std::vector<size_t> to_place;
     for (size_t i = 0; i < queries.size(); ++i) {
         const Query& query = queries[i];
-        if (query.placeable && !query.held[query.hap]) to_place.push_back(i);
+        const bool copy = query.sexchr ? query.contained[0] || query.contained[1] : query.held[query.hap] || query.one_hap_copy[1 - query.hap];  // a male's chrX or chrY piece is a copy only when a large chain has it whole
+        if (query.placeable && !copy) to_place.push_back(i);
     }
     std::vector<std::string> names(queries.size());
     for (size_t i : to_place) names[i] = "q" + std::to_string(i);
@@ -3121,7 +3219,7 @@ GfaGapfill::ChainRefs GfaGapfill::place_small_primary_chains_(
             continue;
         }
         std::erase(components.at(query.chain->component)[query.label], query.chain);
-        if (query.contained[query.hap]) ++dropped[query.hap];
+        if (query.contained[query.hap] && !query.sexchr) ++dropped[query.hap];  // a male's chrX or chrY piece goes to lowQ
         else low_quality[query.hap].push_back(query.chain);
     }
     for (uint32_t component : swapped) std::swap(components.at(component)[0], components.at(component)[1]);
@@ -3178,7 +3276,7 @@ std::vector<GfaGapfill::VcfOutput> GfaGapfill::save_samples(
         for (uint8_t hap = 1; hap <= 2; ++hap) {
             const std::string hap_prefix = base + ".hap" + std::to_string(hap);
             if (is_vcf_sample) vcf_outputs.push_back({hap_prefix + (original ? "" : ".gapfill"), {}, child_parents});
-            save_haplotype_(label, hap, chains[hap - 1], hap_prefix, command_line, primary, "pr", is_vcf_sample && !original ? &vcf_outputs.back().reference_paths : nullptr);
+            save_haplotype_(hap, chains[hap - 1], hap_prefix, command_line, primary, "pr", is_vcf_sample && !original ? &vcf_outputs.back().reference_paths : nullptr);
         }
         if (!is_vcf_sample || !original) return;
         size_t cut_ends = 0;
@@ -3221,8 +3319,8 @@ std::vector<GfaGapfill::VcfOutput> GfaGapfill::save_samples(
         std::cerr << '\n';
 
         log_stream() << "Writing low-quality primary graphs ...\n";
-        save_haplotype_("primary.lowQ", 1, primary.low_quality[0], prefix + ".primary.hap1.lowQ", command_line, true, "lq");
-        save_haplotype_("primary.lowQ", 2, primary.low_quality[1], prefix + ".primary.hap2.lowQ", command_line, true, "lq");
+        save_haplotype_(1, primary.low_quality[0], prefix + ".primary.hap1.lowQ", command_line, true, "lq");
+        save_haplotype_(2, primary.low_quality[1], prefix + ".primary.hap2.lowQ", command_line, true, "lq");
         std::cerr << '\n';
     }
 
@@ -3245,7 +3343,7 @@ std::vector<GfaGapfill::VcfOutput> GfaGapfill::save_samples(
     SAVE relocation_report(prefix + ".gapfill.relocations.tsv");
     relocation_report.save(
         "sample\thap\tsource_component\tsource_contig\tside\tstatus\trelocated_contig\t"
-        "target_component\ttarget_backbone\tused_for_gap\n"
+        "target_component\ttarget_component_path\tused_for_gap\n"
     );
     for (const RelocationRecord& record : relocations_) {
         std::ostringstream line;
@@ -3254,7 +3352,7 @@ std::vector<GfaGapfill::VcfOutput> GfaGapfill::save_samples(
              << record.status << '\t'
              << (record.relocated_contig.empty() ? "." : record.relocated_contig) << '\t';
         if (record.target_component == UINT32_MAX) line << ".\t.\t";
-        else line << record.target_component << '\t' << record.target_backbone << '\t';
+        else line << record.target_component << '\t' << record.target_component_path << '\t';
         line << (record.used_for_gap ? 1 : 0) << '\n';
         relocation_report.save(line.str());
     }
@@ -3262,7 +3360,6 @@ std::vector<GfaGapfill::VcfOutput> GfaGapfill::save_samples(
 }
 
 void GfaGapfill::save_haplotype_(
-    const std::string& label,
     uint8_t hap,
     const std::vector<const Chain*>& chains,
     const std::string& prefix,
@@ -3459,7 +3556,7 @@ void GfaGapfill::save_haplotype_(
         );
     }
 
-    log_stream() << "  - " << label << ".hap" << static_cast<uint32_t>(hap) << ": " << chains.size() << " contigs\n";
+    log_stream() << "  - " << std::filesystem::path(prefix).filename().string() << ": " << chains.size() << " contigs\n";
 }
 
 

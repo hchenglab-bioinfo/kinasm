@@ -125,6 +125,7 @@ protected:
         bool redundant{false};  // covered by a selected gap
         int32_t relocation{-1};  // relocation record id
         uint8_t trio_parent{0};  // trio parent of its sequence (1 father, 2 mother, 0 none), the only parent it is filled from
+        uint8_t sexchr{0};  // built-in k-mer label: 0 none, 1 chrX, 2 chrY
         std::vector<Vertex> vertices;  // oriented path nodes
         std::vector<std::pair<Vertex, uint32_t>> vertex_index;  // oriented vertex -> its index on the path, sorted
         std::vector<uint32_t> bubble_positions;  // bubble node positions
@@ -214,7 +215,7 @@ protected:
     };
 
     struct RelocationRecord {
-        std::string sample, source, side, status, relocated_contig, target_backbone;
+        std::string sample, source, side, status, relocated_contig, target_component_path;
         uint8_t hap{0};
         uint32_t source_component{UINT32_MAX}, target_component{UINT32_MAX};
         bool used_for_gap{false};
@@ -267,6 +268,8 @@ protected:
     std::vector<Fragment> fragments_;
     std::unordered_map<std::string, std::string> moved_names_;  // contig moved onto the other haplotype -> its new name
     std::unordered_set<uint32_t> haploid_components_;  // components where a haploid chromosome was moved onto one haplotype
+    std::vector<std::array<uint32_t, 2>> node_sexchr_bp_;  // node -> bp covered by the built-in chrX-only and chrY-only k-mers
+    std::unordered_set<std::string> male_samples_;  // samples with --haploid_xy bp of chrY
     std::vector<std::vector<Vertex>> duplicate_walks_;  // the copies the haploid duplicate removal gave up, along the layout
     std::unordered_map<uint32_t, uint64_t> backbone_bp_;  // component -> backbone path length
     std::map<std::string, std::array<std::vector<Chain>, 2>> sample_chains_;  // sample -> haplotype -> chains
@@ -283,8 +286,10 @@ protected:
     void index_bubble_nodes_(const std::vector<GfaBubble::Bubble>& bubbles);
     void build_fragments_();
     void build_graph_order_();
+    void find_male_samples_();
+    uint8_t label_sexchr_(const std::vector<Vertex>& vertices, uint64_t length) const;
     void move_misplaced_contigs_();
-    std::pair<size_t, size_t> remove_duplicate_copies_(size_t first, size_t last, uint32_t to_id);
+    std::pair<size_t, size_t> remove_duplicate_copies_(size_t first, size_t last, uint32_t to_id, bool sexchr_group);
     void index_source_transitions_();
     void assign_trio_parents_();
     static bool parse_path_name_(const std::string& name, std::string& sample, uint8_t& hap);
@@ -326,11 +331,12 @@ protected:
 
     // ================================================= Select the primary chains =================================================
     PrimarySelection select_primary_chains_() const;
+    std::pair<uint8_t, uint8_t> label_component_sexchr_(const ChainRefs& pair, const std::unordered_map<const Chain*, uint64_t>& chain_lengths) const;
     ChainRefs place_small_primary_chains_(std::map<uint32_t, ChainRefs>& components, const std::unordered_map<const Chain*, uint64_t>& chain_lengths) const;
 
     // ================================================= Sequence, chain, and output helpers =================================================
     void write_html_(const std::vector<Candidate>& candidates) const;
-    void save_haplotype_(const std::string& label, uint8_t hap, const std::vector<const Chain*>& chains, const std::string& prefix, const std::string& command_line, bool primary = false, const char* primary_kind = "pr", std::vector<GfaBubble::ReferencePath>* reference_paths = nullptr);
+    void save_haplotype_(uint8_t hap, const std::vector<const Chain*>& chains, const std::string& prefix, const std::string& command_line, bool primary = false, const char* primary_kind = "pr", std::vector<GfaBubble::ReferencePath>* reference_paths = nullptr);
     
     // ================================================= Sequence helpers =================================================
     std::string fragment_sequence_(const Fragment& fragment, uint32_t begin, uint32_t end) const;

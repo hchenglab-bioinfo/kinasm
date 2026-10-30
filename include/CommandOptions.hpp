@@ -91,7 +91,7 @@ struct CollapseOpts {
     uint32_t all_pair_len = 1000;  // align all pairs when every path is shorter than this
 
     double ctg_anchor_cov = 0.5;       // minimum contig span covered by shared-read anchor blocks
-    uint32_t ctg_short = 10'000'000;   // a short contig joins one longer partner at most; two short ones add up their colinear hits
+    uint32_t ctg_short = 10'000'000;   // a short contig joins one longer partner at most; its colinear hits add up against another short contig or another sample
     uint32_t ctg_side = 2'000'000;     // also align contig stretches longer than this that shared reads or a backbone miss; 0 disables
     uint32_t ctg_min_len = 2'000'000;  // drop shorter contigs that merged with no other contig, after the sample merge
     bool keep_ends = false;            // keep the ends of contigs under ctg_min_len that no other contig walks
@@ -129,7 +129,7 @@ struct MsReadsOpts {
     uint64_t step = 10'000;  // distance between consecutive windows
     double frac = 0.2;  // fraction of a window that untrusted nodes must cover to flag it
     uint64_t flank = 1'000'000;  // trusted sequence kept on both sides of an interval
-    uint32_t min_node = 100;  // shortest node that may anchor a locus
+    uint32_t min_node = 100;  // shortest node that may anchor a region
 
     // read collection
     uint64_t slack = 20'000'000;  // unitig walks may exceed the shortest walk between the anchors by this much
@@ -149,8 +149,8 @@ struct MsReadsOpts {
 
 struct MsFixOpts {
     std::string gfa_file;  // final contig-mode collapse GFA with sequences, the graph given to msreads
-    std::string loci_file;  // <prefix>.msreads.loci.tsv
-    std::string asm_file;  // co-assembly table (locus, ctg1, ctg2)
+    std::string regions_file;  // <prefix>.msreads.regions.tsv
+    std::string asm_file;  // co-assembly table (region, ctg1, ctg2)
     std::string prefix = "out";
 
     uint64_t min_contig = 1'000'000;  // contigs placed on the layout; the value msreads used
@@ -199,6 +199,7 @@ struct GapfillOpts {
     double haploid_overlap = 0.0;  // a sample whose two haplotypes overlap on less than this fraction of the shorter one has one copy split over them, moved into the longer one; 0 disables
     double haploid_dup = 0.999;  // the shorter of two moved contigs sharing nodes with this similarity is removed or trimmed; 0 disables
     double misplaced_overlap = 0.0;  // a contig the other contigs of its haplotype overlap by this fraction moves into a gap of the other haplotype that leaves as much of it free; 0 disables
+    uint64_t haploid_xy = 1'000'000;  // a sample with this many bp of chrY contigs (built-in k-mers) is male: haploid chrX and chrY; 0 disables
 
     // misassembly detection
     uint64_t misasm_len = 10'000'000;  // minimum contiguous low-support run at a contig end
@@ -413,6 +414,17 @@ struct SplitOpts {
     std::string prefix = "out";
 };
 
+struct SexKmersOpts {
+    std::vector<std::string> ref;  // FASTAs: the first gives the k-mers, all remove those found elsewhere
+    std::string library;  // library name, shown by gapfill
+    std::string output;  // e.g. src/chm13v2.0_sexchr_kmers.inc
+    std::vector<std::string> chrx{"chrX"};  // names or glob patterns of chrX
+    std::vector<std::string> chry{"chrY"};
+    uint64_t step = 100;  // bp between candidate k-mers on chrX and chrY
+    uint64_t spacing = 1000;  // least bp between kept k-mers along each chromosome
+    uint32_t threads = 1;
+};
+
 enum class ToolMode {
     collapse,   // collapse unitigs and bubbles (requires no-overlap graph, output by deoverlap)
     msreads,    // extract reads from low-confidence intervals
@@ -432,6 +444,7 @@ enum class ToolMode {
     align,      // align reads to graph (requires no-overlap graph, output by collapse)
     ressit,     // restrict cuts in genome
     split,      // split graph by connected components
+    sexkmers,   // write a chrX/chrY k-mer library to build into liftasm (gapfill --haploid_xy)
 };
 
 struct AppConfig {
@@ -454,4 +467,5 @@ struct AppConfig {
     DepthOpts        depth;
     ResSitOpts       ressit;
     SplitOpts        split;
+    SexKmersOpts     sexkmers;
 };

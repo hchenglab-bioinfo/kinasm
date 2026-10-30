@@ -96,8 +96,8 @@ struct GfaPath {
     uint64_t trimmed_end_bp{0};  // bp cut off the end of the contig (P line tag TE:i)
 };
 
-// Sample msfix gives the co-assembly of a locus (coasm12: P lines coasm12.h1tg000001l): a bridge, never a sample
-inline std::string coassembly_sample(uint32_t locus) { return "coasm" + std::to_string(locus); }
+// Sample msfix gives the co-assembly of a region (coasm12: P lines coasm12.h1tg000001l): a bridge, never a sample
+inline std::string coassembly_sample(uint32_t region) { return "coasm" + std::to_string(region); }
 inline bool is_coassembly_sample(const std::string& sample) {
     return sample.size() > 5 && sample.starts_with("coasm") && std::all_of(sample.begin() + 5, sample.end(), [](unsigned char c) { return std::isdigit(c); });
 }

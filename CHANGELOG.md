@@ -2,6 +2,18 @@
 
 Main work of this branch (v0.1.3 to v0.2): `collapse` gains CTG mode, which collapses the hap1/hap2 contigs of every sample into one graph. `msreads` then extracts the reads of the low-confidence and gap regions, the user co-assembles them, `msfix` brings the co-assemblies into the graph, and `gapfill` fills the contig gaps.
 
+## v0.2-r47 (male chrX/chrY handling and short-contig merge fix) (2026-10-30)
+
+### Added
+
+- `gapfill --haploid_xy INT` (default 1 Mb): in a sample whose contigs carry this much chrY, found with k-mers of T2T-CHM13v2.0 built into liftasm, a component whose contigs of at least `--min_contig` are all chrX, or all chrY, has its shorter haplotype moved into the longer at any overlap and deduplicated as with `--haploid_dup`, with chrX on primary hap1 and chrY on hap2. Before, it was moved only when its haplotypes overlapped by less than `--haploid_overlap`, so a second copy, e.g. a hifiasm duplicate, could stay in the primary.
+- `sexkmers` writes such a library of chrX-only and chrY-only k-mers from FASTA files, to build into liftasm instead.
+
+### Fixed
+
+- `collapse` judged a contig of at most `--ctg_short` bp against a longer contig of another sample by their longest alignment only, so a contig whose alignment broke into colinear pieces could stay unmerged. Now the pieces add up, as between two short contigs.
+- `gapfill` put a small primary component on the haplotype that lacked it even when it lay inside a component with large contigs on the other haplotype only, so pieces of a male chrY went into both primary haplotypes. Now such contigs go to lowQ.
+
 ## v0.2-r46 (VCF fixes and trio de novo labels) (2026-10-24)
 
 ### Added

@@ -58,15 +58,15 @@ GfaMsReads::GfaMsReads(MsReadsOpts options)
     : GfaGapfill(gapfill_options(options)), options_(std::move(options)) {}
 
 void GfaMsReads::run() {
-    // ------------------------------------------ 1. Find Loci ------------------------------------------
-    find_loci_();
-    save_loci_();
+    // ------------------------------------------ 1. Find Regions ------------------------------------------
+    find_regions_();
+    save_regions_();
 
-    // ------------------------------------------ 2. Loci Needing a Co-Assembly ------------------------------------------
-    // A complete sample fills the others, so only the loci without one need reads
+    // ------------------------------------------ 2. Regions Needing a Co-Assembly ------------------------------------------
+    // A complete sample fills the others, so only the regions without one need reads
     std::vector<size_t> needed;
-    for (size_t i = 0; i < loci_.size(); ++i) {
-        if (loci_[i].complete.empty()) needed.push_back(i);
+    for (size_t i = 0; i < regions_.size(); ++i) {
+        if (regions_[i].complete.empty()) needed.push_back(i);
     }
 
     // ------------------------------------------ 3. Open Output Tables ------------------------------------------
@@ -75,11 +75,11 @@ void GfaMsReads::run() {
         SAVE(options_.prefix + ".msreads.unitigs.tsv"),
         SAVE(options_.prefix + ".msreads.reads.tsv")
     };
-    tables.samples.save("locus\tsample\thap\tstatus\tsource\twalk_bp\tleft_contigs\tright_contigs\tleft_unitigs\tright_unitigs\tunitigs\tunitig_bp\tcontig_parts\treads\n");
-    tables.unitigs.save("locus\tsample\thap\tunitig\tlength\n");
-    tables.reads.save("locus\tsample\tread\tsource\n");
+    tables.samples.save("region\tsample\thap\tstatus\tsource\twalk_bp\tleft_contigs\tright_contigs\tleft_unitigs\tright_unitigs\tunitigs\tunitig_bp\tcontig_parts\treads\n");
+    tables.unitigs.save("region\tsample\thap\tunitig\tlength\n");
+    tables.reads.save("region\tsample\tread\tsource\n");
     if (needed.empty()) {
-        warning_stream() << (loci_.empty() ? "  ! No gaps or low-confidence regions found; no reads collected\n\n" : "  ! No locus needs a co-assembly; no reads collected\n\n");
+        warning_stream() << (regions_.empty() ? "  ! No gaps or low-confidence regions found; no reads collected\n\n" : "  ! No region needs a co-assembly; no reads collected\n\n");
         return;
     }
 
@@ -100,50 +100,50 @@ void GfaMsReads::run() {
         Sample sample;
         load_reads_from_utg_(index, sample);
 
-        // ---------------------------- 5.1 Walk Every Locus Needing Reads (hap1 + hap2) in Parallel ----------------------------
+        // ---------------------------- 5.1 Walk Every Region Needing Reads (hap1 + hap2) in Parallel ----------------------------
         ThreadPool pool(options_.threads);
         std::vector<std::future<std::array<Walk, 2>>> futures;
         futures.reserve(needed.size());
-        for (size_t locus : needed) {
-            futures.push_back(pool.submit([&, locus] { return std::array<Walk, 2>{walk_(loci_[locus], index, sample, 1), walk_(loci_[locus], index, sample, 2)}; }));
+        for (size_t region : needed) {
+            futures.push_back(pool.submit([&, region] { return std::array<Walk, 2>{walk_(regions_[region], index, sample, 1), walk_(regions_[region], index, sample, 2)}; }));
         }
 
-        // ---------------------------- 5.2 Save Walks and Reads in Locus Order ----------------------------
+        // ---------------------------- 5.2 Save Walks and Reads in Region Order ----------------------------
         uint8_t used = 0;  // sources of the reads: 1 = unitig walk, 2 = contigs
         size_t collected = 0;
         for (size_t k = 0; k < needed.size(); ++k) {
-            const size_t locus = needed[k];
+            const size_t region = needed[k];
             const std::array<Walk, 2> walks = futures[k].get();
             std::map<uint32_t, uint8_t> reads;  // read -> sources: 1 = unitig walk, 2 = contigs
             for (uint8_t hap = 1; hap <= 2; ++hap) {
                 const Walk& walk = walks[hap - 1];
-                save_walk_(tables, locus, index, hap, sample, walk);
+                save_walk_(tables, region, index, hap, sample, walk);
                 for (uint32_t read : walk.reads) reads[read] |= walk.status == "spanned" ? 1 : 2;
             }
 
             // Both haplotypes are pooled for the re-assembly
             for (const auto& [read, sources] : reads) {
-                tables.reads.save(std::to_string(locus + 1) + '\t' + samples_[index] + '\t' + sample.read_names[read] + '\t' + source_names[sources] + '\n');
+                tables.reads.save(std::to_string(region + 1) + '\t' + samples_[index] + '\t' + sample.read_names[read] + '\t' + source_names[sources] + '\n');
                 used |= sources;
             }
             collected += reads.size();
         }
         pool.stop();
 
-        log_stream() << "  - Reads collected: " << collected << source_labels[used] << "\n\n";
+        log_stream() << "  - Reads collected, summed over regions: " << collected << source_labels[used] << "\n\n";
         total_reads += collected;
     }
 
     // ------------------------------------------ 6. Summary ------------------------------------------
     log_stream() << "msreads summary:\n";
-    log_stream() << "  - Loci: " << loci_.size() << " (" << needed.size() << " need a co-assembly)\n";
-    log_stream() << "  - Reads collected: " << total_reads << '\n';
-    log_stream() << "  - Outputs: " << options_.prefix << ".msreads.{loci,samples,unitigs,reads}.tsv\n\n";
+    log_stream() << "  - Regions: " << regions_.size() << " (" << needed.size() << " need a co-assembly)\n";
+    log_stream() << "  - Reads collected, summed over regions: " << total_reads << '\n';
+    log_stream() << "  - Outputs: " << options_.prefix << ".msreads.{regions,samples,unitigs,reads}.tsv\n\n";
 }
 
 
-// ================================================= Loci =================================================
-void GfaMsReads::find_loci_() {
+// ================================================= Regions =================================================
+void GfaMsReads::find_regions_() {
     log_stream() << "Finding gaps and low-confidence regions on the collapsed graph ...\n\n";
 
     // ------------------------------------------ 1. Prepare Layout Information ------------------------------------------
@@ -187,35 +187,35 @@ void GfaMsReads::find_loci_() {
     // ------------------------------------------ 4. Keep Low-Confidence Intervals Away from Gaps ------------------------------------------
     // A gap takes a haplotype away, so the nodes of the others around it lose its support and only look low-confidence
     std::unordered_map<uint32_t, std::vector<std::pair<int64_t, int64_t>>> gap_spans;  // component -> gaps
-    for (const Locus& locus : loci_) {
-        if (locus.causes.begin()->second == GAP) gap_spans[locus.component].emplace_back(locus.layout_begin, locus.layout_end);
+    for (const Region& region : regions_) {
+        if (region.causes.begin()->second == GAP) gap_spans[region.component].emplace_back(region.layout_begin, region.layout_end);
     }
-    std::erase_if(loci_, [&](const Locus& locus) {
-        const auto found = gap_spans.find(locus.component);
-        return locus.causes.begin()->second == LOWCONF && found != gap_spans.end() &&
-               std::any_of(found->second.begin(), found->second.end(), [&](const auto& gap) { return gap.first <= locus.layout_end && locus.layout_begin <= gap.second; });
+    std::erase_if(regions_, [&](const Region& region) {
+        const auto found = gap_spans.find(region.component);
+        return region.causes.begin()->second == LOWCONF && found != gap_spans.end() &&
+               std::any_of(found->second.begin(), found->second.end(), [&](const auto& gap) { return gap.first <= region.layout_end && region.layout_begin <= gap.second; });
     });
-    log_stream() << "  - Low-confidence regions away from gaps: " << loci_.size() - gaps << '\n';
+    log_stream() << "  - Low-confidence regions away from gaps: " << regions_.size() - gaps << '\n';
 
-    // ------------------------------------------ 5. Merge Loci ------------------------------------------
-    merge_loci_();
-    log_stream() << "  - Loci after merging overlaps: " << loci_.size() << "\n\n";
+    // ------------------------------------------ 5. Merge Regions ------------------------------------------
+    merge_regions_();
+    log_stream() << "  - Regions after merging overlaps: " << regions_.size() << "\n\n";
 
     // ------------------------------------------ 6. Find Complete Samples and the Anchors of the Reads ------------------------------------------
-    // A locus a sample crosses whole keeps its nearest anchors; the others reach --flank out and join the loci they cross
+    // A region a sample crosses whole keeps its nearest anchors; the others reach --flank out and join the regions they cross
     place_haplotypes_();
-    for (size_t count = 0; count != loci_.size();) {  // a joined locus reaches --flank again from its new ends
-        count = loci_.size();
-        anchor_loci_();
+    for (size_t count = 0; count != regions_.size();) {  // a joined region reaches --flank again from its new ends
+        count = regions_.size();
+        anchor_regions_();
         place_haplotypes_();
     }
-    const size_t complete = std::count_if(loci_.begin(), loci_.end(), [](const Locus& locus) { return !locus.complete.empty(); });
-    const size_t anchored = std::count_if(loci_.begin(), loci_.end(), [](const Locus& locus) { return !locus.reads_left.open() && !locus.reads_right.open(); });
-    log_stream() << "Summarizing the loci ...\n";
-    log_stream() << "  - Loci: " << loci_.size() << '\n';
+    const size_t complete = std::count_if(regions_.begin(), regions_.end(), [](const Region& region) { return !region.complete.empty(); });
+    const size_t anchored = std::count_if(regions_.begin(), regions_.end(), [](const Region& region) { return !region.reads_left.open() && !region.reads_right.open(); });
+    log_stream() << "Summarizing the regions ...\n";
+    log_stream() << "  - Regions: " << regions_.size() << '\n';
     log_stream() << "  - With a complete sample, no reads needed: " << complete << '\n';
-    log_stream() << "  - Needing reads for a co-assembly: " << loci_.size() - complete << '\n';
-    log_stream() << "  - Anchored on both sides: " << anchored << "\n\n";
+    log_stream() << "  - Needing reads for a co-assembly: " << regions_.size() - complete << '\n';
+    log_stream() << "  - Anchored on both sides by sequence all haplotypes share: " << anchored << "\n\n";
 }
 
 // Haplotype support of every node, and the shared nodes placed on the layout: by the backbones, else by the longest contigs
@@ -369,19 +369,19 @@ GfaMsReads::Anchor GfaMsReads::nearest_anchor_(const Fragment& fragment, int64_t
     return next == shared.end() ? Anchor{} : anchor(*next);
 }
 
-// A locus of one haplotype from a path bp of its left contig to one of its right contig (one contig for a stretch), between their nearest anchors
-void GfaMsReads::add_locus_(const Fragment& left, uint64_t begin_path_bp, const Fragment& right, uint64_t end_path_bp, Cause cause, const Anchor& near_left, const Anchor& near_right) {
+// A region of one haplotype from a path bp of its left contig to one of its right contig (one contig for a stretch), between their nearest anchors
+void GfaMsReads::add_region_(const Fragment& left, uint64_t begin_path_bp, const Fragment& right, uint64_t end_path_bp, Cause cause, const Anchor& near_left, const Anchor& near_right) {
     // An open side lies at its end, measured from the other anchor along the contig walking it, else projected on the layout
     const int64_t begin_layout_bp = left.layout_start + static_cast<int64_t>(begin_path_bp), end_layout_bp = right.layout_start + static_cast<int64_t>(end_path_bp);  // the ends projected
     const uint32_t left_index = near_left.open() ? UINT32_MAX : left.index_of(near_left.vertex);
     const uint32_t right_index = near_right.open() ? UINT32_MAX : right.index_of(near_right.vertex);
-    Locus locus{left.component, near_left.layout_bp + 1, near_right.layout_bp};
-    if (near_left.open()) locus.layout_begin = right_index == UINT32_MAX ? begin_layout_bp : near_right.layout_bp - (right.layout_start + static_cast<int64_t>(right.path_bp[right_index]) - begin_layout_bp);
-    if (near_right.open()) locus.layout_end = left_index == UINT32_MAX ? end_layout_bp : near_left.layout_bp + 1 + (end_layout_bp - left.layout_start - static_cast<int64_t>(left.path_bp[left_index + 1]));
-    locus.causes[{left.sample, left.hap}] = cause;
-    locus.near_left = near_left;
-    locus.near_right = near_right;
-    loci_.push_back(std::move(locus));
+    Region region{left.component, near_left.layout_bp + 1, near_right.layout_bp};
+    if (near_left.open()) region.layout_begin = right_index == UINT32_MAX ? begin_layout_bp : near_right.layout_bp - (right.layout_start + static_cast<int64_t>(right.path_bp[right_index]) - begin_layout_bp);
+    if (near_right.open()) region.layout_end = left_index == UINT32_MAX ? end_layout_bp : near_left.layout_bp + 1 + (end_layout_bp - left.layout_start - static_cast<int64_t>(left.path_bp[left_index + 1]));
+    region.causes[{left.sample, left.hap}] = cause;
+    region.near_left = near_left;
+    region.near_right = near_right;
+    regions_.push_back(std::move(region));
 }
 
 // The junction between two contigs of one haplotype, between their nearest anchors outside any overlap of the two
@@ -389,10 +389,10 @@ void GfaMsReads::add_gap_(const Fragment& left, const Fragment& right) {
     const int64_t left_last = static_cast<int64_t>(left.vertices.size()) - 1;
     const Anchor head = nearest_anchor_(right, 0, false, {}), tail = nearest_anchor_(left, left_last, true, {});  // the first anchor of the right contig, the last of the left one
     const Anchor near_left = nearest_anchor_(left, left_last, true, head), near_right = nearest_anchor_(right, 0, false, tail);
-    add_locus_(left, 0, right, right.length, GAP, near_left, near_right);  // an open side reaches the far end of the contig there
+    add_region_(left, 0, right, right.length, GAP, near_left, near_right);  // an open side reaches the far end of the contig there
 }
 
-// The low-confidence stretches of a contig, a locus each: --win windows by --step where untrusted nodes cover --frac, joined and trimmed to them
+// The low-confidence stretches of a contig, a region each: --win windows by --step where untrusted nodes cover --frac, joined and trimmed to them
 void GfaMsReads::add_lowconf_(uint32_t contig) {
     // ------------------------------------------ 1. Trust Threshold ------------------------------------------
     const Fragment& fragment = fragments_[contig];
@@ -441,13 +441,13 @@ void GfaMsReads::add_lowconf_(uint32_t contig) {
         if (first > last) continue;
         const Anchor near_left = nearest_anchor_(fragment, static_cast<int64_t>(first) - 1, true, {});
         const Anchor near_right = nearest_anchor_(fragment, last + 1, false, near_left);  // after the left one, should the contig run back
-        add_locus_(fragment, path_bp[first], fragment, path_bp[last + 1], LOWCONF, near_left, near_right);
-        loci_.back().stretch_path_bp[contig].emplace_back(path_bp[first], path_bp[last + 1]);
+        add_region_(fragment, path_bp[first], fragment, path_bp[last + 1], LOWCONF, near_left, near_right);
+        regions_.back().stretch_path_bp[contig].emplace_back(path_bp[first], path_bp[last + 1]);
     }
 }
 
-// The loci become one, with the stretches of both and the outer anchors on each side (an open side stays open).
-void GfaMsReads::absorb_(Locus& into, const Locus& from) {
+// The regions become one, with the stretches of both and the outer anchors on each side (an open side stays open).
+void GfaMsReads::absorb_(Region& into, const Region& from) {
     into.layout_begin = std::min(into.layout_begin, from.layout_begin);
     into.layout_end = std::max(into.layout_end, from.layout_end);
     for (const auto& [haplotype, cause] : from.causes) into.causes[haplotype] |= cause;
@@ -464,22 +464,22 @@ void GfaMsReads::absorb_(Locus& into, const Locus& from) {
     keep_outer(into.reads_right, from.reads_right, false);  // the joins sort by the left one and read this one
 }
 
-// Loci of any sample whose spans between their anchors overlap describe one region: they become one locus.
-void GfaMsReads::merge_loci_() {
-    std::sort(loci_.begin(), loci_.end(), [](const Locus& a, const Locus& b) {
+// Regions of any sample whose spans between their anchors overlap describe one region: they become one region.
+void GfaMsReads::merge_regions_() {
+    std::sort(regions_.begin(), regions_.end(), [](const Region& a, const Region& b) {
         return std::tie(a.component, a.layout_begin, a.layout_end) < std::tie(b.component, b.layout_begin, b.layout_end);
     });
-    std::vector<Locus> merged;
-    for (Locus& locus : loci_) {
-        if (!merged.empty() && merged.back().component == locus.component && locus.layout_begin <= merged.back().layout_end) absorb_(merged.back(), locus);
-        else merged.push_back(std::move(locus));
+    std::vector<Region> merged;
+    for (Region& region : regions_) {
+        if (!merged.empty() && merged.back().component == region.component && region.layout_begin <= merged.back().layout_end) absorb_(merged.back(), region);
+        else merged.push_back(std::move(region));
     }
-    loci_ = std::move(merged);
+    regions_ = std::move(merged);
 }
 
-// The reads anchors: --flank of shared bp past the nearest ones when no sample is complete, else those; crossing loci join
-void GfaMsReads::anchor_loci_() {
-    log_stream() << "Widening the loci without a complete sample by --flank on each side ...\n";
+// The reads anchors: --flank of shared bp past the nearest ones when no sample is complete, else those; crossing regions join
+void GfaMsReads::anchor_regions_() {
+    log_stream() << "Widening the regions without a complete sample by --flank on each side ...\n";
 
     // ------------------------------------------ 1. Walk Outward One Flank ------------------------------------------
     // --flank bp of shared nodes from the nearest anchor on, or as many as there are
@@ -504,49 +504,49 @@ void GfaMsReads::anchor_loci_() {
     };
 
     // ------------------------------------------ 2. Place Left and Right Anchors ------------------------------------------
-    for (Locus& locus : loci_) {
-        const bool reads = locus.complete.empty();
-        locus.reads_left = reads ? flank_anchor(locus.near_left, locus.component, true) : locus.near_left;
-        locus.reads_right = reads ? flank_anchor(locus.near_right, locus.component, false) : locus.near_right;
+    for (Region& region : regions_) {
+        const bool reads = region.complete.empty();
+        region.reads_left = reads ? flank_anchor(region.near_left, region.component, true) : region.near_left;
+        region.reads_right = reads ? flank_anchor(region.near_right, region.component, false) : region.near_right;
     }
 
-    // ------------------------------------------ 3. Join Loci with Crossing Anchors ------------------------------------------
-    const auto from = [](const Locus& locus) { return locus.reads_left.open() ? INT64_MIN : locus.reads_left.layout_bp; };
-    const auto to = [](const Locus& locus) { return locus.reads_right.open() ? INT64_MAX : locus.reads_right.layout_bp; };
-    std::sort(loci_.begin(), loci_.end(), [&](const Locus& a, const Locus& b) {
+    // ------------------------------------------ 3. Join Regions with Crossing Anchors ------------------------------------------
+    const auto from = [](const Region& region) { return region.reads_left.open() ? INT64_MIN : region.reads_left.layout_bp; };
+    const auto to = [](const Region& region) { return region.reads_right.open() ? INT64_MAX : region.reads_right.layout_bp; };
+    std::sort(regions_.begin(), regions_.end(), [&](const Region& a, const Region& b) {
         return std::make_tuple(a.component, from(a), a.layout_begin) < std::make_tuple(b.component, from(b), b.layout_begin);
     });
-    std::vector<Locus> merged;
-    for (Locus& locus : loci_) {
-        if (!merged.empty() && merged.back().component == locus.component && from(locus) <= to(merged.back())) absorb_(merged.back(), locus);
-        else merged.push_back(std::move(locus));
+    std::vector<Region> merged;
+    for (Region& region : regions_) {
+        if (!merged.empty() && merged.back().component == region.component && from(region) <= to(merged.back())) absorb_(merged.back(), region);
+        else merged.push_back(std::move(region));
     }
-    loci_ = std::move(merged);
-    log_stream() << "  - Loci after joining those that now overlap: " << loci_.size() << "\n\n";
+    regions_ = std::move(merged);
+    log_stream() << "  - Regions after joining those that now overlap: " << regions_.size() << "\n\n";
 }
 
-// The first and last contig of each haplotype across each locus, and the samples crossing it whole on one contig, both haplotypes (one on a haploid chromosome)
+// The first and last contig of each haplotype across each region, and the samples crossing it whole on one contig, both haplotypes (one on a haploid chromosome)
 void GfaMsReads::place_haplotypes_() {
-    // ------------------------------------------ 1. A Contig Crossing a Locus, as msfix Walks It ------------------------------------------
+    // ------------------------------------------ 1. A Contig Crossing a Region, as msfix Walks It ------------------------------------------
     const auto layout_end = [](const Fragment& fragment) { return fragment.layout_start + static_cast<int64_t>(fragment.length); };
     const auto walks = [](const Fragment& fragment, const Anchor& anchor) { return !anchor.open() && fragment.index_of(anchor.vertex) != UINT32_MAX; };
     // The contig walks the nearest anchors, the left one first, and past a gap on an open side it reaches as many bp past the other
-    // anchor as the locus. msfix can walk it over each stretch it replaces: from the nearest node they share at or before the stretch to
+    // anchor as the region. msfix can walk it over each stretch it replaces: from the nearest node they share at or before the stretch to
     // the nearest at or after it, in that order, or on an open side without one from the contig end, reaching as far as the stretch contig
-    const auto crosses = [&](const Fragment& fragment, const Locus& locus) {
-        const bool open_left = locus.near_left.open(), open_right = locus.near_right.open();
-        const uint32_t first = open_left ? 0 : fragment.index_of(locus.near_left.vertex);
-        const uint32_t last = open_right ? static_cast<uint32_t>(fragment.vertices.size()) - 1 : fragment.index_of(locus.near_right.vertex);
+    const auto crosses = [&](const Fragment& fragment, const Region& region) {
+        const bool open_left = region.near_left.open(), open_right = region.near_right.open();
+        const uint32_t first = open_left ? 0 : fragment.index_of(region.near_left.vertex);
+        const uint32_t last = open_right ? static_cast<uint32_t>(fragment.vertices.size()) - 1 : fragment.index_of(region.near_right.vertex);
         if ((open_left && open_right) || first == UINT32_MAX || last == UINT32_MAX || first >= last) return false;
-        const bool gap = std::any_of(locus.causes.begin(), locus.causes.end(), [](const auto& item) { return (item.second & GAP) != 0; });
-        if (gap && (open_left ? static_cast<int64_t>(fragment.path_bp[last]) < locus.near_right.layout_bp - locus.layout_begin
-                              : open_right && static_cast<int64_t>(fragment.length - fragment.path_bp[first + 1]) < locus.layout_end - locus.near_left.layout_bp - 1)) return false;
-        for (const auto& [contig, stretches] : locus.stretch_path_bp) {
+        const bool gap = std::any_of(region.causes.begin(), region.causes.end(), [](const auto& item) { return (item.second & GAP) != 0; });
+        if (gap && (open_left ? static_cast<int64_t>(fragment.path_bp[last]) < region.near_right.layout_bp - region.layout_begin
+                              : open_right && static_cast<int64_t>(fragment.length - fragment.path_bp[first + 1]) < region.layout_end - region.near_left.layout_bp - 1)) return false;
+        for (const auto& [contig, stretches] : region.stretch_path_bp) {
             const Fragment& stretch_contig = fragments_[contig];
             const int64_t count = static_cast<int64_t>(stretch_contig.vertices.size());
-            const int64_t stretch_first = open_left ? 0 : stretch_contig.index_of(locus.near_left.vertex);
-            const int64_t stretch_last = open_right ? count - 1 : stretch_contig.index_of(locus.near_right.vertex);  // its anchors, as first and last are the fragment's
-            if (locus.causes.at({stretch_contig.sample, stretch_contig.hap}) != LOWCONF || stretch_first == UINT32_MAX || stretch_last == UINT32_MAX || stretch_first >= stretch_last) continue;  // no row msfix replaces
+            const int64_t stretch_first = open_left ? 0 : stretch_contig.index_of(region.near_left.vertex);
+            const int64_t stretch_last = open_right ? count - 1 : stretch_contig.index_of(region.near_right.vertex);  // its anchors, as first and last are the fragment's
+            if (region.causes.at({stretch_contig.sample, stretch_contig.hap}) != LOWCONF || stretch_first == UINT32_MAX || stretch_last == UINT32_MAX || stretch_first >= stretch_last) continue;  // no row msfix replaces
             const auto index_on_fragment = [&](int64_t k) {  // the index on the fragment of vertex k of the stretch contig, between the fragment's anchors; UINT32_MAX when not there
                 const uint32_t index = fragment.index_of(stretch_contig.vertices[k]);
                 return index >= first && index <= last ? index : UINT32_MAX;
@@ -580,40 +580,40 @@ void GfaMsReads::place_haplotypes_() {
         sample_haps[{fragment.component, fragment.sample}] |= fragment.hap;
     }
 
-    // ------------------------------------------ 3. Ends and Complete Samples of Each Locus ------------------------------------------
-    for (Locus& locus : loci_) {
-        locus.contigs.clear();
-        locus.complete.clear();
-        // One contig is both ends of its haplotype when it holds a stretch of a haplotype with no gap there (one crossing the locus first)
-        // or crosses the locus; else the first contig walking the left anchor and the first walking the right one (contigs come in layout
+    // ------------------------------------------ 3. Ends and Complete Samples of Each Region ------------------------------------------
+    for (Region& region : regions_) {
+        region.contigs.clear();
+        region.complete.clear();
+        // One contig is both ends of its haplotype when it holds a stretch of a haplotype with no gap there (one crossing the region first)
+        // or crosses the region; else the first contig walking the left anchor and the first walking the right one (contigs come in layout
         // order), and where none does, the outer ones the layout puts across it
         const auto rank = [&](uint32_t contig) {
             const Fragment& fragment = fragments_[contig];
-            const bool stretch_rows = locus.stretch_path_bp.count(contig) && locus.causes.at({fragment.sample, fragment.hap}) == LOWCONF;  // a row per stretch
-            return (stretch_rows ? 2 : 0) + (crosses(fragment, locus) ? 1 : 0);
+            const bool stretch_rows = region.stretch_path_bp.count(contig) && region.causes.at({fragment.sample, fragment.hap}) == LOWCONF;  // a row per stretch
+            return (stretch_rows ? 2 : 0) + (crosses(fragment, region) ? 1 : 0);
         };
-        for (uint32_t contig : contigs[locus.component]) {
+        for (uint32_t contig : contigs[region.component]) {
             const Fragment& fragment = fragments_[contig];
-            const bool head = walks(fragment, locus.near_left), tail = walks(fragment, locus.near_right);
-            if (!head && !tail && (layout_end(fragment) < locus.layout_begin || fragment.layout_start > locus.layout_end)) continue;
-            const auto [entry, inserted] = locus.contigs.try_emplace({fragment.sample, fragment.hap}, contig, contig);
+            const bool head = walks(fragment, region.near_left), tail = walks(fragment, region.near_right);
+            if (!head && !tail && (layout_end(fragment) < region.layout_begin || fragment.layout_start > region.layout_end)) continue;
+            const auto [entry, inserted] = region.contigs.try_emplace({fragment.sample, fragment.hap}, contig, contig);
             auto& [left, right] = entry->second;
             if (inserted) continue;
             const int kept_rank = left == right ? rank(left) : 0, contig_rank = rank(contig);
             if (contig_rank > kept_rank) {
                 left = right = contig;
             } else if (kept_rank == 0) {
-                if (head && !walks(fragments_[left], locus.near_left)) left = contig;
-                if (!walks(fragments_[right], locus.near_right) && (tail || layout_end(fragment) > layout_end(fragments_[right]))) right = contig;
+                if (head && !walks(fragments_[left], region.near_left)) left = contig;
+                if (!walks(fragments_[right], region.near_right) && (tail || layout_end(fragment) > layout_end(fragments_[right]))) right = contig;
             }
         }
-        std::map<std::string, uint8_t> whole;  // sample -> haplotypes crossing the locus whole: hap1 = 1 | hap2 = 2, in the order of the rows
-        for (const auto& [haplotype, ends] : locus.contigs) {
-            if (!locus.causes.count(haplotype) && ends.first == ends.second && crosses(fragments_[ends.first], locus)) whole[haplotype.first] |= haplotype.second;
+        std::map<std::string, uint8_t> whole;  // sample -> haplotypes crossing the region whole: hap1 = 1 | hap2 = 2, in the order of the rows
+        for (const auto& [haplotype, ends] : region.contigs) {
+            if (!region.causes.count(haplotype) && ends.first == ends.second && crosses(fragments_[ends.first], region)) whole[haplotype.first] |= haplotype.second;
         }
-        const bool haploid = haploid_components_.count(locus.component) > 0;
+        const bool haploid = haploid_components_.count(region.component) > 0;
         for (const auto& [sample, haps] : whole) {
-            if (haps == (haploid ? sample_haps[{locus.component, sample}] : 3)) locus.complete.push_back(sample);  // both, or on a haploid chromosome those it has (one for a male)
+            if (haps == (haploid ? sample_haps[{region.component, sample}] : 3)) region.complete.push_back(sample);  // both, or on a haploid chromosome those it has (one for a male)
         }
     }
 }
@@ -801,14 +801,14 @@ GfaMsReads::Lift GfaMsReads::lift_(const Anchor& anchor, const Sample& sample, u
 }
 
 // anchors on utg -> walks from left to right anchor -> reads on those walks (contig reads if not connected)
-GfaMsReads::Walk GfaMsReads::walk_(const Locus& locus, size_t index, const Sample& sample, uint8_t hap) const {
+GfaMsReads::Walk GfaMsReads::walk_(const Region& region, size_t index, const Sample& sample, uint8_t hap) const {
     // ------------------------------------------ 1. Lift Both Anchors to Unitigs ------------------------------------------
     Walk walk;
-    if (!locus.reads_left.open()) walk.left = lift_(locus.reads_left, sample, hap);
-    if (!locus.reads_right.open()) walk.right = lift_(locus.reads_right, sample, hap);
+    if (!region.reads_left.open()) walk.left = lift_(region.reads_left, sample, hap);
+    if (!region.reads_right.open()) walk.right = lift_(region.reads_right, sample, hap);
     if (walk.left.unitigs.empty() || walk.right.unitigs.empty()) {
         walk.status = "unmapped";
-        add_contig_reads_(locus, index, sample, hap, walk);
+        add_contig_reads_(region, index, sample, hap, walk);
         return walk;
     }
 
@@ -819,7 +819,7 @@ GfaMsReads::Walk GfaMsReads::walk_(const Locus& locus, size_t index, const Sampl
         reversed.push_back({unitig.vertex.flip(), static_cast<uint32_t>(length(unitig.vertex)) - unitig.head});
     }
     const int64_t slack = static_cast<int64_t>(options_.slack);
-    int64_t limit = locus.reads_right.layout_bp - locus.reads_left.layout_bp + slack;
+    int64_t limit = region.reads_right.layout_bp - region.reads_left.layout_bp + slack;
     std::unordered_map<Vertex, int64_t> forward = reach_(sample.unitigs, walk.left.unitigs, limit);
 
     walk.shortest = INT64_MAX;
@@ -829,7 +829,7 @@ GfaMsReads::Walk GfaMsReads::walk_(const Locus& locus, size_t index, const Sampl
     }
     if (walk.shortest == INT64_MAX) {
         walk.status = "open";
-        add_contig_reads_(locus, index, sample, hap, walk);
+        add_contig_reads_(region, index, sample, hap, walk);
         return walk;
     }
     walk.status = "spanned";
@@ -889,7 +889,7 @@ std::unordered_map<Vertex, int64_t> GfaMsReads::reach_(const GfaGraph& unitigs, 
 }
 
 // fallback when the utg walk fails: haplotype ctg between the anchors -> reads on it
-void GfaMsReads::add_contig_reads_(const Locus& locus, size_t index, const Sample& sample, uint8_t hap, Walk& walk) const {
+void GfaMsReads::add_contig_reads_(const Region& region, size_t index, const Sample& sample, uint8_t hap, Walk& walk) const {
     // ------------------------------------------ 1. Cut Contigs at the Lifted Anchors ------------------------------------------
     std::unordered_map<std::string, ContigWindow> parts;
     const auto cut = [&](const ContigWindow& window, bool left) {
@@ -897,7 +897,7 @@ void GfaMsReads::add_contig_reads_(const Locus& locus, size_t index, const Sampl
         const Fragment* fragment = found == fragment_of_.end() ? nullptr : &fragments_[found->second];
         const uint32_t begin = fragment ? static_cast<uint32_t>(fragment->trimmed_bp) : 0, end = fragment ? static_cast<uint32_t>(fragment->trimmed_bp + fragment->length) : UINT32_MAX;
         ContigWindow& part = parts.try_emplace(window.contig, ContigWindow{window.contig, begin, end, window.reverse}).first->second;
-        if (left != window.reverse) part.begin = std::max(part.begin, window.begin);  // the locus follows the left anchor
+        if (left != window.reverse) part.begin = std::max(part.begin, window.begin);  // the region follows the left anchor
         else part.end = std::min(part.end, window.end);                               // and precedes the right one
     };
     for (const ContigWindow& window : walk.left.contigs) cut(window, true);
@@ -905,10 +905,10 @@ void GfaMsReads::add_contig_reads_(const Locus& locus, size_t index, const Sampl
 
     // ------------------------------------------ 2. Add Contigs Lying Between the Anchors ------------------------------------------
     const int64_t flank = static_cast<int64_t>(options_.flank);
-    const int64_t layout_begin = locus.reads_left.open() ? locus.layout_begin - flank : locus.reads_left.layout_bp;
-    const int64_t layout_end = locus.reads_right.open() ? locus.layout_end + flank : locus.reads_right.layout_bp;
+    const int64_t layout_begin = region.reads_left.open() ? region.layout_begin - flank : region.reads_left.layout_bp;
+    const int64_t layout_end = region.reads_right.open() ? region.layout_end + flank : region.reads_right.layout_bp;
     for (const Fragment& fragment : fragments_) {
-        if (!fragment.eligible || fragment.hap != hap || fragment.component != locus.component || fragment.sample != samples_[index]) continue;
+        if (!fragment.eligible || fragment.hap != hap || fragment.component != region.component || fragment.sample != samples_[index]) continue;
         const int64_t from_path_bp = std::max<int64_t>(0, layout_begin - fragment.layout_start);
         const int64_t to_path_bp = std::min<int64_t>(static_cast<int64_t>(fragment.length), layout_end - fragment.layout_start);
         if (from_path_bp >= to_path_bp) continue;
@@ -938,35 +938,35 @@ void GfaMsReads::add_contig_reads_(const Locus& locus, size_t index, const Sampl
 
 
 // ================================================= Output =================================================
-// A row per haplotype of each locus, from where it begins on the first contig to where it ends on the last; a low-confidence haplotype on one contig has a row per stretch
-void GfaMsReads::save_loci_() const {
+// A row per haplotype of each region, from where it begins on the first contig to where it ends on the last; a low-confidence haplotype on one contig has a row per stretch
+void GfaMsReads::save_regions_() const {
     static const char* type_names[] = {"normal", "gap", "lowconf", "gap,lowconf"};  // by GAP | LOWCONF
     const auto contig_point = [&](uint32_t contig, uint64_t path_bp) {  // "contig:bp+" in the contig bp reads.map counts
         const Fragment& fragment = fragments_[contig];
         return paths_[fragment.path_id].name + ':' + std::to_string(fragment.path_to_contig_bp(path_bp)) + (fragment.reverse ? '-' : '+');
     };
-    SAVE out(options_.prefix + ".msreads.loci.tsv");
-    out.save("locus\tcomponent\tlayout_beg\tlayout_end\tleft_anchor\tright_anchor\tspan_bp\tcomplete\tsample\thap\ttype\tleft\tright\n");
-    for (size_t i = 0; i < loci_.size(); ++i) {
-        const Locus& locus = loci_[i];
-        const std::string span = locus.reads_left.open() || locus.reads_right.open() ? "." : std::to_string(locus.reads_right.layout_bp - locus.reads_left.layout_bp);
-        const std::string key = std::to_string(i + 1) + '\t' + std::to_string(locus.component) + '\t' + std::to_string(locus.layout_begin) + '\t' +
-            std::to_string(locus.layout_end) + '\t' + anchor_name_(locus.reads_left) + '\t' + anchor_name_(locus.reads_right) + '\t' + span + '\t' + join(locus.complete) + '\t';
-        for (const auto& [haplotype, ends] : locus.contigs) {
-            const auto cause = locus.causes.find(haplotype);
-            const std::string row = key + haplotype.first + '\t' + std::to_string(haplotype.second) + '\t' + type_names[cause == locus.causes.end() ? 0 : cause->second] + '\t';
-            const auto stretches = locus.stretch_path_bp.find(ends.first);
-            if (cause != locus.causes.end() && cause->second == LOWCONF && ends.first == ends.second && stretches != locus.stretch_path_bp.end()) {  // msfix replaces each stretch alone
+    SAVE out(options_.prefix + ".msreads.regions.tsv");
+    out.save("region\tcomponent\tlayout_beg\tlayout_end\tleft_anchor\tright_anchor\tspan_bp\tcomplete\tsample\thap\ttype\tleft\tright\n");
+    for (size_t i = 0; i < regions_.size(); ++i) {
+        const Region& region = regions_[i];
+        const std::string span = region.reads_left.open() || region.reads_right.open() ? "." : std::to_string(region.reads_right.layout_bp - region.reads_left.layout_bp);
+        const std::string key = std::to_string(i + 1) + '\t' + std::to_string(region.component) + '\t' + std::to_string(region.layout_begin) + '\t' +
+            std::to_string(region.layout_end) + '\t' + anchor_name_(region.reads_left) + '\t' + anchor_name_(region.reads_right) + '\t' + span + '\t' + join(region.complete) + '\t';
+        for (const auto& [haplotype, ends] : region.contigs) {
+            const auto cause = region.causes.find(haplotype);
+            const std::string row = key + haplotype.first + '\t' + std::to_string(haplotype.second) + '\t' + type_names[cause == region.causes.end() ? 0 : cause->second] + '\t';
+            const auto stretches = region.stretch_path_bp.find(ends.first);
+            if (cause != region.causes.end() && cause->second == LOWCONF && ends.first == ends.second && stretches != region.stretch_path_bp.end()) {  // msfix replaces each stretch alone
                 for (const auto& [begin_path_bp, end_path_bp] : stretches->second) out.save(row + contig_point(ends.first, begin_path_bp) + '\t' + contig_point(ends.first, end_path_bp) + '\n');
                 continue;
             }
-            out.save(row + contig_point(ends.first, locus_path_bp_(ends.first, locus, false)) + '\t' + contig_point(ends.second, locus_path_bp_(ends.second, locus, true)) + '\n');
+            out.save(row + contig_point(ends.first, region_path_bp_(ends.first, region, false)) + '\t' + contig_point(ends.second, region_path_bp_(ends.second, region, true)) + '\n');
         }
     }
 }
 
-void GfaMsReads::save_walk_(Tables& tables, size_t locus, size_t index, uint8_t hap, const Sample& sample, const Walk& walk) const {
-    const std::string key = std::to_string(locus + 1) + '\t' + samples_[index] + '\t' + std::to_string(hap) + '\t';
+void GfaMsReads::save_walk_(Tables& tables, size_t region, size_t index, uint8_t hap, const Sample& sample, const Walk& walk) const {
+    const std::string key = std::to_string(region + 1) + '\t' + samples_[index] + '\t' + std::to_string(hap) + '\t';
     const auto windows = [](const std::vector<ContigWindow>& items) {
         std::vector<std::string> text;
         for (const ContigWindow& item : items) text.push_back(item.contig + ':' + std::to_string(item.begin) + '-' + std::to_string(item.end) + (item.reverse ? '-' : '+'));
@@ -998,15 +998,15 @@ std::string GfaMsReads::anchor_name_(const Anchor& anchor) const {
     return vertex_name(anchor.vertex);
 }
 
-// Where a locus begins (or ends) on a contig, in path bp: next to the nearest anchor, past the other on an open side, or the contig end
-uint64_t GfaMsReads::locus_path_bp_(uint32_t contig, const Locus& locus, bool end) const {
+// Where a region begins (or ends) on a contig, in path bp: next to the nearest anchor, past the other on an open side, or the contig end
+uint64_t GfaMsReads::region_path_bp_(uint32_t contig, const Region& region, bool end) const {
     const Fragment& fragment = fragments_[contig];
-    const Anchor& anchor = end ? locus.near_right : locus.near_left;
-    const Anchor& other = end ? locus.near_left : locus.near_right;
+    const Anchor& anchor = end ? region.near_right : region.near_left;
+    const Anchor& other = end ? region.near_left : region.near_right;
     const uint32_t anchor_index = anchor.open() ? UINT32_MAX : fragment.index_of(anchor.vertex);
     const uint32_t other_index = other.open() ? UINT32_MAX : fragment.index_of(other.vertex);
     if (anchor_index != UINT32_MAX) return fragment.path_bp[end ? anchor_index : anchor_index + 1];  // before the right anchor, after the left one
     if (!anchor.open() || other_index == UINT32_MAX) return end ? fragment.length : 0;
-    const uint64_t reach_bp = static_cast<uint64_t>(end ? locus.layout_end - other.layout_bp - 1 : other.layout_bp - locus.layout_begin);  // as many bp past the other anchor as the locus reaches
+    const uint64_t reach_bp = static_cast<uint64_t>(end ? region.layout_end - other.layout_bp - 1 : other.layout_bp - region.layout_begin);  // as many bp past the other anchor as the region reaches
     return end ? std::min(fragment.length, fragment.path_bp[other_index + 1] + reach_bp) : fragment.path_bp[other_index] - std::min(fragment.path_bp[other_index], reach_bp);
 }
