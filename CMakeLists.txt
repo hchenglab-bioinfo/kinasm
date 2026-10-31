@@ -105,6 +105,7 @@ if(DEFINED ENV{LIFTASM_JOBS})
 else()
   set(LIFTASM_JOBS "${LIFTASM_JOBS_DEFAULT}")
 endif()
+set(SUBMAKE_ENV ${CMAKE_COMMAND} -E env MAKEFLAGS=s)
 
 # 1) minimap2 -> libminimap2.a
 set(MINIMAP2_SRC "${EXTERNAL_DIR}/minimap2")
@@ -113,7 +114,8 @@ set(MINIMAP2_LIB "${MINIMAP2_SRC}/libminimap2.a")
 ExternalProject_Add(ext_minimap2
   SOURCE_DIR        "${MINIMAP2_SRC}"
   CONFIGURE_COMMAND ""
-  BUILD_COMMAND     ${CMAKE_MAKE_PROGRAM} -C "${MINIMAP2_SRC}" -j ${LIFTASM_JOBS} libminimap2.a
+  BUILD_COMMAND     ${SUBMAKE_ENV} ${CMAKE_MAKE_PROGRAM} -C "${MINIMAP2_SRC}" -j ${LIFTASM_JOBS} libminimap2.a
+  BUILD_ALWAYS      ON
   INSTALL_COMMAND   ""
   BUILD_BYPRODUCTS  "${MINIMAP2_LIB}"
 )
@@ -138,7 +140,8 @@ ExternalProject_Add(ext_wfa2
     -DCMAKE_BUILD_TYPE=Release
     -DBUILD_SHARED_LIBS=OFF
     -DCMAKE_POSITION_INDEPENDENT_CODE=ON
-  BUILD_COMMAND     ${CMAKE_COMMAND} --build "${WFA_BUILD}" --config Release -- -j ${LIFTASM_JOBS}
+  BUILD_COMMAND     ${SUBMAKE_ENV} ${CMAKE_COMMAND} --build "${WFA_BUILD}" --config Release -- -j ${LIFTASM_JOBS}
+  BUILD_ALWAYS      ON
   INSTALL_COMMAND   ""
   BUILD_BYPRODUCTS  "${WFA2CPP_LIB}" "${WFA2_LIB}"
 )
@@ -190,16 +193,16 @@ add_custom_command(
   COMMAND ${CMAKE_COMMAND} -E remove_directory "${HTS_BUILD}"
   COMMAND ${CMAKE_COMMAND} -E copy_directory "${HTS_SRC}" "${HTS_BUILD}"
   COMMAND ${CMAKE_COMMAND} -E rm -f "${HTS_BUILD}/.git" "${HTS_BUILD}/htscodecs/.git"
-  COMMAND ${CMAKE_MAKE_PROGRAM} -C "${HTS_BUILD}" distclean
+  COMMAND ${SUBMAKE_ENV} ${CMAKE_MAKE_PROGRAM} -C "${HTS_BUILD}" distclean
   COMMAND ${CMAKE_COMMAND} -E copy_if_different
     "${HTSCODECS_VERSION_HEADER}" "${HTS_BUILD}/htscodecs/htscodecs/version.h"
-  COMMAND ${CMAKE_MAKE_PROGRAM} -C "${HTS_BUILD}" config.h
+  COMMAND ${SUBMAKE_ENV} ${CMAKE_MAKE_PROGRAM} -C "${HTS_BUILD}" config.h
   ${HTS_CURL_CONFIG_COMMAND}
-  COMMAND ${CMAKE_MAKE_PROGRAM} -C "${HTS_BUILD}" -j ${LIFTASM_JOBS}
+  COMMAND ${SUBMAKE_ENV} ${CMAKE_MAKE_PROGRAM} -C "${HTS_BUILD}" -j ${LIFTASM_JOBS}
     "NONCONFIGURE_OBJS=${HTS_CURL_OBJECTS}"
     "htslib_default_libs=${HTS_DEFAULT_LIBS}"
     libhts.a
-  DEPENDS "${HTSCODECS_VERSION_HEADER}"
+  DEPENDS "${HTSCODECS_VERSION_HEADER}" "${HTS_SRC}/version.sh"
   COMMENT "Building htslib (libhts.a, ${HTS_CURL_MODE})"
   VERBATIM
 )
