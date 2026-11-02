@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -9,10 +10,11 @@ namespace gapfill_html {
 struct Contig {
     uint32_t id{0}, component{0};
     uint8_t hap{0};
-    uint64_t bp{0}, backbone_bp{0}, trimmed_bp{0};  // trimmed_bp: bp cut off the start of the contig (P line TB tag)
+    uint64_t bp{0}, backbone_bp{0};
     int64_t start{0};
     bool reverse{false};
     std::string name, sample, first_vertex, last_vertex;
+    std::string contig;  // the original contig
 };
 
 struct Connection {
@@ -26,6 +28,7 @@ struct Connection {
     int64_t gap_bp{0};  // gap between the two target contigs; negative when they overlap
     uint64_t left_cut_bp{0}, right_cut_bp{0}; // target contig cuts
     uint64_t bridge_left_bp{0}, bridge_right_bp{0};
+    std::array<uint64_t, 2> left_kept{}, right_kept{}, bridge_span{};  // kept parts of the left and right contigs and the bridge span, on their original contigs
 
     // Node-level path used for the actual gap sequence.
     uint64_t walk_length{0}, walk_left_cut_bp{0}, walk_right_cut_bp{0};

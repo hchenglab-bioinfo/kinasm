@@ -433,10 +433,10 @@ private:
     static bool can_trim_prefix_(const std::string& ref, const std::vector<std::string>& alleles);
     static bool can_trim_suffix_(const std::string& ref, const std::vector<std::string>& alleles);
     static std::string path_root_(const std::string& path_name);
-    std::vector<std::string> sample_gt_tokens_(const std::vector<std::string>& path_gt_tokens, const std::vector<std::vector<uint32_t>>& path_sample_ids, size_t sample_count) const;
+    std::vector<std::string> sample_gt_tokens_(const std::vector<std::string>& path_gt_tokens, const std::vector<std::vector<uint32_t>>& path_sample_ids, const std::vector<std::vector<uint32_t>>& path_utgs, size_t sample_count, std::string& sample_uts) const;
     static bool same_vcf_allele_(const VcfRecord& a, const VcfRecord& b);
     static std::string vcf_info_text_(std::string_view value, bool replace_comma = true);
-    static std::string vcf_record_string_(const VcfRecord& record);
+    static std::string vcf_record_string_(const VcfRecord& record, bool has_utg_blocks);
     static void normalize_vcf_record_(std::vector<VcfRecord>& records, size_t index);
 
     const GfaGraph& graph_;

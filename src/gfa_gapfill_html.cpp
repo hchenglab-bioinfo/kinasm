@@ -307,10 +307,9 @@ function drawMini(){
 }
 
 // ------ Detail and table ------
-// A stretch of a contig in its own coordinates and strand, counting the start cut off before (TB tag, haploid duplicate removal)
-function formatInterval(n,a,b){
-  if(n.rv)[a,b]=[n.b-b,n.b-a];
-  return formatCount(n.t+a)+'–'+formatCount(n.t+b)+(n.rv?' (−)':' (+)');
+// A stretch of a contig on its original contig, and the strand it is laid on
+function formatInterval(n,s){
+  return (n.o!==n.n?escapeHtml(n.o)+':':'')+formatCount(s[0])+'–'+formatCount(s[1])+(n.rv?' (−)':' (+)');
 }
 function formatPhase(side,v,target,bridge){
   return `<div class="phase"><span class="track"><i style="width:${v<0?0:v*100}%"></i></span>${v<0?'NA':v.toFixed(2)}<small>${side}: ${formatCount(target)} bp of bubbles on the contig, ${formatCount(bridge)} bp on the bridge</small></div>`;
@@ -322,9 +321,9 @@ function drawDetail(){
   const l=byId.get(e.l),r=byId.get(e.r),b=byId.get(e.b),kept=e.st==='kept',keep=kept?'kept':'would keep';
   box.innerHTML=`<span class="label">Selected join</span><p><span class="chip ${kept?'kept':'drop'}">${kept?'Filled':'Rejected'}</span> ${kept?'':escapeHtml(STATUS[e.st][1])}</p><dl>
 <dt>Haplotype</dt><dd>${escapeHtml(e.track)}, component ${e.c}</dd>
-<dt>Left contig</dt><dd>${escapeHtml(l.n)}<br><small>${keep} ${formatInterval(l,0,e.lp)}</small></dd>
-<dt>Right contig</dt><dd>${escapeHtml(r.n)}<br><small>${keep} ${formatInterval(r,e.rp,r.b)}</small></dd>
-<dt>Bridge</dt><dd>${escapeHtml(b.n)}<br><small>spans ${formatInterval(b,e.bl,e.br)}</small></dd>
+<dt>Left contig</dt><dd>${escapeHtml(l.n)}<br><small>${keep} ${formatInterval(l,e.lk)}</small></dd>
+<dt>Right contig</dt><dd>${escapeHtml(r.n)}<br><small>${keep} ${formatInterval(r,e.rk)}</small></dd>
+<dt>Bridge</dt><dd>${escapeHtml(b.n)}<br><small>spans ${formatInterval(b,e.bs)}</small></dd>
 <dt>Gap</dt><dd>${formatGap(e)}</dd>
 <dt>Graph walk</dt><dd>${e.wl?formatLength(e.wl)+', bases '+formatCount(e.wlc)+'–'+formatCount(e.wrc)+' filled in':'none'}</dd>
 <dt>Phase match</dt><dd>${formatPhase('left end',e.pl,e.plt,e.plb)}${formatPhase('right end',e.pr,e.prt,e.prb)}</dd>
@@ -459,11 +458,12 @@ void GfaGapfill::write_html_(const std::vector<Candidate>& candidates) const {
         const auto backbone = backbone_bp_.find(fragment.component);
         contigs.push_back({
             i, fragment.component, fragment.hap, fragment.length,
-            backbone == backbone_bp_.end() ? 0 : backbone->second, fragment.trimmed_bp,
+            backbone == backbone_bp_.end() ? 0 : backbone->second,
             fragment.layout_start, fragment.reverse,
             paths_[fragment.path_id].name, fragment.sample,
             vertex_name(fragment.vertices.front()),
-            vertex_name(fragment.vertices.back())
+            vertex_name(fragment.vertices.back()),
+            original_contig(paths_[fragment.path_id])
         });
     }
 
@@ -489,6 +489,13 @@ void GfaGapfill::write_html_(const std::vector<Candidate>& candidates) const {
         connection.right_cut_bp = candidate.right_boundary.target_cut_bp;
         connection.bridge_left_bp = candidate.left_boundary.bridge_cut_bp;
         connection.bridge_right_bp = candidate.right_boundary.bridge_cut_bp;
+        const auto on_contig = [&](uint32_t fragment, uint64_t begin, uint64_t end) {
+            const ContigRange range = fragments_[fragment].layout_to_contig_range(paths_[fragments_[fragment].path_id], begin, end);
+            return std::array<uint64_t, 2>{range.begin, range.end};
+        };
+        connection.left_kept = on_contig(candidate.left, 0, connection.left_cut_bp);
+        connection.right_kept = on_contig(candidate.right, connection.right_cut_bp, fragments_[candidate.right].length);
+        connection.bridge_span = on_contig(candidate.bridge, connection.bridge_left_bp, connection.bridge_right_bp);
         if (candidate.fill) {
             connection.walk_length = candidate.fill->length;
             connection.walk_left_cut_bp = candidate.fill->left_cut;
@@ -526,13 +533,14 @@ void gapfill_html::save(
         std::ostringstream line;
         line << "{i:" << contig.id << ",c:" << contig.component
              << ",h:" << static_cast<uint32_t>(contig.hap)
-             << ",b:" << contig.bp << ",bb:" << contig.backbone_bp << ",t:" << contig.trimmed_bp
+             << ",b:" << contig.bp << ",bb:" << contig.backbone_bp
              << ",x:" << contig.start
              << ",rv:" << (contig.reverse ? 1 : 0)
              << ",n:" << json_string(contig.name)
              << ",s:" << json_string(contig.sample)
              << ",a:" << json_string(contig.first_vertex)
-             << ",z:" << json_string(contig.last_vertex) << "}";
+             << ",z:" << json_string(contig.last_vertex)
+             << ",o:" << json_string(contig.contig) << "}";
         out.save(line.str());
     }
     out.save("];\nconst E=[");
@@ -555,6 +563,9 @@ void gapfill_html::save(
              << ",rp:" << connection.right_cut_bp
              << ",bl:" << connection.bridge_left_bp
              << ",br:" << connection.bridge_right_bp
+             << ",lk:[" << connection.left_kept[0] << ',' << connection.left_kept[1] << ']'
+             << ",rk:[" << connection.right_kept[0] << ',' << connection.right_kept[1] << ']'
+             << ",bs:[" << connection.bridge_span[0] << ',' << connection.bridge_span[1] << ']'
              << ",wl:" << connection.walk_length
              << ",wlc:" << connection.walk_left_cut_bp
              << ",wrc:" << connection.walk_right_cut_bp

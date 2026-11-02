@@ -2,6 +2,21 @@
 
 Main work of this branch (v0.1.3 to v0.2): `collapse` gains CTG mode, which collapses the hap1/hap2 contigs of every sample into one graph. `msreads` then extracts the reads of the low-confidence and gap regions, the user co-assembles them, `msfix` brings the co-assemblies into the graph, and `gapfill` fills the contig gaps.
 
+## v0.2-r48 (unitigs in VCFs and input-contig coordinate fix) (2026-11-02)
+
+### Added
+
+- P lines keep the sample's unitig blocks (UT:Z, written by `collapse` from the sample's `p_utg` GFA), the original contig when the P line is renamed (OC:Z) and the stretches replaced by tandem-repeat collapsing or `msfix` (CE:Z). The VCFs of `bubble` and `gapfill` then have FORMAT `GT:UT`, where UT lists the sample's unitigs holding the calls (123: utg000123l). Before, GT only.
+
+### Changed
+
+- `gapfill` writes a contig or contig end it cuts out as a misassembly (h?ms) in the direction of its original contig. Before, in the direction of the layout, so reverse complemented when the source contig ran backwards.
+
+### Fixed
+
+- After tandem-repeat collapsing and `msfix`, positions on the input contigs were shifted by up to hundreds of kb (VCF POS, END and `##contig` lengths of `bubble --vcf_sample` and `gapfill --vcf_coord original`, `gapfill` SC tags, `msreads` and `msfix` tables), and moved contigs kept their new names. Now they give the original contig names and positions, and these VCFs leave out records whose REF overlaps a replaced stretch. Rerun from `collapse`, without `--resume` on older runs.
+- `msfix` dropped a node when a stretch it replaced started where the replacement before it ran on to the end of its source; such a stretch is now left as `overlap`.
+
 ## v0.2-r47 (male chrX/chrY handling and short-contig merge fix) (2026-10-30)
 
 ### Added

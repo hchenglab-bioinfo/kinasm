@@ -1,5 +1,6 @@
 #include "../include/gfa_parser.hpp"
 #include "../include/gfa_name_check.hpp"
+#include "../include/gfa_origin.hpp"
 #include "../include/GZ_chunk_reader.hpp"
 #include "../include/logger.hpp"
 #include "../include/save.hpp"
@@ -530,7 +531,7 @@ GfaGraph::ParsedLine GfaGraph::parse_l_line_(std::string_view line, uint64_t lin
     return link;
 }
 
-// P line: name, comma-separated oriented nodes, an overlap field, then tags (TB, TE)
+// P line: name, comma-separated oriented nodes, an overlap field, then tags (TB, TE, OC, CE, UT)
 GfaGraph::ParsedLine GfaGraph::parse_p_line_(std::string_view line, uint64_t line_no) const {
     FieldReader fields(line);
     fields.next_char();
@@ -545,6 +546,9 @@ GfaGraph::ParsedLine GfaGraph::parse_p_line_(std::string_view line, uint64_t lin
     for (std::string_view tag = fields.next_field(); !tag.empty(); tag = fields.next_field()) {
         if (tag.starts_with("TB:i:")) path.trimmed_bp = std::stoull(std::string(tag.substr(5)));
         else if (tag.starts_with("TE:i:")) path.trimmed_end_bp = std::stoull(std::string(tag.substr(5)));
+        else if (tag.starts_with("OC:Z:")) path.contig = tag.substr(5);
+        else if (tag.starts_with("CE:Z:")) path.contig_edits = parse_contig_edits(tag.substr(5));
+        else if (tag.starts_with("UT:Z:")) path.utg_blocks = parse_utg_blocks(tag.substr(5));
     }
 
     path.vertices.reserve(std::count(steps.begin(), steps.end(), ',') + 1);
@@ -1694,6 +1698,9 @@ std::string GfaGraph::graph_header_(const std::string& command_line) {
         {"S", "VI:Z", "VCF variant ID (augment)"},
         {"P", "TB:i", "bp cut off the start of the contig; the path starts at contig base TB"},
         {"P", "TE:i", "bp cut off the end of the contig; the path ends TE bp before the contig end"},
+        {"P", "OC:Z", "the original contig, when the path is named otherwise: moved to the other haplotype (h?mv) or cut out as a misassembly (h?ms)"},
+        {"P", "CE:Z", "stretches of the original contig replaced by other sequence (collapsed tandem-repeat bubbles, msfix), as start-end:bp put in, 0-based half-open"},
+        {"P", "UT:Z", "the sample's unitig at each stretch of the original contig (shared reads; the longest by LN where unitigs overlap), as unitig:start-end, 0-based half-open"},
     }) + "H\tCO:Z:Other tags are copied from the input GFA\n";
 }
 
@@ -1749,7 +1756,7 @@ void GfaGraph::write_link_line_(SAVE& saver, const GfaArc& arc) const {
     saver.save(line);
 }
 
-// P line with its contig cuts (TB, TE)
+// P line with its contig cuts (TB, TE) and origin (OC, CE, UT)
 void GfaGraph::write_path_line_(SAVE& saver, const GfaPath& path) const {
     std::string line = "P\t" + path.name + '\t';
     for (size_t i = 0; i < path.vertices.size(); ++i) {
@@ -1760,6 +1767,9 @@ void GfaGraph::write_path_line_(SAVE& saver, const GfaPath& path) const {
     line += "\t*";
     if (path.trimmed_bp) line += "\tTB:i:" + std::to_string(path.trimmed_bp);
     if (path.trimmed_end_bp) line += "\tTE:i:" + std::to_string(path.trimmed_end_bp);
+    if (!path.contig.empty()) line += "\tOC:Z:" + path.contig;
+    if (!path.contig_edits.empty()) line += "\tCE:Z:" + format_contig_edits(path.contig_edits);
+    if (!path.utg_blocks.empty()) line += "\tUT:Z:" + format_utg_blocks(path.utg_blocks);
     line += '\n';
     saver.save(line);
 }

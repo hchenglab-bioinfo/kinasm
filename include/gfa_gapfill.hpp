@@ -2,6 +2,7 @@
 
 #include "gfa_parser.hpp"
 #include "gfa_bubble_types.hpp"
+#include "gfa_origin.hpp"
 #include "CommandOptions.hpp"
 
 #include <algorithm>
@@ -118,7 +119,6 @@ protected:
         uint32_t component{UINT32_MAX};  // graph component
         uint8_t hap{0};  // haplotype
         uint64_t length{0};  // path length
-        uint64_t trimmed_bp{0};  // bp cut off the start of the contig (P line TB tag)
         int64_t layout_start{0};  // position after layout
         bool reverse{false};  // path was reversed
         bool eligible{true};  // long enough for gapfill
@@ -129,12 +129,12 @@ protected:
         std::vector<Vertex> vertices;  // oriented path nodes
         std::vector<std::pair<Vertex, uint32_t>> vertex_index;  // oriented vertex -> its index on the path, sorted
         std::vector<uint32_t> bubble_positions;  // bubble node positions
-        std::vector<uint64_t> path_bp;  // cumulative path bp
+        std::vector<uint64_t> path_bp;  // cumulative bp along the layout (vertices order)
         std::vector<uint64_t> bubble_bp;  // cumulative bubble bp
 
-        // A path bp as the contig bp reads.map counts (before any trim), and back
-        uint64_t path_to_contig_bp(uint64_t bp) const { return trimmed_bp + (reverse ? length - bp : bp); }
-        uint64_t contig_to_path_bp(uint64_t bp) const { return reverse ? length - (bp - trimmed_bp) : bp - trimmed_bp; }
+        // A stretch along the layout as bp of the original contig (reads.map; through its P line: TB, CE), and a contig bp back (begin: it begins a stretch)
+        ContigRange layout_to_contig_range(const GfaPath& path, uint64_t begin, uint64_t end) const { return reverse ? path_to_contig_range(path, length - end, length - begin) : path_to_contig_range(path, begin, end); }
+        uint64_t contig_to_layout_bp(const GfaPath& path, uint64_t bp, bool begin) const { return reverse ? length - contig_to_path_bp(path, bp, !begin) : contig_to_path_bp(path, bp, begin); }
 
         // The index of an oriented vertex on the path; UINT32_MAX when the path does not walk it
         uint32_t index_of(Vertex vertex) const {

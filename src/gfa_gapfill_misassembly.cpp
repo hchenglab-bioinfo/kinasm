@@ -95,23 +95,13 @@ void GfaGapfillMisassembly::find_terminals_() {
     terminals_.clear();
     fully_low_support_.clear();
 
-    const auto original_range = [](const GfaGapfill::Fragment& fragment, uint32_t begin, uint32_t end) {
-        uint64_t begin_bp = fragment.path_bp[begin];
-        uint64_t end_bp = fragment.path_bp[end];
-        if (fragment.reverse) {
-            const uint64_t old_begin = begin_bp;
-            begin_bp = fragment.length - end_bp;
-            end_bp = fragment.length - old_begin;
-        }
-        return std::make_pair(begin_bp, end_bp);
-    };
-
     const auto terminal_log = [&](const GfaGapfill::Fragment& fragment, uint32_t begin, uint32_t end, uint64_t length, bool normalized_left, uint32_t min_haps) {
-        const auto range = original_range(fragment, begin, end);
+        const GfaPath& path = graph_.paths_[fragment.path_id];
+        const ContigRange range = fragment.layout_to_contig_range(path, fragment.path_bp[begin], fragment.path_bp[end]);
         const bool original_left = normalized_left != fragment.reverse;
         std::ostringstream line;
-        line << "  - Low-support end: " << graph_.paths_[fragment.path_id].name
-             << ':' << range.first << '-' << range.second
+        line << "  - Low-support end: " << original_contig(path)
+             << ':' << range.begin << '-' << range.end
              << " (" << (original_left ? "left" : "right") << " end"
              << ", " << length << " bp"
              << ", component " << fragment.component
@@ -135,8 +125,10 @@ void GfaGapfillMisassembly::find_terminals_() {
         while (left_anchor < count && has_low_support(left_anchor)) ++left_anchor;
         if (left_anchor == count) {
             fully_low_support_.push_back(fragment_id);
+            const GfaPath& path = graph_.paths_[fragment.path_id];
+            const ContigRange whole = fragment.layout_to_contig_range(path, 0, fragment.length);
             log_stream() << "  - Whole low-support contig: "
-                         << graph_.paths_[fragment.path_id].name
+                         << original_contig(path) << ':' << whole.begin << '-' << whole.end
                          << " (" << fragment.length << " bp"
                          << ", component " << fragment.component
                          << ", every node passed by fewer than " << min_haps << " haplotypes)\n";
@@ -436,16 +428,10 @@ void GfaGapfillMisassembly::confirm_terminals_(const std::vector<uint32_t>& refe
 
         if (!terminal.confirmed) {
             const GfaGapfill::Fragment& source = graph_.fragments_[terminal.fragment];
-            uint64_t begin = source.path_bp[terminal.begin];
-            uint64_t end = source.path_bp[terminal.end];
-            if (source.reverse) {
-                const uint64_t old_begin = begin;
-                begin = source.length - end;
-                end = source.length - old_begin;
-            }
+            const GfaPath& path = graph_.paths_[source.path_id];
+            const ContigRange range = source.layout_to_contig_range(path, source.path_bp[terminal.begin], source.path_bp[terminal.end]);
             std::ostringstream line;
-            line << "  - Low-support end kept: "
-                 << graph_.paths_[source.path_id].name << ':' << begin << '-' << end;
+            line << "  - Low-support end kept: " << original_contig(path) << ':' << range.begin << '-' << range.end;
             if (best_component == UINT32_MAX) line << " (no other component aligns to it";
             else line << " (component " << best_component << " covers it best";
             line << ", coverage " << std::fixed << std::setprecision(4)
@@ -463,7 +449,7 @@ std::vector<GfaGapfill::MisassemblyContig> GfaGapfillMisassembly::split_confirme
         name << sample << ".h" << static_cast<uint32_t>(hap) << "ms" << std::setw(6) << std::setfill('0') << number << 'l';
         return name.str();
     };
-    const auto original_range = [](const GfaGapfill::Fragment& fragment, uint32_t begin, uint32_t end) {
+    const auto path_range = [](const GfaGapfill::Fragment& fragment, uint32_t begin, uint32_t end) {  // on its P line
         uint64_t begin_bp = fragment.path_bp[begin];
         uint64_t end_bp = fragment.path_bp[end];
         if (fragment.reverse) {
@@ -569,9 +555,14 @@ std::vector<GfaGapfill::MisassemblyContig> GfaGapfillMisassembly::split_confirme
         const uint32_t source_id = source_id_(source);
         if (source_id != UINT32_MAX) sample_ids.push_back(source_id);
         const NodeId segment = graph_.add_node_(name, split.sequence, sample_ids);
-        GfaPath path;
+        const auto range = path_range(source, split.begin, split.end);
+        GfaPath path = graph_.paths_[source.path_id];  // its origin, cut to the piece below
+        const ContigRange cut = path_to_contig_range(path, range.first, range.second);
+        path.contig = original_contig(path);
         path.name = name;
-        path.vertices.push_back(segment.forward());
+        path.sample.clear();
+        path.vertices = {source.reverse ? segment.forward().flip() : segment.forward()};  // along the original contig; split.sequence runs along the layout
+        record_path_cut(path, range.first, source.length - range.second, source.length);
         graph_.paths_.push_back(std::move(path));
 
         const bool original_left = split.left != source.reverse;
@@ -581,14 +572,11 @@ std::vector<GfaGapfill::MisassemblyContig> GfaGapfillMisassembly::split_confirme
             source.hap, source.component
         });
 
-        const auto range = original_range(source, split.begin, split.end);
+        const std::string& contig = graph_.paths_.back().contig;
         if (split.whole) {
-            log_stream() << "  - Whole contig cut out: "
-                         << graph_.paths_[source.path_id].name
-                         << ':' << range.first << '-' << range.second << '\n';
+            log_stream() << "  - Whole contig cut out: " << contig << ':' << cut.begin << '-' << cut.end << '\n';
         } else {
-            log_stream() << "  - End cut off: " << graph_.paths_[source.path_id].name
-                         << ':' << range.first << '-' << range.second
+            log_stream() << "  - End cut off: " << contig << ':' << cut.begin << '-' << cut.end
                          << " (component " << split.target_component << " covers it"
                          << ", coverage " << std::fixed << std::setprecision(4)
                          << split.coverage << ")\n";
@@ -606,8 +594,8 @@ std::vector<GfaGapfill::MisassemblyContig> GfaGapfillMisassembly::split_confirme
             continue;
         }
 
-        path.trimmed_bp += source.reverse ? source.length - source.path_bp[retained_end[i]] : source.path_bp[retained_begin[i]];
-        path.trimmed_end_bp += source.reverse ? source.path_bp[retained_begin[i]] : source.length - source.path_bp[retained_end[i]];
+        const uint64_t front = source.path_bp[retained_begin[i]], back = source.length - source.path_bp[retained_end[i]];  // along the layout
+        record_path_cut(path, source.reverse ? back : front, source.reverse ? front : back, source.length);
         path.vertices.assign(source.vertices.begin() + retained_begin[i], source.vertices.begin() + retained_end[i]);
         if (source.reverse) reverse_walk(path.vertices);
     }

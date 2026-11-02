@@ -2354,6 +2354,9 @@ void GfaDeoverlapper::rewrite_paths_(const SegReplace::Expander& expander) {
         path.name = source.name;
         path.trimmed_bp = source.trimmed_bp;
         path.trimmed_end_bp = source.trimmed_end_bp;
+        path.contig = source.contig;
+        path.contig_edits = source.contig_edits;
+        path.utg_blocks = source.utg_blocks;
         for (Vertex vertex : source.vertices) {
             const NodeId sid = vertex.node();
             if (sid >= nodes_.size()) continue;

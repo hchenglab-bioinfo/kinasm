@@ -1,5 +1,6 @@
 #include "../include/gfa_bubble.hpp"
 #include "../include/gfa_bubble_annotation.hpp"
+#include "../include/gfa_origin.hpp"
 #include "../include/progress_tracker.hpp"
 #include "../include/ThreadPool.hpp"
 
@@ -33,6 +34,12 @@ static bool node_is_vcf_variant(const GfaGraph& graph, NodeId sid)
 
     const uint8_t* tag = GfaAuxParser::find_aux_tag(node->aux.aux_data, "VT");
     return tag && *tag == 'Z' && *(tag + 1) != '\0';
+}
+
+// A record on contig sequence the graph edited: it has no place on the original contig
+static bool is_on_edited_stretch(const ReferencePath& path, const VcfRecord& record)
+{
+    return !path.contig_edits.empty() && path_to_contig_range(path, record.pos - 1 - path.trimmed_bp, record.end - path.trimmed_bp).edited;
 }
 
 static bool is_haplotype_sample(const GfaGraph& graph, uint32_t sample)
@@ -4002,6 +4009,7 @@ void BubbleWriter::save_gfa(
 class ContigPathIndex {
 public:
     ContigPathIndex(const GfaGraph& graph, const std::vector<Bubble>& bubbles)
+        : graph_(graph)
     {
         anchor_vertices_.reserve(bubbles.size() * 2);
         for (const Bubble& bubble : bubbles) {
@@ -4041,12 +4049,15 @@ public:
 
             const uint32_t path_id = static_cast<uint32_t>(paths_.size());
             paths_.push_back({&path, sample});
+            uint64_t bp = 0;  // CTG graphs, the only ones with unitig blocks, have no overlaps
             for (uint32_t position = 0; position < path.vertices.size(); ++position) {
                 const Vertex vertex = path.vertices[position];
                 if (anchor_vertices_.contains(vertex)) {
-                    occurrences_[vertex].push_back({path_id, position});
+                    occurrences_[vertex].push_back({path_id, position, bp});
                 }
+                bp += graph.node_length(vertex.node());
             }
+            has_utg_blocks_ = has_utg_blocks_ || !path.utg_blocks.empty();
         }
 
         graph_sample_to_path_sample_.assign(graph.sample_names().size(), UINT32_MAX);
@@ -4058,6 +4069,7 @@ public:
     }
 
     const std::vector<std::string>& sample_names() const { return sample_names_; }
+    bool has_utg_blocks() const { return has_utg_blocks_; }
 
     std::vector<uint32_t> map_graph_samples(const std::vector<uint32_t>& graph_samples) const
     {
@@ -4074,21 +4086,21 @@ public:
         return out;
     }
 
-    std::vector<std::vector<uint32_t>> match_samples(const Bubble& bubble) const
+    // The samples of each allele, one per P line walk of it, and in utgs the unitig of that walk (NO_UTG: no single unitig)
+    std::vector<std::vector<uint32_t>> match_samples(const Bubble& bubble, std::vector<std::vector<uint32_t>>& utgs) const
     {
         const auto& alleles = bubble.get_paths();
         std::vector<std::vector<uint32_t>> out(alleles.size());
+        utgs.assign(alleles.size(), {});
 
         for (uint32_t allele_id = 0; allele_id < alleles.size(); ++allele_id) {
             const std::vector<Vertex>& allele = alleles[allele_id];
             if (allele.empty() || allele.front() != bubble.get_source() ||
                 allele.back() != bubble.get_sink()) continue;
 
-            auto add_sample = [&](const IndexedPath& path) {
-                std::vector<uint32_t>& samples = out[allele_id];
-                if (std::find(samples.begin(), samples.end(), path.sample_id) == samples.end()) {
-                    samples.push_back(path.sample_id);
-                }
+            auto add_sample = [&](const IndexedPath& path, const Occurrence& occurrence) {
+                out[allele_id].push_back(path.sample_id);
+                utgs[allele_id].push_back(has_utg_blocks_ ? find_allele_utg_(*path.path, occurrence, allele.size()) : NO_UTG);
             };
             find_matches_(allele, false, add_sample);
             find_matches_(allele, true, add_sample);
@@ -4100,12 +4112,22 @@ private:
     struct Occurrence {
         uint32_t path_id{0};
         uint32_t position{0};
+        uint64_t bp{0};  // path bp before the step
     };
 
     struct IndexedPath {
         const GfaPath* path{nullptr};
         uint32_t sample_id{UINT32_MAX};
     };
+
+    // The number of the unitig that holds the inside of an allele the P line walks from an occurrence; NO_UTG when none does
+    uint32_t find_allele_utg_(const GfaPath& path, const Occurrence& occurrence, size_t steps) const
+    {
+        const uint64_t begin = occurrence.bp + graph_.node_length(path.vertices[occurrence.position].node());
+        uint64_t end = begin;
+        for (size_t i = 1; i + 1 < steps; ++i) end += graph_.node_length(path.vertices[occurrence.position + i].node());
+        return find_utg_number(path, begin < end ? path_to_contig_range(path, begin, end) : path_to_contig_range(path, begin - 1, begin + 1));  // an empty inside: the bases on both sides
+    }
 
     template<class Callback>
     void find_matches_(const std::vector<Vertex>& allele, bool reverse, Callback&& callback) const
@@ -4127,10 +4149,12 @@ private:
                     break;
                 }
             }
-            if (equal) callback(indexed);
+            if (equal) callback(indexed, occurrence);
         }
     }
 
+    const GfaGraph& graph_;
+    bool has_utg_blocks_{false};
     std::vector<std::string> sample_names_;
     std::vector<IndexedPath> paths_;
     std::unordered_set<Vertex> anchor_vertices_;
@@ -4171,6 +4195,8 @@ public:
     }
 
     const std::string& name(uint32_t path_id) const { return paths_[path_id].path->name; }
+    const std::string& contig(uint32_t path_id) const { return original_contig(*paths_[path_id].path); }  // the CHROM the VCF writes
+    const ReferencePath& path(uint32_t path_id) const { return *paths_[path_id].path; }
     uint64_t length(uint32_t path_id) const { return paths_[path_id].length; }
     uint64_t trimmed_bp(uint32_t path_id) const { return paths_[path_id].path->trimmed_bp; }
     std::string sequence(uint32_t path_id) const { return graph_.get_path_sequence(paths_[path_id].path->vertices); }  // from position trimmed_bp + 1 on
@@ -4266,7 +4292,7 @@ private:
             indexed.hash[i + 1] = indexed.hash[i] * HASH_BASE_ + uint64_t(vertex.id()) + 1;
             assembled += node_length - overlap;
         }
-        indexed.length = path.trimmed_bp + assembled + path.trimmed_end_bp;
+        indexed.length = path_to_contig_length(path, assembled);
 
         const uint32_t path_id = static_cast<uint32_t>(paths_.size());
         paths_.push_back(std::move(indexed));
@@ -4331,7 +4357,7 @@ std::vector<ReferencePath> collect_reference_paths(const GfaGraph& graph, const 
     std::vector<ReferencePath> reference_paths;
     for (const GfaPath& path : graph.paths()) {
         if (path.sample != haplotype || path.vertices.empty()) continue;
-        reference_paths.push_back({path.name.substr(sample.size() + 1), path.vertices, path.trimmed_bp, path.trimmed_end_bp});
+        reference_paths.push_back({path.name.substr(sample.size() + 1), path.vertices, path.trimmed_bp, path.trimmed_end_bp, path.contig.empty() ? "" : path.contig.substr(sample.size() + 1), path.contig_edits});
     }
     return reference_paths;
 }
@@ -4364,7 +4390,7 @@ std::vector<MosaicSite> BubbleWriter::save_vcf(
     std::vector<uint32_t> contig_order(reference_index.size());
     std::iota(contig_order.begin(), contig_order.end(), 0);
     std::sort(contig_order.begin(), contig_order.end(), [&](uint32_t a, uint32_t b) { return reference_index.name(a) < reference_index.name(b); });
-    for (uint32_t path_id : contig_order) oss << "##contig=<ID=" << reference_index.name(path_id) << ",length=" << reference_index.length(path_id) << ">\n";
+    for (uint32_t path_id : contig_order) oss << "##contig=<ID=" << reference_index.contig(path_id) << ",length=" << reference_index.length(path_id) << ">\n";
     oss << "##INFO=<ID=END,Number=1,Type=Integer,Description=\"End position (1-based, inclusive)\">\n";
     oss << "##INFO=<ID=SRC,Number=1,Type=String,Description=\"Source node; reserved label separators are shown as |\">\n";
     oss << "##INFO=<ID=SNK,Number=1,Type=String,Description=\"Sink node; reserved label separators are shown as |\">\n";
@@ -4375,6 +4401,8 @@ std::vector<MosaicSite> BubbleWriter::save_vcf(
     oss << "##INFO=<ID=VT,Number=.,Type=String,Description=\"Variant categories from bubble nodes\">\n";
     oss << annotation.header();
     oss << "##FORMAT=<ID=GT,Number=1,Type=String,Description=\"Genotype; . if no contig of the haplotype is here or another record has its change\">\n";
+    const bool has_utg_blocks = contig_paths.has_utg_blocks();
+    if (has_utg_blocks) oss << "##FORMAT=<ID=UT,Number=.,Type=Integer,Description=\"The sample's unitigs holding the calls (123: utg000123l), sorted by GT allele, each once per allele; . for a call no single unitig holds\">\n";
     oss << "#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT";
     for (const auto& s : sample_names) oss << "\t" << s;
     oss << "\n";
@@ -4397,9 +4425,9 @@ std::vector<MosaicSite> BubbleWriter::save_vcf(
     vcf_records.erase(std::unique(vcf_records.begin(), vcf_records.end(), same_vcf_allele_), vcf_records.end());
 
     // ------------------------------------------------ Mutation annotation ------------------------------------------------
+    std::unordered_map<std::string_view, uint32_t> path_ids;  // path id of each record's CHROM (P line name)
+    for (uint32_t path_id = 0; path_id < reference_index.size(); ++path_id) path_ids.emplace(reference_index.name(path_id), path_id);
     if (annotation.writes_mt()) {
-        std::unordered_map<std::string_view, uint32_t> path_ids;
-        for (uint32_t path_id = 0; path_id < reference_index.size(); ++path_id) path_ids.emplace(reference_index.name(path_id), path_id);
         std::vector<std::pair<size_t, size_t>> contig_records;
         for (size_t begin = 0, end = 0; begin < vcf_records.size(); begin = end) {
             while (end < vcf_records.size() && vcf_records[end].chrom == vcf_records[begin].chrom) ++end;
@@ -4417,6 +4445,11 @@ std::vector<MosaicSite> BubbleWriter::save_vcf(
         pool.stop();
         prog.finish();
     }
+
+    // ------------------------------------------------ Records on edited contig stretches: no place on the original contig ------------------------------------------------
+    std::erase_if(vcf_records, [&](const VcfRecord& record) { return is_on_edited_stretch(reference_index.path(path_ids.at(record.chrom)), record); });
+
+    // ------------------------------------------------ Mosaic sites ------------------------------------------------
     std::vector<MosaicSite> mosaic_sites;
     for (const VcfRecord& record : vcf_records) {
         if (!record.marked || params.mosaic_freq <= 0) continue;
@@ -4432,8 +4465,15 @@ std::vector<MosaicSite> BubbleWriter::save_vcf(
     for (size_t i = 0; i < vcf_records.size(); ++i) {
         normalize_vcf_record_(vcf_records, i);
         annotation.clear_unwritten_denovo(vcf_records[i]);
-        marked_records += vcf_records[i].marked;
-        saver.save(vcf_record_string_(vcf_records[i]));
+        VcfRecord& record = vcf_records[i];
+        marked_records += record.marked;
+        const uint32_t path_id = path_ids.at(record.chrom);
+        const ReferencePath& path = reference_index.path(path_id);
+        const ContigRange place = path_to_contig_range(path, record.pos - 1 - path.trimmed_bp, record.end - path.trimmed_bp);  // on the original contig
+        record.chrom = reference_index.contig(path_id);
+        record.pos = static_cast<uint32_t>(place.begin + 1);
+        record.end = static_cast<uint32_t>(place.end);
+        saver.save(vcf_record_string_(record, has_utg_blocks));
     }
     if (marked_records > 0) log_stream() << "  - VCF records with a " << annotation.marked_type() << " allele: " << marked_records << "\n";
     log_stream() << "  - VCF records written: " << vcf_records.size() << "\n\n";
@@ -4463,7 +4503,9 @@ std::vector<VcfRecord> BubbleWriter::collect_vcf_records_(
             if (open && (inside_closed(place.path_id, place.begin) || inside_closed(place.path_id, place.end))) continue;
             const size_t before = records.size();
             add_vcf_record_(bb, reference_index.name(place.path_id), place, contig_paths, records);
-            if (!open && records.size() > before) closed_steps[place.path_id].emplace_back(place.begin, place.end);
+            if (!open && records.size() > before && !is_on_edited_stretch(reference_index.path(place.path_id), records.back())) {  // one not written does not hide what it holds
+                closed_steps[place.path_id].emplace_back(place.begin, place.end);
+            }
         }
     };
 
@@ -4534,9 +4576,11 @@ void BubbleWriter::add_vcf_record_(
     std::vector<std::string> allele_seqs;   // sequence or ""
     std::vector<uint8_t> has_allele_seq;    // 1 = real sequence, 0 = missing
     std::vector<std::vector<uint32_t>> path_sample_ids;
+    std::vector<std::vector<uint32_t>> path_utgs;  // the unitig of each call, as path_sample_ids
     std::vector<uint32_t> bubble_path_ids;
 
-    std::vector<std::vector<uint32_t>> allele_sample_ids = contig_paths.match_samples(bb);
+    std::vector<std::vector<uint32_t>> allele_utgs;
+    std::vector<std::vector<uint32_t>> allele_sample_ids = contig_paths.match_samples(bb, allele_utgs);
 
     path_names.reserve(bb.get_paths().size());
     allele_seqs.reserve(bb.get_paths().size());
@@ -4555,14 +4599,16 @@ void BubbleWriter::add_vcf_record_(
             for (uint32_t sample : graph_.node_sample_ids(sid)) variant_samples.push_back(sample);
         }
         std::vector<uint32_t>& samples = allele_sample_ids[path_id];
-        if (!variant_samples.empty()) {
-            for (uint32_t sample : contig_paths.map_graph_samples(variant_samples)) samples.push_back(sample);
-            std::sort(samples.begin(), samples.end());
-            samples.erase(std::unique(samples.begin(), samples.end()), samples.end());
+        std::vector<uint32_t>& utgs = allele_utgs[path_id];
+        for (uint32_t sample : contig_paths.map_graph_samples(variant_samples)) {
+            if (std::find(samples.begin(), samples.end(), sample) != samples.end()) continue;
+            samples.push_back(sample);  // a call from node SN tags only: no P line, no unitig
+            utgs.push_back(NO_UTG);
         }
 
         path_names.push_back(path_name_(p, src_seg, sink_seg));
         path_sample_ids.push_back(samples);
+        path_utgs.push_back(utgs);
         bubble_path_ids.push_back(path_id);
 
         if (!have_src_seq || !have_sink_seq) {
@@ -4682,7 +4728,7 @@ void BubbleWriter::add_vcf_record_(
     rec.end = rec.pos + static_cast<uint32_t>(ref_seq.size()) - 1;
     rec.ref = std::move(ref_seq);
     rec.alt = join_strings_(alt_alleles, ",");
-    rec.sample_gt_tokens = sample_gt_tokens_(gt_tokens, path_sample_ids, contig_paths.sample_names().size());
+    rec.sample_gt_tokens = sample_gt_tokens_(gt_tokens, path_sample_ids, path_utgs, contig_paths.sample_names().size(), rec.sample_uts);
     vcf_records.push_back(std::move(rec));
 }
 
@@ -4898,21 +4944,38 @@ std::string BubbleWriter::path_root_(const std::string& path_name)
     return !pieces.empty() && pieces.back().hi > pieces.back().lo ? pieces.back().root : name;
 }
 
+// The GT of each column from the bubble paths and their samples, and in sample_uts the UT of each column: the unitigs of its calls, by allele
 std::vector<std::string> BubbleWriter::sample_gt_tokens_(
     const std::vector<std::string>& path_gt_tokens,
     const std::vector<std::vector<uint32_t>>& path_sample_ids,
-    size_t sample_count
+    const std::vector<std::vector<uint32_t>>& path_utgs,
+    size_t sample_count,
+    std::string& sample_uts
 ) const {
     std::vector<std::vector<std::string>> by_sample(sample_count);
+    std::vector<std::vector<std::pair<int, uint32_t>>> calls(sample_count);  // the allele and unitig of each call
     const size_t n = std::min(path_gt_tokens.size(), path_sample_ids.size());
 
     for (size_t i = 0; i < n; ++i) {
         const std::string& gt = path_gt_tokens[i];
         if (gt.empty() || gt == ".") continue;
-        for (uint32_t sid : path_sample_ids[i]) {
+        const int allele = std::stoi(gt);
+        for (size_t k = 0; k < path_sample_ids[i].size(); ++k) {
+            const uint32_t sid = path_sample_ids[i][k];
             if (sid >= by_sample.size()) continue;
             std::vector<std::string>& values = by_sample[sid];
+            calls[sid].emplace_back(allele, path_utgs[i][k]);
             if (std::find(values.begin(), values.end(), gt) == values.end()) values.push_back(gt);
+        }
+    }
+    for (size_t sid = 0; sid < sample_count; ++sid) {
+        std::sort(calls[sid].begin(), calls[sid].end());  // by allele, then unitig with NO_UTG last; each (allele, unitig) once, as GT
+        calls[sid].erase(std::unique(calls[sid].begin(), calls[sid].end()), calls[sid].end());
+        if (sid > 0) sample_uts += '\t';
+        if (calls[sid].empty()) sample_uts += '.';
+        for (size_t c = 0; c < calls[sid].size(); ++c) {
+            if (c > 0) sample_uts += ',';
+            sample_uts += calls[sid][c].second == NO_UTG ? "." : std::to_string(calls[sid][c].second);
         }
     }
 
@@ -4951,7 +5014,8 @@ std::string BubbleWriter::vcf_info_text_(std::string_view value, bool replace_co
     return out;
 }
 
-std::string BubbleWriter::vcf_record_string_(const VcfRecord& record)
+// A VCF line: GT, or GT:UT when the graph has unitig blocks
+std::string BubbleWriter::vcf_record_string_(const VcfRecord& record, bool has_utg_blocks)
 {
     std::vector<std::string> path_names;
     path_names.reserve(record.path_names.size());
@@ -4972,7 +5036,19 @@ std::string BubbleWriter::vcf_record_string_(const VcfRecord& record)
     if (!record.vt.empty()) out << ";VT=" << vcf_info_text_(record.vt, false);
     if (!record.mt.empty()) out << ";MT=" << record.mt;
     if (!record.tf.empty()) out << ";TF=" << record.tf;
-    out << "\tGT\t" << join_strings_(record.sample_gt_tokens, "\t") << '\n';
+    if (!has_utg_blocks) {
+        out << "\tGT\t" << join_strings_(record.sample_gt_tokens, "\t") << '\n';
+        return out.str();
+    }
+    out << "\tGT:UT";
+    std::string_view uts = record.sample_uts;  // empty for a record without allele sequences: all its GT are .
+    for (const std::string& gt : record.sample_gt_tokens) {
+        const size_t tab = uts.find('\t');
+        const std::string_view ut = uts.substr(0, tab);
+        uts.remove_prefix(tab == std::string_view::npos ? uts.size() : tab + 1);
+        out << '\t' << gt << ':' << (gt == "." ? std::string_view(".") : ut);  // the record selection turns GT into ., not UT
+    }
+    out << '\n';
     return out.str();
 }
 

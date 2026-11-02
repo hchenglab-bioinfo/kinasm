@@ -1,4 +1,5 @@
 #include "../include/gfa_gapfill_mosaic.hpp"
+#include "../include/gfa_origin.hpp"
 
 #include "../include/gfa_parser_AUX.hpp"
 #include "../include/logger.hpp"
@@ -314,6 +315,7 @@ void GfaGapfillMosaic::save(const std::string& prefix, const std::string& comman
 
     size_t retained_bubbles = 0;
     size_t block_count = 0;
+    std::unordered_set<std::string> backbone_names;  // pieces in one edited contig stretch share its coordinates
     for (uint32_t path_id = 0; path_id < paths.size(); ++path_id) {
         const IndexedPath& path = paths[path_id];
         block_count += blocks[path_id].size();
@@ -331,13 +333,17 @@ void GfaGapfillMosaic::save(const std::string& prefix, const std::string& comman
         std::sort(cuts.begin(), cuts.end());
         cuts.erase(std::unique(cuts.begin(), cuts.end()), cuts.end());
 
+        const std::string& contig = original_contig(*path.path);
         std::vector<uint32_t> backbone;
         backbone.reserve(cuts.size() - 1);
         for (size_t i = 1; i < cuts.size(); ++i) {
             if (cuts[i - 1] >= cuts[i]) continue;
             const uint64_t begin = cuts[i - 1];
             const uint64_t end = cuts[i];
-            const std::string name = path.path->name + ':' + std::to_string(path.path->trimmed_bp + begin) + '-' + std::to_string(path.path->trimmed_bp + end);
+            const ContigRange piece = path_to_contig_range(*path.path, begin, end);  // on the original contig
+            const std::string base = contig + ':' + std::to_string(piece.begin) + '-' + std::to_string(piece.end);
+            std::string name = base;
+            for (size_t copy = 2; !backbone_names.insert(name).second; ++copy) name = base + '_' + std::to_string(copy);
             const std::string sequence = path.sequence.empty() ? "*" : path.sequence.substr(begin, end - begin);
             backbone.push_back(static_cast<uint32_t>(output.segments.size()));
             output.segments.push_back({name, sequence, {}, end - begin});
@@ -348,7 +354,7 @@ void GfaGapfillMosaic::save(const std::string& prefix, const std::string& comman
         }
 
         PathRecord reference_path;
-        reference_path.name = path.path->name;
+        reference_path.name = contig;
         for (uint32_t segment : backbone) reference_path.segments.push_back({segment, false});
         output.paths.push_back(std::move(reference_path));
 

@@ -895,7 +895,8 @@ void GfaMsReads::add_contig_reads_(const Region& region, size_t index, const Sam
     const auto cut = [&](const ContigWindow& window, bool left) {
         const auto found = fragment_of_.find(window.contig);
         const Fragment* fragment = found == fragment_of_.end() ? nullptr : &fragments_[found->second];
-        const uint32_t begin = fragment ? static_cast<uint32_t>(fragment->trimmed_bp) : 0, end = fragment ? static_cast<uint32_t>(fragment->trimmed_bp + fragment->length) : UINT32_MAX;
+        const ContigRange whole = fragment ? path_to_contig_range(paths_[fragment->path_id], 0, fragment->length) : ContigRange{0, UINT32_MAX, false};
+        const uint32_t begin = static_cast<uint32_t>(whole.begin), end = static_cast<uint32_t>(whole.end);
         ContigWindow& part = parts.try_emplace(window.contig, ContigWindow{window.contig, begin, end, window.reverse}).first->second;
         if (left != window.reverse) part.begin = std::max(part.begin, window.begin);  // the region follows the left anchor
         else part.end = std::min(part.end, window.end);                               // and precedes the right one
@@ -912,10 +913,9 @@ void GfaMsReads::add_contig_reads_(const Region& region, size_t index, const Sam
         const int64_t from_path_bp = std::max<int64_t>(0, layout_begin - fragment.layout_start);
         const int64_t to_path_bp = std::min<int64_t>(static_cast<int64_t>(fragment.length), layout_end - fragment.layout_start);
         if (from_path_bp >= to_path_bp) continue;
-        const uint32_t part_begin = static_cast<uint32_t>(fragment.path_to_contig_bp(fragment.reverse ? to_path_bp : from_path_bp));
-        const uint32_t part_end = static_cast<uint32_t>(fragment.path_to_contig_bp(fragment.reverse ? from_path_bp : to_path_bp));
+        const ContigRange part = fragment.layout_to_contig_range(paths_[fragment.path_id], from_path_bp, to_path_bp);
         const std::string& name = paths_[fragment.path_id].name;
-        parts.try_emplace(name, ContigWindow{name, part_begin, part_end, fragment.reverse});  // an anchor cut takes precedence
+        parts.try_emplace(name, ContigWindow{name, static_cast<uint32_t>(part.begin), static_cast<uint32_t>(part.end), fragment.reverse});  // an anchor cut takes precedence
     }
 
     // ------------------------------------------ 3. Reads on the Contig Parts ------------------------------------------
@@ -941,9 +941,11 @@ void GfaMsReads::add_contig_reads_(const Region& region, size_t index, const Sam
 // A row per haplotype of each region, from where it begins on the first contig to where it ends on the last; a low-confidence haplotype on one contig has a row per stretch
 void GfaMsReads::save_regions_() const {
     static const char* type_names[] = {"normal", "gap", "lowconf", "gap,lowconf"};  // by GAP | LOWCONF
-    const auto contig_point = [&](uint32_t contig, uint64_t path_bp) {  // "contig:bp+" in the contig bp reads.map counts
+    const auto contig_point = [&](uint32_t contig, uint64_t layout_bp, bool end) {  // "contig:bp+" on the original contig, as reads.map counts; an end in edited sequence goes past it
         const Fragment& fragment = fragments_[contig];
-        return paths_[fragment.path_id].name + ':' + std::to_string(fragment.path_to_contig_bp(path_bp)) + (fragment.reverse ? '-' : '+');
+        const GfaPath& path = paths_[fragment.path_id];
+        const ContigRange point = fragment.layout_to_contig_range(path, layout_bp, layout_bp);
+        return original_contig(path) + ':' + std::to_string(end != fragment.reverse ? point.end : point.begin) + (fragment.reverse ? '-' : '+');
     };
     SAVE out(options_.prefix + ".msreads.regions.tsv");
     out.save("region\tcomponent\tlayout_beg\tlayout_end\tleft_anchor\tright_anchor\tspan_bp\tcomplete\tsample\thap\ttype\tleft\tright\n");
@@ -957,19 +959,23 @@ void GfaMsReads::save_regions_() const {
             const std::string row = key + haplotype.first + '\t' + std::to_string(haplotype.second) + '\t' + type_names[cause == region.causes.end() ? 0 : cause->second] + '\t';
             const auto stretches = region.stretch_path_bp.find(ends.first);
             if (cause != region.causes.end() && cause->second == LOWCONF && ends.first == ends.second && stretches != region.stretch_path_bp.end()) {  // msfix replaces each stretch alone
-                for (const auto& [begin_path_bp, end_path_bp] : stretches->second) out.save(row + contig_point(ends.first, begin_path_bp) + '\t' + contig_point(ends.first, end_path_bp) + '\n');
+                for (const auto& [begin_path_bp, end_path_bp] : stretches->second) out.save(row + contig_point(ends.first, begin_path_bp, false) + '\t' + contig_point(ends.first, end_path_bp, true) + '\n');
                 continue;
             }
-            out.save(row + contig_point(ends.first, region_path_bp_(ends.first, region, false)) + '\t' + contig_point(ends.second, region_path_bp_(ends.second, region, true)) + '\n');
+            out.save(row + contig_point(ends.first, region_path_bp_(ends.first, region, false), false) + '\t' + contig_point(ends.second, region_path_bp_(ends.second, region, true), true) + '\n');
         }
     }
 }
 
 void GfaMsReads::save_walk_(Tables& tables, size_t region, size_t index, uint8_t hap, const Sample& sample, const Walk& walk) const {
     const std::string key = std::to_string(region + 1) + '\t' + samples_[index] + '\t' + std::to_string(hap) + '\t';
-    const auto windows = [](const std::vector<ContigWindow>& items) {
+    const auto windows = [&](const std::vector<ContigWindow>& items) {  // on the original contigs
         std::vector<std::string> text;
-        for (const ContigWindow& item : items) text.push_back(item.contig + ':' + std::to_string(item.begin) + '-' + std::to_string(item.end) + (item.reverse ? '-' : '+'));
+        for (const ContigWindow& item : items) {
+            const auto found = fragment_of_.find(item.contig);
+            const std::string& contig = found == fragment_of_.end() ? item.contig : original_contig(paths_[fragments_[found->second].path_id]);
+            text.push_back(contig + ':' + std::to_string(item.begin) + '-' + std::to_string(item.end) + (item.reverse ? '-' : '+'));
+        }
         return join(text);
     };
     const auto unitig_names = [&](const Lift& lift) {

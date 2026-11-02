@@ -375,7 +375,6 @@ void GfaGapfill::build_fragments_() {
 
         // ------------------------------------------------ Validate path nodes ------------------------------------------------
         fragment.path_id = path_id;
-        fragment.trimmed_bp = path.trimmed_bp;
         std::unordered_set<NodeId> seen;
         fragment.vertices.reserve(path.vertices.size());
         bool valid = true;
@@ -579,6 +578,7 @@ void GfaGapfill::move_misplaced_contigs_() {
         GfaPath& path = paths_[fragment.path_id];
         const std::string name = fragment.sample + ".h" + std::to_string(to) + "mv" + path.name.substr(fragment.sample.size() + 5);
         moved_names_.emplace(path.name, name);
+        if (path.contig.empty()) path.contig = path.name;
         path.name = name;
         path.sample = fragment.sample + ".hap" + std::to_string(to);
         fragment.hap = to;
@@ -786,8 +786,7 @@ std::pair<size_t, size_t> GfaGapfill::remove_duplicate_copies_(size_t first, siz
             std::vector<Vertex> rest(copy.vertices.begin() + rest_begin, copy.vertices.begin() + rest_end);
             paths_[copy.path_id].vertices = rest;
             if (copy.reverse) reverse_walk(paths_[copy.path_id].vertices);  // in its own direction, which may run against the layout
-            copy.trimmed_bp = paths_[copy.path_id].trimmed_bp += start_bp;
-            paths_[copy.path_id].trimmed_end_bp += end_bp;
+            record_path_cut(paths_[copy.path_id], start_bp, end_bp, copy.length);
             copy.layout_start += static_cast<int64_t>(copy.path_bp[rest_begin]);
             copy.vertices = std::move(rest);
             if (inside) {
@@ -3509,10 +3508,10 @@ void GfaGapfill::save_haplotype_(
                 if (!first) tags << ',';
                 first = false;
                 const Fragment& source = fragments_[part.fragment];
-                const uint64_t begin = source.path_to_contig_bp(source.reverse ? part.end : part.begin);
-                const uint64_t end = source.path_to_contig_bp(source.reverse ? part.begin : part.end);
-                tags << output_contig_name(paths_[source.path_id].name, chain.sample)
-                     << ':' << begin << '-' << end << (source.reverse ? '-' : '+');
+                const GfaPath& path = paths_[source.path_id];
+                const ContigRange range = source.layout_to_contig_range(path, part.begin, part.end);
+                tags << output_contig_name(original_contig(path), chain.sample)
+                     << ':' << range.begin << '-' << range.end << (source.reverse ? '-' : '+');
             }
             tags << "\tGS:Z:";
             first = true;

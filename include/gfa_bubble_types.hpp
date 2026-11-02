@@ -13,8 +13,10 @@ namespace GfaBubble {
 struct ReferencePath {
     std::string name;
     std::vector<Vertex> vertices;
-    uint64_t trimmed_bp{0};      // bp cut off the start of the contig (P line tag TB:i)
-    uint64_t trimmed_end_bp{0};  // bp cut off the end of the contig (P line tag TE:i)
+    uint64_t trimmed_bp{0};                // bp cut off the start of the contig (P line tag TB:i)
+    uint64_t trimmed_end_bp{0};            // bp cut off the end of the contig (P line tag TE:i)
+    std::string contig;                    // the original contig, without the sample prefix, when it is not the name
+    std::vector<ContigEdit> contig_edits;  // edited contig stretches (P line tag CE:Z)
 };
 
 enum class Type : uint8_t {
@@ -81,6 +83,7 @@ struct VcfRecord {
     std::string tf;
     std::vector<std::string> path_names;
     std::vector<std::string> sample_gt_tokens;  // GT column of each sample haplotype
+    std::string sample_uts;                     // UT of each sample haplotype (the unitigs of its calls, by allele), tab-separated: one string
     bool marked{false};                         // an allele is mosaic (tissue mode) or denovo (trio mode)
     std::vector<std::pair<uint32_t, uint32_t>> denovo_calls;  // GT column and allele of each child call that makes an allele denovo (trio mode)
     std::vector<uint32_t> germline_alleles;                   // with denovo calls: the alleles a child haplotype and its parent have

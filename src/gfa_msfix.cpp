@@ -1,5 +1,6 @@
 #include "gfa_msfix.hpp"
 #include "gfa_gapfill.hpp"
+#include "gfa_origin.hpp"
 
 #include "GZ_chunk_reader.hpp"
 #include "logger.hpp"
@@ -124,7 +125,7 @@ public:
         const auto lo = std::lower_bound(fragments_.begin(), fragments_.end(), key, [](const Fragment& f, const auto& k) { return std::tie(f.sample, f.component) < k; });
         const auto hi = std::upper_bound(lo, fragments_.end(), key, [](const auto& k, const Fragment& f) { return k < std::tie(f.sample, f.component); });
         const auto named = [&](const std::string& name) {
-            return std::find_if(lo, hi, [&](const Fragment& f) { return f.eligible && f.hap == row.hap && paths_[f.path_id].name == name; });
+            return std::find_if(lo, hi, [&](const Fragment& f) { return f.eligible && f.hap == row.hap && original_contig(paths_[f.path_id]) == name; });
         };
         const auto head = named(head_name), tail = named(tail_name);
         if (head == hi || tail == hi) return false;
@@ -142,8 +143,8 @@ public:
         if (first == UINT32_MAX || last == UINT32_MAX || (contigs.size() == 1 && first >= last)) return true;  // no contig: they do not walk the anchors, the left one first
         row.left_anchor_path_bp = head->path_bp[first];  // the anchors whole
         row.right_anchor_path_bp = open_right ? UINT64_MAX : tail->path_bp[last + 1] - 1;
-        row.begin_path_bp = head->contig_to_path_bp(head_contig_bp);
-        row.end_path_bp = tail->contig_to_path_bp(tail_contig_bp);
+        row.begin_path_bp = head->contig_to_layout_bp(paths_[head->path_id], head_contig_bp, true);
+        row.end_path_bp = tail->contig_to_layout_bp(paths_[tail->path_id], tail_contig_bp, false);
         for (const Fragment* fragment : contigs) {
             row.contigs.push_back(paths_[fragment->path_id].name);
             row.reverse.push_back(fragment->reverse);
@@ -557,21 +558,24 @@ std::vector<std::vector<Vertex>> GfaMsFix::apply_replacements_(std::vector<Repla
     std::vector<std::vector<Vertex>> vacated;  // the stretches replaced and the co-assembled contigs dropped
     std::vector<uint8_t> touched(nodes_.size(), 0);  // vacated, walked by a replacement, or co-assembled
     std::unordered_map<std::string, std::vector<Vertex>> rebuilt;  // contig -> its new P line
+    std::unordered_map<std::string, std::vector<PathEdit>> bp_edits;  // contig -> the edits of its P line, in bp, by position
 
     // ------------------------------------------------ Rebuild the contigs ------------------------------------------------
     for (auto& [contig, list] : stretches) {
         std::sort(list.begin(), list.end(), [](const Replacement* a, const Replacement* b) { return std::tie(a->from, b->to) < std::tie(b->from, a->to); });  // the longest first from one vertex
         const bool against = list.front()->row->reverse.front();
-        const std::vector<Vertex>& vertices = layout_walk_(contig, against).vertices;
+        const LayoutWalk& own = layout_walk_(contig, against);
+        const std::vector<Vertex>& vertices = own.vertices;
         std::vector<Vertex> walk;
         std::vector<Replacement*> taken;
         size_t next = 0;  // the index of the next vertex the contig keeps
         for (Replacement* replacement : list) {
-            if (replacement->from + 1 < next) {
-                replacement->status = "overlap";  // it starts before the stretch before it ends
+            const bool shares_anchor = replacement->from + 1 == next;  // it starts at the node the stretch before it ends at
+            if (replacement->from + 1 < next || (shares_anchor && walk.back() != vertices[replacement->from])) {
+                replacement->status = "overlap";  // it starts before the stretch before it ends, or that stretch runs on to the end of its source
                 continue;
             }
-            if (replacement->from < next) walk.pop_back();  // it starts at the node the stretch before it ends at
+            if (shares_anchor) walk.pop_back();
             else walk.insert(walk.end(), vertices.begin() + next, vertices.begin() + replacement->from);
             walk.insert(walk.end(), replacement->walk.begin(), replacement->walk.end());
             next = replacement->to + 1;
@@ -582,11 +586,16 @@ std::vector<std::vector<Vertex>> GfaMsFix::apply_replacements_(std::vector<Repla
             for (Replacement* replacement : taken) replacement->status = "loop";
             continue;
         }
+        const uint64_t length = own.path_bp.back();
         for (const Replacement* replacement : taken) {
             vacated.emplace_back(vertices.begin() + replacement->from, vertices.begin() + replacement->to + 1);
             for (Vertex vertex : vacated.back()) touched[vertex.node()] = 1;
             for (Vertex vertex : replacement->walk) touched[vertex.node()] = 1;
+            for (const PathEdit& edit : find_path_edits(vacated.back(), replacement->walk, own.path_bp[replacement->from], nodes_)) {  // along the layout: the P line runs the other way when against it
+                bp_edits[contig].push_back(against ? PathEdit{length - edit.end, length - edit.begin, edit.length} : edit);
+            }
         }
+        std::sort(bp_edits[contig].begin(), bp_edits[contig].end(), [](const PathEdit& a, const PathEdit& b) { return a.begin < b.begin; });
         if (against) reverse_walk(walk);
         rebuilt[contig] = std::move(walk);
     }
@@ -612,7 +621,9 @@ std::vector<std::vector<Vertex>> GfaMsFix::apply_replacements_(std::vector<Repla
     std::erase_if(paths_, [&](const GfaPath& path) { return dropped.count(path.name) > 0; });
     for (GfaPath& path : paths_) {
         const auto found = rebuilt.find(path.name);
-        if (found != rebuilt.end()) path.vertices = std::move(found->second);
+        if (found == rebuilt.end()) continue;
+        path.vertices = std::move(found->second);
+        record_path_edits(path, bp_edits.at(path.name));
     }
     path_of_.clear();
     layout_walks_.clear();

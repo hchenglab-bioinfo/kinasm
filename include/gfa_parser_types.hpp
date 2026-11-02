@@ -87,13 +87,29 @@ struct GfaNode {
     GfaAux aux;
 };
 
+// A stretch of the original contig that a P line spells with other sequence (P line tag CE:Z)
+struct ContigEdit {
+    uint64_t begin{0}, end{0};  // contig bp replaced
+    uint64_t length{0};         // bp put in their place
+    int64_t shift{0};           // bp the edits before it add, so it starts at path bp begin - TB + shift
+};
+
+// A stretch of the original contig on one unitig of the sample (P line tag UT:Z)
+struct UtgBlock {
+    uint64_t begin{0}, end{0};  // contig bp
+    std::string utg;            // e.g. "utg000123l"
+};
+
 // A path (P line)
 struct GfaPath {
-    std::string name;            // e.g. "3C.h1tg000001l"
+    std::string name;                      // e.g. "3C.h1tg000001l"
     std::vector<Vertex> vertices;
-    std::string sample;          // sample with the haplotype, e.g. "3C.hap1"
-    uint64_t trimmed_bp{0};      // bp cut off the start of the contig (P line tag TB:i)
-    uint64_t trimmed_end_bp{0};  // bp cut off the end of the contig (P line tag TE:i)
+    std::string sample;                    // sample with the haplotype, e.g. "3C.hap1"
+    uint64_t trimmed_bp{0};                // bp cut off the start of the contig (P line tag TB:i)
+    uint64_t trimmed_end_bp{0};            // bp cut off the end of the contig (P line tag TE:i)
+    std::string contig;                    // the original contig when the P line is named otherwise: moved or cut out (P line tag OC:Z)
+    std::vector<ContigEdit> contig_edits;  // edited contig stretches, by position (P line tag CE:Z)
+    std::vector<UtgBlock> utg_blocks;      // unitig blocks, by position (P line tag UT:Z)
 };
 
 // Sample msfix gives the co-assembly of a region (coasm12: P lines coasm12.h1tg000001l): a bridge, never a sample

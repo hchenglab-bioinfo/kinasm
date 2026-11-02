@@ -1,4 +1,5 @@
 #include "gfa_ctg_collapser.hpp"
+#include "gfa_origin.hpp"
 
 #include "ThreadPool.hpp"
 #include "logger.hpp"
@@ -555,14 +556,25 @@ size_t CtgRepeatNormalizer::apply_candidates_(std::vector<Candidate> candidates)
 
         std::vector<Vertex> rewritten;
         rewritten.reserve(final_size);
+        std::vector<PathEdit> bp_edits;  // the edits in bp, for the P line's contig edits
+        const auto bp_of = [&](auto first, auto last) {
+            uint64_t bp = 0;
+            for (auto it = first; it != last; ++it) bp += graph_.nodes_[it->node()].length;
+            return bp;
+        };
         uint32_t cursor = 0;
+        uint64_t walked_bp = 0;
         for (const Edit& edit : edits) {
+            walked_bp += bp_of(path.vertices.begin() + cursor, path.vertices.begin() + edit.begin);
+            for (const PathEdit& bp_edit : find_path_edits(std::span(path.vertices).subspan(edit.begin, edit.end - edit.begin), edit.replacement, walked_bp, graph_.nodes_)) bp_edits.push_back(bp_edit);
+            walked_bp += bp_of(path.vertices.begin() + edit.begin, path.vertices.begin() + edit.end);
             rewritten.insert(rewritten.end(), path.vertices.begin() + cursor, path.vertices.begin() + edit.begin);
             rewritten.insert(rewritten.end(), edit.replacement.begin(), edit.replacement.end());
             cursor = edit.end;
         }
         rewritten.insert(rewritten.end(), path.vertices.begin() + cursor, path.vertices.end());
         path.vertices.swap(rewritten);
+        if (!is_component_path(path.name)) record_path_edits(path, bp_edits);
     }
 
     for (const GfaPath& path : graph_.paths_) {

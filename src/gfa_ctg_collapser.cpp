@@ -1,4 +1,5 @@
 #include "../include/gfa_ctg_collapser.hpp"
+#include "../include/gfa_origin.hpp"
 
 #include "../include/GZ_chunk_reader.hpp"
 #include "../include/OptionParser_helper.hpp"
@@ -1021,8 +1022,10 @@ void GfaCtgCollapser::trim_unshared_ends() {
         const size_t head = std::find_if_not(path.vertices.begin(), path.vertices.end(), own) - path.vertices.begin();
         const size_t tail = std::find_if_not(path.vertices.rbegin(), path.vertices.rend(), own) - path.vertices.rbegin();
         if (length >= collapser_params_.ctg_min_len || head == path.vertices.size() || head + tail == 0) continue;
-        for (size_t i = 0; i < head; ++i) path.trimmed_bp += nodes_[path.vertices[i].node()].length;
-        for (size_t i = path.vertices.size() - tail; i < path.vertices.size(); ++i) path.trimmed_end_bp += nodes_[path.vertices[i].node()].length;
+        uint64_t head_bp = 0, tail_bp = 0;
+        for (size_t i = 0; i < head; ++i) head_bp += nodes_[path.vertices[i].node()].length;
+        for (size_t i = path.vertices.size() - tail; i < path.vertices.size(); ++i) tail_bp += nodes_[path.vertices[i].node()].length;
+        record_path_cut(path, head_bp, tail_bp, length);
         for (size_t i = 0; i < path.vertices.size(); ++i) {
             if (i >= head && i + tail < path.vertices.size()) continue;
             removed_bp += nodes_[path.vertices[i].node()].length;
@@ -1453,7 +1456,8 @@ void GfaCtgCollapser::merge_haplotypes(
 void GfaCtgCollapser::collect_read_placements_(
     const std::string& utg_file,
     const std::string& name_prefix,
-    std::vector<ReadPlacement>& rows
+    std::vector<ReadPlacement>& rows,
+    std::unordered_map<std::string, uint64_t>& utg_lengths
 ) const {
     rows.reserve(rows.size() + alignments_.size() * 2);
     for (const GfaAlignment& alignment : alignments_) {
@@ -1468,6 +1472,11 @@ void GfaCtgCollapser::collect_read_placements_(
     uint64_t line_no = 0;
     while (reader.readLine(line)) {
         ++line_no;
+        if (line.compare(0, 2, "S\t") == 0) {  // the unitig length: LN, else the sequence
+            const size_t name_end = line.find('\t', 2), seq_end = std::min(line.find('\t', name_end + 1), line.size());
+            const size_t ln = line.find("\tLN:i:", seq_end);
+            utg_lengths[name_prefix + line.substr(2, name_end - 2)] = ln == std::string::npos ? seq_end - name_end - 1 : std::stoull(line.substr(ln + 6));
+        }
         if (line.compare(0, 2, "A\t") != 0) continue;
         std::istringstream in(line);
         char type = 0, strand = '+';
@@ -1578,13 +1587,19 @@ std::vector<std::string> GfaCtgCollapser::build_ctg_graph(const CollapseOpts& op
 
         // Read placements use the final segment names so they chain with <sample>.collapse.map.
         std::vector<ReadPlacement> read_placements;
-        sample.collect_read_placements_(utg_files[i], unique_name + ".", read_placements);
+        std::unordered_map<std::string, uint64_t> utg_lengths;
+        sample.collect_read_placements_(utg_files[i], unique_name + ".", read_placements, utg_lengths);
+        std::unordered_map<std::string, std::vector<UtgBlock>> utg_blocks = sample.build_utg_blocks_(read_placements, utg_lengths, unique_name.size() + 1);
         save_read_map_(std::move(read_placements), tmp_prefix + ".reads.map");
 
         sample.merge_haplotypes(
             sample_vcf, tmp_prefix, options.ctg_anchor_cov,
             options.ctg_short, options.anchor_only
         );
+        for (GfaPath& path : sample.paths_) {
+            const auto found = utg_blocks.find(path.name);
+            if (found != utg_blocks.end()) path.utg_blocks = std::move(found->second);
+        }
         if (hap1_files.size() == 1) sample.drop_unmerged_contigs_();
         sample.save_to_disk(tmp_prefix + ".collapse.gfa", true, false, true, options.command_line);
         sample.save_to_disk(tmp_prefix + ".collapse.noseq.gfa", true, false, false, options.command_line);
