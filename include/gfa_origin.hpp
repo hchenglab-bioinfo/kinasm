@@ -63,6 +63,9 @@ uint64_t path_to_contig_length(const Path& path, uint64_t path_length) {
     return path.trimmed_bp + path_length + path.trimmed_end_bp - added;
 }
 
+// The longest chain of index pairs (sorted by the first) whose second indices rise, in order
+std::vector<std::pair<uint32_t, uint32_t>> find_rising_pairs(const std::vector<std::pair<uint32_t, uint32_t>>& pairs);
+
 // Edits (by position) of a P line stretch from path bp begin_bp that walked old_walk and now walks new_walk; vertices both walks have in the same order stay unedited
 std::vector<PathEdit> find_path_edits(std::span<const Vertex> old_walk, std::span<const Vertex> new_walk, uint64_t begin_bp, const std::vector<GfaNode>& nodes);
 

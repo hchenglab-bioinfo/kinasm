@@ -24,6 +24,10 @@ struct Connection {
     uint64_t phase_left_target_bp{0}, phase_left_bridge_bp{0};
     uint64_t phase_right_target_bp{0}, phase_right_bridge_bp{0};
     double phase_score{0.5};
+    double phase_prob{-1.0};  // --part_phase: the share of phase sites agreeing with the bridge at the weaker end; -1 for other samples
+    std::array<uint32_t, 4> phase_sites{};  // --part_phase: same and opposite phase sites at the left end, then at the right end
+    std::array<uint64_t, 2> phase_sites_bp{};  // --part_phase: bp from each gap end to its farthest phase site
+    bool copied{false};  // the fill copies the bridge
     bool homolog_span{false};
     int64_t gap_bp{0};  // gap between the two target contigs; negative when they overlap
     uint64_t left_cut_bp{0}, right_cut_bp{0}; // target contig cuts
@@ -32,13 +36,15 @@ struct Connection {
 
     // Node-level path used for the actual gap sequence.
     uint64_t walk_length{0}, walk_left_cut_bp{0}, walk_right_cut_bp{0};
+    uint64_t scaffold_n{0};  // N's of a scaffold join
     std::string status;
 };
 
 void save(
     const std::string& file,
     const std::vector<Contig>& contigs,
-    const std::vector<Connection>& connections
+    const std::vector<Connection>& connections,
+    double phase_prob
 );
 
 }  // namespace gapfill_html

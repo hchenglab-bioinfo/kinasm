@@ -93,12 +93,6 @@ struct PlotRelation {
     std::vector<std::pair<uint64_t, uint64_t>> anchors;  // shared graph-node offsets on contig a and b
 };
 
-std::string format_decimal(double value, int digits) {
-    std::ostringstream out;
-    out << std::fixed << std::setprecision(digits) << value;
-    return out.str();
-}
-
 int64_t layout_median(std::vector<int64_t>& values) {
     if (values.empty()) return 0;
     const size_t mid = values.size() / 2;
@@ -156,6 +150,12 @@ std::string numbered_contig_name(uint8_t hap, const char* kind, size_t number) {
     return name.str();
 }
 
+std::string format_decimal(double value, int digits) {
+    std::ostringstream out;
+    out << std::fixed << std::setprecision(digits) << value;
+    return out.str();
+}
+
 
 // Configure and run the complete gap-fill pipeline.
 GfaGapfill::GfaGapfill(GapfillOpts options) : params_(std::move(options)) {
@@ -185,6 +185,7 @@ void GfaGapfill::clear_state_() {
     source_scope_.clear();
     source_transitions_.clear();
     sample_chains_.clear();
+    scaffold_joins_.clear();
     records_.clear();
     relocations_.clear();
     relocations_.reserve(misassemblies_.size());
@@ -214,6 +215,7 @@ size_t GfaGapfill::gapfill(const std::vector<GfaBubble::Bubble>& bubbles) {
 
     std::vector<Candidate> selected = select_and_walk_(candidates);
 
+    move_part_phase_contigs_(selected);
     mark_used_relocations_(selected);
     build_sample_chains_(selected);
     mark_redundant_fragments_(selected);
@@ -252,8 +254,13 @@ std::vector<GfaGapfill::MisassemblyContig> GfaGapfill::prepare_misassemblies() {
                 std::exit(1);
             }
         }
+        const bool all_part_phase = params_.part_phase == std::vector<std::string>{"all"};
+        if (all_part_phase && samples.count("all")) {
+            error_stream() << "--part_phase all: the graph has a sample named all; list the --part_phase samples instead\n";
+            std::exit(1);
+        }
         for (const std::string& sample : params_.part_phase) {
-            if (!samples.count(sample)) warning_stream() << "  ! --part_phase sample " << sample << " has no contigs in the graph\n";
+            if (!all_part_phase && !samples.count(sample)) warning_stream() << "  ! --part_phase sample " << sample << " has no contigs in the graph\n";
         }
     }
     if (!params_.trio.empty()) return {};
@@ -451,6 +458,12 @@ void GfaGapfill::build_fragments_() {
         fragments_.push_back(std::move(fragment));
     }
 
+    if (params_.part_phase == std::vector<std::string>{"all"}) {  // --part_phase all: every sample but the co-assemblies
+        part_phase_.clear();
+        for (const Fragment& fragment : fragments_) {
+            if (!is_coassembly_sample(fragment.sample)) part_phase_.insert(fragment.sample);
+        }
+    }
     log_stream() << "  - Contigs indexed: " << fragments_.size() << "\n\n";
 }
 
@@ -510,25 +523,29 @@ void GfaGapfill::build_graph_order_() {
     log_stream() << "  - Contigs ordered: " << layout.size() << "\n\n";
 }
 
-// Labels the contigs chrX or chrY with the built-in k-mers and finds the samples with --haploid_xy bp of chrY
+// Labels the contigs chrX or chrY with the built-in k-mers; the first call counts them on the nodes and finds the samples with --haploid_xy bp of chrY
 void GfaGapfill::find_male_samples_() {
-    if (params_.haploid_xy == 0 || !params_.trio.empty() || node_sexchr_bp_.size() == node_count()) return;
-    log_stream() << "Finding male samples by their chrY contigs (built-in " << sexchr_kmers_library() << " k-mers, --haploid_xy " << format_size_arg_(params_.haploid_xy) << ") ...\n";
-    node_sexchr_bp_.assign(node_count(), {0, 0});
-    ThreadPool pool(params_.threads);
-    constexpr size_t BLOCK = 10000;
-    ProgressTracker progress(node_count());
-    pool.parallel_for((node_count() + BLOCK - 1) / BLOCK, [&](size_t block) {
-        const size_t end = std::min(node_count(), (block + 1) * BLOCK);
-        for (size_t node = block * BLOCK; node < end; ++node) node_sexchr_bp_[node] = count_sexchr_bp(nodes_[node].sequence);
-        progress.add(end - block * BLOCK);
-    });
-    progress.finish();
+    if (params_.haploid_xy == 0 || !params_.trio.empty()) return;
+    const bool first_call = node_sexchr_bp_.size() != node_count();  // false in gapfill() after prepare_misassemblies() on the same graph: labels only, the male samples kept
+    if (first_call) {
+        log_stream() << "Finding male samples by their chrY contigs (built-in " << sexchr_kmers_library() << " k-mers, --haploid_xy " << format_size_arg_(params_.haploid_xy) << ") ...\n";
+        node_sexchr_bp_.assign(node_count(), {0, 0});
+        ThreadPool pool(params_.threads);
+        constexpr size_t BLOCK = 10000;
+        ProgressTracker progress(node_count());
+        pool.parallel_for((node_count() + BLOCK - 1) / BLOCK, [&](size_t block) {
+            const size_t end = std::min(node_count(), (block + 1) * BLOCK);
+            for (size_t node = block * BLOCK; node < end; ++node) node_sexchr_bp_[node] = count_sexchr_bp(nodes_[node].sequence);
+            progress.add(end - block * BLOCK);
+        });
+        progress.finish();
+    }
+    for (Fragment& fragment : fragments_) fragment.sexchr = label_sexchr_(fragment.vertices, fragment.length);
+    if (!first_call) return;
 
     // ------------------------------------------------ chrY bp of each sample ------------------------------------------------
     std::map<std::string, uint64_t> y_bp;
-    for (Fragment& fragment : fragments_) {
-        fragment.sexchr = label_sexchr_(fragment.vertices, fragment.length);
+    for (const Fragment& fragment : fragments_) {
         if (!is_coassembly_sample(fragment.sample)) y_bp[fragment.sample] += fragment.sexchr == 2 ? fragment.length : 0;
     }
     male_samples_.clear();
@@ -574,17 +591,6 @@ void GfaGapfill::move_misplaced_contigs_() {
         return std::tie(fragments_[a.first].component, fragments_[a.first].sample) < std::tie(fragments_[b.first].component, fragments_[b.first].sample);
     });
 
-    const auto move_onto = [&](Fragment& fragment, uint8_t to) {
-        GfaPath& path = paths_[fragment.path_id];
-        const std::string name = fragment.sample + ".h" + std::to_string(to) + "mv" + path.name.substr(fragment.sample.size() + 5);
-        moved_names_.emplace(path.name, name);
-        if (path.contig.empty()) path.contig = path.name;
-        path.name = name;
-        path.sample = fragment.sample + ".hap" + std::to_string(to);
-        fragment.hap = to;
-    };
-    const auto layout_end = [](const Fragment& fragment) { return fragment.layout_start + static_cast<int64_t>(fragment.length); };
-
     size_t chromosomes = 0, moved = 0, removed = 0, trimmed = 0;
     for (const auto& [first, last] : groups) {
         // ------------------------------------------------ Layout bp each haplotype covers ------------------------------------------------
@@ -596,7 +602,7 @@ void GfaGapfill::move_misplaced_contigs_() {
             const Fragment& fragment = fragments_[i];
             if (!fragment.eligible) continue;
             labels |= static_cast<uint8_t>(1u << fragment.sexchr);
-            const int64_t begin = fragment.layout_start, end = layout_end(fragment);
+            const int64_t begin = fragment.layout_start, end = fragment.layout_end();
             for (const uint8_t hap : {uint8_t{0}, fragment.hap}) {
                 covered[hap] += static_cast<uint64_t>(std::max<int64_t>(0, end - std::max(begin, reach[hap])));
                 reach[hap] = std::max(reach[hap], end);
@@ -618,8 +624,8 @@ void GfaGapfill::move_misplaced_contigs_() {
             Fragment& fragment = fragments_[i];
             if (fragment.hap != from) continue;
             const std::string old_name = paths_[fragment.path_id].name;
-            const std::string where = fragment.eligible ? " at " + format_decimal(fragment.layout_start / 1e6, 2) + '-' + format_decimal(layout_end(fragment) / 1e6, 2) + " Mb of the component" : ", shorter than --min_contig";
-            move_onto(fragment, to);
+            const std::string where = fragment.eligible ? " at " + format_decimal(fragment.layout_start / 1e6, 2) + '-' + format_decimal(fragment.layout_end() / 1e6, 2) + " Mb of the component" : ", shorter than --min_contig";
+            move_contig_(fragment, to);
             log_stream() << "    - " << old_name << " (" << format_decimal(fragment.length / 1e6, 2) << " Mb" << where << ") -> " << paths_[fragment.path_id].name << '\n';
             for (Vertex vertex : fragment.vertices) {
                 std::vector<uint32_t>& ids = nodes_[vertex.node()].sample_ids;
@@ -649,13 +655,13 @@ void GfaGapfill::move_misplaced_contigs_() {
 
         // ------------------------------------------------ Contigs over and around each contig ------------------------------------------------
         const auto overlap_bp = [&](size_t x, uint8_t hap) {
-            const int64_t end = layout_end(fragments_[x]);
+            const int64_t end = fragments_[x].layout_end();
             int64_t reach = fragments_[x].layout_start;
             uint64_t bp = 0;
             for (size_t i = first; i < last; ++i) {
                 const Fragment& other = fragments_[i];
                 if (i == x || !other.eligible || other.hap != hap) continue;
-                const int64_t lo = std::max(other.layout_start, reach), hi = std::min(layout_end(other), end);
+                const int64_t lo = std::max(other.layout_start, reach), hi = std::min(other.layout_end(), end);
                 if (hi <= lo) continue;
                 bp += static_cast<uint64_t>(hi - lo);
                 reach = hi;
@@ -670,7 +676,7 @@ void GfaGapfill::move_misplaced_contigs_() {
                 const Fragment& other = fragments_[i];
                 if (!other.eligible || other.hap != other_hap) continue;
                 before = before || other.layout_start < contig.layout_start;
-                after = after || layout_end(other) > layout_end(contig);
+                after = after || other.layout_end() > contig.layout_end();
             }
             const double own = static_cast<double>(overlap_bp(x, contig.hap)) / contig.length, free = 1.0 - static_cast<double>(overlap_bp(x, other_hap)) / contig.length;
             return before && after && own >= params_.misplaced_overlap && free >= params_.misplaced_overlap ? own : 0.0;
@@ -692,29 +698,14 @@ void GfaGapfill::move_misplaced_contigs_() {
             const uint8_t from = fragment.hap, to = static_cast<uint8_t>(3 - from);
             const uint64_t own_bp = overlap_bp(i, from), other_bp = overlap_bp(i, to);
             const std::string old_name = paths_[fragment.path_id].name;
-            move_onto(fragment, to);
+            move_contig_(fragment, to);
             log_stream() << "  - " << fragment.sample << ", component " << fragment.component << ": " << old_name << " (" << format_decimal(fragment.length / 1e6, 2) << " Mb at "
-                         << format_decimal(fragment.layout_start / 1e6, 2) << '-' << format_decimal(layout_end(fragment) / 1e6, 2) << " Mb of the component; " << own_bp * 100 / fragment.length
+                         << format_decimal(fragment.layout_start / 1e6, 2) << '-' << format_decimal(fragment.layout_end() / 1e6, 2) << " Mb of the component; " << own_bp * 100 / fragment.length
                          << "% covered by other hap" << static_cast<uint32_t>(from) << " contigs, " << other_bp * 100 / fragment.length << "% by hap" << static_cast<uint32_t>(to) << " contigs) -> " << paths_[fragment.path_id].name << '\n';
             moved_here.push_back(i);
         }
 
-        // ------------------------------------------------ SN tags of the moved contigs ------------------------------------------------
-        const auto walks = [](const Fragment& fragment, NodeId node) {
-            const auto it = std::lower_bound(fragment.vertex_index.begin(), fragment.vertex_index.end(), std::make_pair(node.forward(), 0u));
-            return it != fragment.vertex_index.end() && it->first.node() == node;
-        };
-        for (const size_t i : moved_here) {
-            const Fragment& fragment = fragments_[i];
-            const uint8_t from = static_cast<uint8_t>(3 - fragment.hap);
-            const uint32_t from_id = SN_id_or_add_(fragment.sample + ".hap" + std::to_string(from)), to_id = SN_id_or_add_(fragment.sample + ".hap" + std::to_string(fragment.hap));
-            for (Vertex vertex : fragment.vertices) {
-                std::vector<uint32_t>& ids = nodes_[vertex.node()].sample_ids;
-                if (std::none_of(fragments_.begin() + first, fragments_.begin() + last, [&](const Fragment& other) { return other.hap == from && walks(other, vertex.node()); })) std::erase(ids, from_id);
-                const auto pos = std::lower_bound(ids.begin(), ids.end(), to_id);
-                if (pos == ids.end() || *pos != to_id) ids.insert(pos, to_id);
-            }
-        }
+        retag_moved_contigs_(first, last, moved_here);
         misplaced += moved_here.size();
     }
 
@@ -737,6 +728,48 @@ void GfaGapfill::move_misplaced_contigs_() {
     log_stream() << "  - Duplicate copies removed: " << removed << '\n';
     log_stream() << "  - Duplicate copies trimmed: " << trimmed << '\n';
     log_stream() << "  - Contigs moved onto the other haplotype: " << misplaced << "\n\n";
+}
+
+// Puts a contig on the other haplotype: a misassembled end keeps its name but the haplotype, a contig moved back takes its original name again, any other becomes h<hap>mv
+void GfaGapfill::move_contig_(Fragment& fragment, uint8_t to) {
+    GfaPath& path = paths_[fragment.path_id];
+    std::string name, sample;
+    uint8_t original_hap = 0;
+    if (fragment.relocation >= 0) {  // h<hap>ms numbers are unique over both haplotypes
+        name = path.name;
+        name[fragment.sample.size() + 2] = static_cast<char>('0' + to);
+        misassembly_index_.emplace(name, fragment.relocation);
+        relocations_[fragment.relocation].relocated_contig = name;
+    } else if (parse_path_name_(path.contig, sample, original_hap) && original_hap == to) {
+        name = path.contig;
+    } else {
+        name = fragment.sample + ".h" + std::to_string(to) + "mv" + path.name.substr(fragment.sample.size() + 5);
+    }
+    moved_names_.emplace(path.name, name);
+    if (name == path.contig) path.contig.clear();
+    else if (path.contig.empty()) path.contig = path.name;
+    path.name = name;
+    path.sample = fragment.sample + ".hap" + std::to_string(to);
+    fragment.hap = to;
+}
+
+// Retags the contigs moved within fragments_ [first, last): SN of their new haplotype added, of the old one dropped where no contig left on it walks the node
+void GfaGapfill::retag_moved_contigs_(size_t first, size_t last, const std::vector<size_t>& moved) {
+    const auto walks = [](const Fragment& fragment, NodeId node) {
+        const auto it = std::lower_bound(fragment.vertex_index.begin(), fragment.vertex_index.end(), std::make_pair(node.forward(), 0u));
+        return it != fragment.vertex_index.end() && it->first.node() == node;
+    };
+    for (const size_t i : moved) {
+        const Fragment& fragment = fragments_[i];
+        const uint8_t from = static_cast<uint8_t>(3 - fragment.hap);
+        const uint32_t from_id = SN_id_or_add_(fragment.sample + ".hap" + std::to_string(from)), to_id = SN_id_or_add_(fragment.sample + ".hap" + std::to_string(fragment.hap));
+        for (Vertex vertex : fragment.vertices) {
+            std::vector<uint32_t>& ids = nodes_[vertex.node()].sample_ids;
+            if (std::none_of(fragments_.begin() + first, fragments_.begin() + last, [&](const Fragment& other) { return other.hap == from && walks(other, vertex.node()); })) std::erase(ids, from_id);
+            const auto pos = std::lower_bound(ids.begin(), ids.end(), to_id);
+            if (pos == ids.end() || *pos != to_id) ids.insert(pos, to_id);
+        }
+    }
 }
 
 // Removes the shorter of two moved-haplotype contigs when it lies inside the longer one, or trims it where they overlap end to end (on a male's chrX or chrY, also where the longer one runs on past the overlap, by less than the shorter one does)
@@ -1260,9 +1293,7 @@ void GfaGapfill::lay_contigs_by_shared_nodes_(std::vector<LayoutContig>& contigs
 
 
 // ================================================= Shared-node candidate evidence =================================================
-std::vector<GfaGapfill::Candidate> GfaGapfill::build_candidates_(
-    bool include_long_gaps
-) const {
+std::vector<GfaGapfill::Candidate> GfaGapfill::build_candidates_() const {
     // ------------------------------------------------ Group contigs by sample ------------------------------------------------
     std::map<std::string, std::vector<uint32_t>> fragments_by_sample;  // the targets: a co-assembly only bridges
     for (uint32_t i = 0; i < fragments_.size(); ++i) {
@@ -1378,7 +1409,7 @@ std::vector<GfaGapfill::Candidate> GfaGapfill::build_candidates_(
     for (size_t sample_id = 0; sample_id < sample_groups.size(); ++sample_id) {
         futures.emplace_back(pool.submit([&, sample_id] {
             CandidateBatch batch = build_sample_candidates_(
-                sample_groups[sample_id], overlaps, include_long_gaps
+                sample_groups[sample_id], overlaps
             );
             progress.hit();
             return batch;
@@ -1386,7 +1417,7 @@ std::vector<GfaGapfill::Candidate> GfaGapfill::build_candidates_(
     }
 
     // ------------------------------------------------ Merge sample results ------------------------------------------------
-    std::vector<Candidate> candidates, phase_edges;
+    std::vector<Candidate> candidates;
     std::vector<CandidateBatch> results(futures.size());
     for (size_t i = 0; i < futures.size(); ++i) {
         results[i] = futures[i].get();
@@ -1400,40 +1431,22 @@ std::vector<GfaGapfill::Candidate> GfaGapfill::build_candidates_(
         GfaGapfillDebugger::search(
             sample, sample_groups[i].size(), batch.tested, batch.low_support,
             batch.wrong_group, batch.anchor_failed,
-            batch.candidates.size() + batch.phase_edges.size()
+            batch.candidates.size()
         );
         candidates.insert(
             candidates.end(),
             std::make_move_iterator(batch.candidates.begin()),
             std::make_move_iterator(batch.candidates.end())
         );
-        phase_edges.insert(
-            phase_edges.end(),
-            std::make_move_iterator(batch.phase_edges.begin()),
-            std::make_move_iterator(batch.phase_edges.end())
-        );
     }
 
-    // Misassembly detection inspects every valid spanning connection. Formal
-    // gap filling uses cross-haplotype edges only as assignment evidence.
-    if (include_long_gaps) {
-        candidates.insert(
-            candidates.end(),
-            std::make_move_iterator(phase_edges.begin()),
-            std::make_move_iterator(phase_edges.end())
-        );
-    } else {
-        group_part_phase_candidates_(candidates, phase_edges);
-    }
-
-    log_stream() << "  - Possible gap fills: " << candidates.size() << "\n\n";
+    log_stream() << "  - Possible gap fills: " << std::count_if(candidates.begin(), candidates.end(), [](const Candidate& candidate) { return !candidate.scaffold && candidate.status != Candidate::LOW_PHASE; }) << "\n\n";
     return candidates;
 }
 
 GfaGapfill::CandidateBatch GfaGapfill::build_sample_candidates_(
     const std::vector<uint32_t>& sample_fragments,
-    const OverlapIndex& overlaps,
-    bool include_long_gaps
+    const OverlapIndex& overlaps
 ) const {
     // ------------------------------------------------ Prepare sample search ------------------------------------------------
     CandidateBatch batch;
@@ -1444,6 +1457,7 @@ GfaGapfill::CandidateBatch GfaGapfill::build_sample_candidates_(
         const Fragment& left = fragments_[left_id];
         if (left.length < params_.min_contig) continue;
         const bool target_part_phase = part_phase_.count(left.sample);
+        const size_t first_candidate = batch.candidates.size();
 
         // ------------------------------------------------ Find bridge and right contigs ------------------------------------------------
         // Keep all bridge paths for each right contig.
@@ -1460,9 +1474,7 @@ GfaGapfill::CandidateBatch GfaGapfill::build_sample_candidates_(
             if (bridge.sample == left.sample) continue;
             const bool coassembled = is_coassembly_sample(bridge.sample);  // a co-assembled contig may bridge a gap of any size
 
-            /**************************** may have bugs ********************************/
-            if (target_part_phase && !part_phase_.count(bridge.sample)) continue;  // Skip non-part-phase bridges if the left contig is part-phase
-            /**************************** may have bugs ********************************/
+            if (target_part_phase && !part_phase_.count(bridge.sample)) continue;  // a --part_phase gap takes only another --part_phase sample's contig, phased along its length
             if (left.trio_parent && bridge.trio_parent != left.trio_parent) continue;
 
             // The left side must share enough nodes with the bridge.
@@ -1482,7 +1494,7 @@ GfaGapfill::CandidateBatch GfaGapfill::build_sample_candidates_(
 
                 // Left and right must belong to the same target path group.
                 if (right_id == left_id || right.sample != left.sample || right.component != left.component ||
-                    !ordered_pair_(left, right, include_long_gaps || coassembled)) {
+                    !ordered_pair_(left, right, coassembled)) {
                     ++batch.wrong_group;
                     continue;
                 }
@@ -1490,15 +1502,13 @@ GfaGapfill::CandidateBatch GfaGapfill::build_sample_candidates_(
                     ++batch.wrong_group;
                     continue;
                 }
-                if (right.hap == left.hap && skips_backbone_(left_id, right_id)) {
+                if (skips_backbone_(left_id, right_id, {})) {
                     ++batch.wrong_group;
                     continue;
                 }
 
                 // The bridge must cover the left-to-right layout range.
-                const int64_t left_end = left.layout_start + static_cast<int64_t>(left.length);
-                const int64_t bridge_end = bridge.layout_start + static_cast<int64_t>(bridge.length);
-                if (bridge.layout_start > left_end || bridge_end < right.layout_start) {
+                if (bridge.layout_start > left.layout_end() || bridge.layout_end() < right.layout_start) {
                     ++batch.wrong_group;
                     continue;
                 }
@@ -1519,7 +1529,7 @@ GfaGapfill::CandidateBatch GfaGapfill::build_sample_candidates_(
                 candidate.right = right_id;
                 candidate.bridge = bridge_id;
                 candidate.coassembled = coassembled;
-                const int64_t target_gap = right.layout_start - left_end;
+                const int64_t target_gap = right.layout_start - left.layout_end();
                 candidate.target_overlaps = target_gap < 0;
                 candidate.target_distance = static_cast<uint64_t>(target_gap < 0 ? -target_gap : target_gap);
                 candidate.left_shared = left_support.shared_bp;
@@ -1531,8 +1541,9 @@ GfaGapfill::CandidateBatch GfaGapfill::build_sample_candidates_(
                 }
                 // 2025-09-21 (v0.1.3-r34)
                 const uint64_t fill_bp = candidate.right_boundary.bridge_cut_bp - candidate.left_boundary.bridge_cut_bp;
-                candidate.over_limits = left.length - candidate.left_boundary.target_cut_bp > params_.max_discard || candidate.right_boundary.target_cut_bp > params_.max_discard ||
-                                        (!include_long_gaps && !coassembled && fill_bp > params_.max_gap);
+                const bool over_gap = !coassembled && fill_bp > params_.max_gap;
+                candidate.over_limits = left.length - candidate.left_boundary.target_cut_bp > params_.max_discard || candidate.right_boundary.target_cut_bp > params_.max_discard || over_gap;
+                candidate.scaffold = params_.scaffold_n > 0 && !target_part_phase && candidate.over_limits && !over_gap;  // a scaffold join where its pair allows one
                 batch.wrong_group += candidate.over_limits;
                 evidence_by_right[right_id].push_back(candidate);
             }
@@ -1547,8 +1558,7 @@ GfaGapfill::CandidateBatch GfaGapfill::build_sample_candidates_(
             });
 
             // check if the left and right contigs are spanned by a homologous contig in this sample
-            const bool homolog_span = fragments_[item.first].hap == left.hap &&
-                homolog_spans_(left_id, item.first, overlaps);
+            const bool homolog_span = homolog_spans_(left_id, item.first, overlaps);
 
             // Keep the strongest spanning contig for each bridge haplotype.
             std::map<std::string, std::array<size_t, 2>> best_phase;
@@ -1595,73 +1605,124 @@ GfaGapfill::CandidateBatch GfaGapfill::build_sample_candidates_(
                 }
             }
 
-            // ------------------------------------------------ Keep the required spanning evidence ------------------------------------------------
+            // ------------------------------------------------ Keep the required spanning evidence and the scaffold joins ------------------------------------------------
+            const bool pair_scaffold = !overlaps[left_id].count(item.first) && std::none_of(item.second.begin(), item.second.end(), [&](const Candidate& candidate) {  // no bridge fills the gap, none shows the two contigs overlap
+                return !candidate.over_limits || candidate.target_overlaps ||
+                    candidate.right_boundary.bridge_cut_bp - candidate.left_boundary.bridge_cut_bp < left.length - candidate.left_boundary.target_cut_bp + candidate.right_boundary.target_cut_bp;
+            });
             for (Candidate& candidate : item.second) {
                 candidate.homolog_span = homolog_span;
+                candidate.scaffold = candidate.scaffold && pair_scaffold;
+                if (!candidate.scaffold) continue;
+                candidate.left_boundary.target_pos = static_cast<uint32_t>(left.vertices.size() - 1);  // both contigs stay whole
+                candidate.left_boundary.target_cut_bp = left.length;
+                candidate.right_boundary.target_pos = 0;
+                candidate.right_boundary.target_cut_bp = 0;
             }
-            std::erase_if(item.second, [](const Candidate& candidate) { return candidate.over_limits; });
+            // ------------------------------------------------ --part_phase: the phase-site share of each bridge at its weaker end, also over the limits ------------------------------------------------
+            const bool haploid = male_samples_.count(left.sample) && left.sexchr != 0 && left.sexchr == fragments_[item.first].sexchr;  // a male's chrX or chrY: one haplotype, phase_prob 1
+            const bool phase_checked = target_part_phase && !haploid;
+            const size_t guides = phase_checked ? count_phase_guides_(left_id, item.first, item.second, overlaps, boundary) : 0;
+            std::erase_if(item.second, [](const Candidate& candidate) { return candidate.over_limits && !candidate.scaffold; });
 
-            if (target_part_phase) {
-                // Reciprocal target connections must be supported by the two
-                // phased haplotypes of one donor sample. Keep one bridge for
-                // each donor haplotype until those pairs are formed.
-                std::map<std::pair<std::string, uint8_t>, size_t> best;
-                for (size_t i = 0; i < item.second.size(); ++i) {
-                    const Fragment& bridge = fragments_[item.second[i].bridge];
-                    if (bridge.hap == 0 || bridge.hap > 2) continue;
-                    const auto key = std::make_pair(bridge.sample, bridge.hap);
-                    const auto found = best.find(key);
-                    if (found == best.end() || candidate_better_(item.second[i], item.second[found->second])) {
-                        best[key] = i;
-                    }
-                }
-                for (const auto& selected : best) {
-                    Candidate candidate = std::move(item.second[selected.second]);
-                    if (fragments_[candidate.left].hap == fragments_[candidate.right].hap) {
-                        batch.candidates.push_back(std::move(candidate));
-                    } else {
-                        batch.phase_edges.push_back(std::move(candidate));
-                    }
-                }
-            } else {
-                // The best bridge, and the best co-assembled one in case the walk of a sample bridge fails
-                std::array<size_t, 2> best{SIZE_MAX, SIZE_MAX};
-                for (size_t i = 0; i < item.second.size(); ++i) {
-                    size_t& kept = best[item.second[i].coassembled];
-                    if (kept == SIZE_MAX || candidate_better_(item.second[i], item.second[kept])) kept = i;
-                }
-                for (const size_t i : best) {
-                    if (i != SIZE_MAX) batch.candidates.push_back(std::move(item.second[i]));
-                }
+            // The best bridge, and the best co-assembled one in case the walk of a sample bridge fails; --part_phase: one passing --phase_prob first
+            const auto better = [&](const Candidate& a, const Candidate& b) {  // phase_prob is 1 where not counted
+                const bool a_passes = a.phase_prob >= params_.phase_prob, b_passes = b.phase_prob >= params_.phase_prob;
+                return a_passes != b_passes ? a_passes : candidate_better_(a, b);
+            };
+            std::array<size_t, 2> best{SIZE_MAX, SIZE_MAX};
+            for (size_t i = 0; i < item.second.size(); ++i) {
+                size_t& kept = best[item.second[i].coassembled];
+                if (kept == SIZE_MAX || better(item.second[i], item.second[kept])) kept = i;
             }
+            for (const size_t i : best) {
+                if (i == SIZE_MAX) continue;
+                Candidate& candidate = item.second[i];
+                if (phase_checked && (candidate.phase_prob < params_.phase_prob || guides < params_.phase_guides)) candidate.status = Candidate::LOW_PHASE;
+                batch.candidates.push_back(std::move(candidate));
+            }
+        }
+
+        // ------------------------------------------------ --part_phase: no join past a contig the left one may join ------------------------------------------------
+        if (target_part_phase) {
+            std::vector<uint32_t> joinable;  // the right contigs not LOW_PHASE, ascending as evidence_by_right
+            for (size_t i = first_candidate; i < batch.candidates.size(); ++i) {
+                if (batch.candidates[i].status != Candidate::LOW_PHASE) joinable.push_back(batch.candidates[i].right);
+            }
+            batch.candidates.erase(std::remove_if(batch.candidates.begin() + first_candidate, batch.candidates.end(), [&](const Candidate& candidate) {
+                return skips_backbone_(left_id, candidate.right, joinable);
+            }), batch.candidates.end());
         }
     }
     return batch;
 }
 
+// --part_phase: the phase sites and the phase_prob of each bridge of a contig pair; returns how many samples have a bridge that passes --phase_prob
+size_t GfaGapfill::count_phase_guides_(
+    uint32_t left_id,
+    uint32_t right_id,
+    std::vector<Candidate>& candidates,
+    const OverlapIndex& overlaps,
+    const GfaGapfillBoundary& boundary
+) const {
+    const Fragment& left = fragments_[left_id];
+    const auto others = [&](uint32_t contig, const std::string& sample, uint32_t except) {  // the other contigs of a sample over a contig, of at least --min_contig
+        std::vector<uint32_t> ids;
+        for (const auto& [id, overlap] : overlaps[contig]) {
+            if (id != except && fragments_[id].sample == sample && fragments_[id].length >= params_.min_contig) ids.push_back(id);
+        }
+        return ids;
+    };
+    const std::vector<uint32_t> left_others = others(left_id, left.sample, right_id), right_others = others(right_id, left.sample, left_id);
+    std::set<std::string> guides;  // samples with a bridge that passes --phase_prob
+    for (Candidate& candidate : candidates) {
+        const std::string& bridge_sample = fragments_[candidate.bridge].sample;
+        GfaGapfillBoundary::PhaseSupport& left_phase = candidate.left_boundary.phase;
+        GfaGapfillBoundary::PhaseSupport& right_phase = candidate.right_boundary.phase;
+        boundary.count_phase_sites(left_id, candidate.left_boundary.target_pos, candidate.bridge, overlaps[left_id].at(candidate.bridge).a_begin, left_others, others(left_id, bridge_sample, candidate.bridge), true, left_phase);
+        boundary.count_phase_sites(right_id, candidate.right_boundary.target_pos, candidate.bridge, overlaps[right_id].at(candidate.bridge).a_end, right_others, others(right_id, bridge_sample, candidate.bridge), false, right_phase);
+        candidate.phase_prob = std::min(left_phase.share(), right_phase.share());
+        if (candidate.phase_prob >= params_.phase_prob) guides.insert(bridge_sample);
+        GfaGapfillDebugger::phase_sites(paths_[left.path_id].name, paths_[fragments_[right_id].path_id].name, paths_[fragments_[candidate.bridge].path_id].name, left_phase.same_sites, left_phase.opposite_sites, left_phase.sites_bp, right_phase.same_sites, right_phase.opposite_sites, right_phase.sites_bp, candidate.phase_prob);
+    }
+    return guides.size();
+}
+
+// --part_phase: the phase_prob of a join as the tsv shows it, cut, not rounded, to 2 decimals; "." where no phase site was counted (other samples, a male's chrX or chrY)
+std::string GfaGapfill::format_phase_prob_(const Candidate& candidate) {
+    const GfaGapfillBoundary::PhaseSupport& left = candidate.left_boundary.phase;
+    const GfaGapfillBoundary::PhaseSupport& right = candidate.right_boundary.phase;
+    if (left.sites() == 0 && right.sites() == 0) return ".";
+    const auto hundredths = [](const GfaGapfillBoundary::PhaseSupport& phase) { return phase.sites() == 0 ? uint64_t{0} : uint64_t{phase.same_sites} * 100 / phase.sites(); };
+    const uint64_t weaker = std::min(hundredths(left), hundredths(right));
+    std::ostringstream out;
+    out << weaker / 100 << '.' << std::setw(2) << std::setfill('0') << weaker % 100;
+    return out.str();
+}
+
 bool GfaGapfill::ordered_pair_(
     const Fragment& left,
     const Fragment& right,
-    bool include_long_gaps
+    bool any_gap
 ) const {
     if (left.sample != right.sample || left.component != right.component || left.length < params_.min_contig || right.length < params_.min_contig) return false;
     if (left.layout_start > right.layout_start) return false;
-    const int64_t left_end = left.layout_start + static_cast<int64_t>(left.length);
-    const int64_t right_end = right.layout_start + static_cast<int64_t>(right.length);
+    const int64_t left_end = left.layout_end();
     if (right.layout_start >= left_end) {
-        return include_long_gaps || static_cast<uint64_t>(right.layout_start - left_end) <= params_.max_gap;
+        return any_gap || static_cast<uint64_t>(right.layout_start - left_end) <= params_.max_gap;
     }
-    const uint64_t overlap = static_cast<uint64_t>(std::min(left_end, right_end) - right.layout_start);
+    const uint64_t overlap = static_cast<uint64_t>(std::min(left_end, right.layout_end()) - right.layout_start);
     const double fraction = static_cast<double>(overlap) / std::min(left.length, right.length);
     return fraction <= params_.max_overlap;
 }
 
-bool GfaGapfill::skips_backbone_(uint32_t left_id, uint32_t right_id) const {
+// Whether a contig of the sample in the open gap must be joined first: one of the haplotype both contigs have, or one in joinable (ascending: the --part_phase contigs the left one may join)
+bool GfaGapfill::skips_backbone_(uint32_t left_id, uint32_t right_id, const std::vector<uint32_t>& joinable) const {
     const Fragment& left = fragments_[left_id];
     const Fragment& right = fragments_[right_id];
     if (left.hap < 1 || left.hap > 2) return false;
 
-    const int64_t gap_begin = left.layout_start + static_cast<int64_t>(left.length);
+    const int64_t gap_begin = left.layout_end();
     const int64_t gap_end = right.layout_start;
     if (gap_begin >= gap_end) return false;
 
@@ -1673,11 +1734,9 @@ bool GfaGapfill::skips_backbone_(uint32_t left_id, uint32_t right_id) const {
     for (uint32_t id = begin; id < end; ++id) {
         const Fragment& middle = fragments_[id];
         if (middle.sample != left.sample || middle.component != left.component ||
-            middle.hap != left.hap || middle.length < params_.min_contig ||
-            !middle.eligible || middle.redundant) continue;
-        const int64_t middle_begin = middle.layout_start;
-        const int64_t middle_end = middle_begin + static_cast<int64_t>(middle.length);
-        if (std::max(gap_begin, middle_begin) < std::min(gap_end, middle_end)) return true;
+            middle.length < params_.min_contig || !middle.eligible || middle.redundant) continue;
+        if ((middle.hap != left.hap || right.hap != left.hap) && !std::binary_search(joinable.begin(), joinable.end(), id)) continue;
+        if (std::max(gap_begin, middle.layout_start) < std::min(gap_end, middle.layout_end())) return true;
     }
     return false;
 }
@@ -1720,7 +1779,7 @@ bool GfaGapfill::homolog_spans_(
     for (const auto& item : overlaps[left_id]) {
         const uint32_t bridge_id = item.first;
         const Fragment& bridge = fragments_[bridge_id];
-        if (bridge.sample != left.sample || bridge.hap == left.hap || bridge.component != left.component) continue;
+        if (bridge.sample != left.sample || (part_phase_.count(left.sample) ? bridge_id == right_id : bridge.hap == left.hap) || bridge.component != left.component) continue;  // --part_phase: any other contig of the sample
 
         const auto right_it = overlaps[bridge_id].find(right_id);
         if (right_it == overlaps[bridge_id].end()) continue;
@@ -1728,9 +1787,7 @@ bool GfaGapfill::homolog_spans_(
         const OverlapSupport right_support = overlap_support_(bridge, right, right_it->second);
         if (left_support.shared_bp < params_.min_shared || right_support.shared_bp < params_.min_shared || left_support.similarity < params_.span_sim || right_support.similarity < params_.span_sim) continue;
 
-        const int64_t left_end = left.layout_start + static_cast<int64_t>(left.length);
-        const int64_t bridge_end = bridge.layout_start + static_cast<int64_t>(bridge.length);
-        if (bridge.layout_start > left_end || bridge_end < right.layout_start) continue;
+        if (bridge.layout_start > left.layout_end() || bridge.layout_end() < right.layout_start) continue;
         if (!boundary.spans(left_id, right_id, bridge_id)) continue;
         return true;
     }
@@ -1744,265 +1801,29 @@ double GfaGapfill::raw_phase_score_(const Candidate& candidate) {
     return -1.0;
 }
 
-void GfaGapfill::group_part_phase_candidates_(
-    std::vector<Candidate>& candidates,
-    const std::vector<Candidate>& phase_edges
-) const {
-    // ------------------------------------------------ Collect haplotype-internal gaps ------------------------------------------------
-    struct Gap {
-        uint32_t left{UINT32_MAX}, right{UINT32_MAX};
-        uint8_t hap{0};
-        int64_t begin{0}, end{0};
-        bool homolog_span{false};
-        std::vector<size_t> edges;
-    };
-    std::vector<Gap> gaps;
-    std::map<std::pair<uint32_t, uint32_t>, size_t> gap_by_ends;
-    std::map<std::pair<uint32_t, uint32_t>, std::vector<size_t>> direct_by_ends;
-    std::map<std::pair<uint32_t, uint32_t>, std::vector<size_t>> cross_by_ends;
-    std::map<std::pair<std::string, uint32_t>, std::vector<size_t>> gaps_by_component;
-
-    for (size_t id = 0; id < candidates.size(); ++id) {
-        const Candidate& candidate = candidates[id];
-        const Fragment& left = fragments_[candidate.left];
-        const Fragment& right = fragments_[candidate.right];
-        if (!part_phase_.count(left.sample) || left.hap != right.hap ||
-            left.hap < 1 || left.hap > 2) continue;
-        const uint64_t bridge_bp = candidate.right_boundary.bridge_cut_bp -
-            candidate.left_boundary.bridge_cut_bp;
-        if ((!candidate.target_overlaps && candidate.target_distance > params_.max_gap) ||
-            bridge_bp > params_.max_gap) continue;
-
-        const auto key = std::make_pair(candidate.left, candidate.right);
-        direct_by_ends[key].push_back(id);
-        auto found = gap_by_ends.find(key);
-        if (found == gap_by_ends.end()) {
-            const int64_t left_end = left.layout_start + static_cast<int64_t>(left.length);
-            const int64_t right_begin = right.layout_start;
-            const size_t gap_id = gaps.size();
-            gaps.push_back({
-                candidate.left, candidate.right, left.hap,
-                std::min(left_end, right_begin), std::max(left_end, right_begin),
-                candidate.homolog_span, {id}
-            });
-            gap_by_ends.emplace(key, gap_id);
-            gaps_by_component[{left.sample, left.component}].push_back(gap_id);
-        } else {
-            Gap& gap = gaps[found->second];
-            gap.homolog_span = gap.homolog_span || candidate.homolog_span;
-            gap.edges.push_back(id);
-        }
-    }
-    for (size_t id = 0; id < phase_edges.size(); ++id) {
-        cross_by_ends[{phase_edges[id].left, phase_edges[id].right}].push_back(id);
-    }
-    if (gaps.empty()) return;
-
-    // ------------------------------------------------ Form overlapping diploid loci ------------------------------------------------
-    struct GapPair {
-        size_t hap1{SIZE_MAX}, hap2{SIZE_MAX};
-        uint32_t locus{UINT32_MAX};
-    };
-    std::vector<size_t> parent(gaps.size());
-    std::iota(parent.begin(), parent.end(), 0);
-    const auto root = [&](size_t id) {
-        while (parent[id] != id) {
-            parent[id] = parent[parent[id]];
-            id = parent[id];
-        }
-        return id;
-    };
-    const auto join = [&](size_t a, size_t b) {
-        a = root(a);
-        b = root(b);
-        if (a != b) parent[b] = a;
-    };
-    std::vector<uint8_t> paired(gaps.size(), 0);
-    for (auto& group : gaps_by_component) {
-        std::vector<size_t>& ids = group.second;
-        std::sort(ids.begin(), ids.end(), [&](size_t a, size_t b) {
-            return std::tie(gaps[a].begin, gaps[a].end, gaps[a].hap, a) <
-                std::tie(gaps[b].begin, gaps[b].end, gaps[b].hap, b);
-        });
-        for (size_t i = 0; i < ids.size(); ++i) {
-            const Gap& first = gaps[ids[i]];
-            if (first.homolog_span) continue;
-            for (size_t j = i + 1; j < ids.size() && gaps[ids[j]].begin < first.end; ++j) {
-                const Gap& second = gaps[ids[j]];
-                if (second.homolog_span || first.hap == second.hap ||
-                    std::max(first.begin, second.begin) >= std::min(first.end, second.end)) continue;
-
-                std::array<uint32_t, 4> ends{first.left, first.right, second.left, second.right};
-                std::sort(ends.begin(), ends.end());
-                if (std::adjacent_find(ends.begin(), ends.end()) != ends.end()) continue;
-
-                join(ids[i], ids[j]);
-                paired[ids[i]] = paired[ids[j]] = 1;
-            }
-        }
-    }
-
-    // A simple two-gap locus has one unambiguous diploid decision. If several
-    // gaps overlap transitively, keep their same-haplotype candidates instead
-    // of discarding valid connections or guessing a larger matching.
-    std::map<size_t, std::vector<size_t>> gaps_by_locus;
-    for (size_t id = 0; id < gaps.size(); ++id) {
-        if (paired[id]) gaps_by_locus[root(id)].push_back(id);
-    }
-    std::vector<GapPair> gap_pairs;
-    uint32_t next_locus = 0;
-    for (const auto& item : gaps_by_locus) {
-        if (item.second.size() != 2) continue;
-        const Gap& first = gaps[item.second[0]];
-        const Gap& second = gaps[item.second[1]];
-        if (first.hap == second.hap) continue;
-        gap_pairs.push_back({
-            first.hap == 1 ? item.second[0] : item.second[1],
-            first.hap == 2 ? item.second[0] : item.second[1],
-            next_locus++
-        });
-    }
-    if (gap_pairs.empty()) return;
-
-    // ------------------------------------------------ Enumerate straight and crossed assignments ------------------------------------------------
-    struct PairOption {
-        Candidate first, second;
-        uint32_t locus{UINT32_MAX};
-        uint32_t phase_evidence{0};
-        double phase{0.5}, relative_phase{0.0};
-        uint64_t shared{0}, distance{0};
-        bool crossed{false};
-    };
-    std::vector<PairOption> options;
-    std::vector<uint8_t> in_locus(candidates.size(), 0);
-
-    const auto add_options = [&](
-        const std::vector<Candidate>& source,
-        const std::vector<size_t>* first_ids,
-        const std::vector<size_t>* second_ids,
-        uint32_t locus,
-        uint64_t distance,
-        bool crossed
-    ) {
-        if (first_ids == nullptr || second_ids == nullptr) return;
-        for (size_t first_id : *first_ids) {
-            const Candidate& first = source[first_id];
-            const Fragment& first_bridge = fragments_[first.bridge];
-            for (size_t second_id : *second_ids) {
-                const Candidate& second = source[second_id];
-                const Fragment& second_bridge = fragments_[second.bridge];
-                if (first_bridge.sample != second_bridge.sample ||
-                    first_bridge.hap < 1 || first_bridge.hap > 2 ||
-                    second_bridge.hap < 1 || second_bridge.hap > 2 ||
-                    first_bridge.hap == second_bridge.hap) continue;
-
-                const double similarities[4] = {
-                    first.left_boundary.phase.similarity,
-                    first.right_boundary.phase.similarity,
-                    second.left_boundary.phase.similarity,
-                    second.right_boundary.phase.similarity
-                };
-                uint32_t evidence = 0;
-                double phase = 0.0;
-                for (double similarity : similarities) {
-                    if (similarity < 0.0) continue;
-                    phase += similarity;
-                    ++evidence;
-                }
-                options.push_back({
-                    first, second, locus, evidence,
-                    evidence ? phase / evidence : 0.5,
-                    std::sqrt(first.phase_score * second.phase_score),
-                    first.left_shared + first.right_shared + second.left_shared + second.right_shared,
-                    distance, crossed
-                });
-            }
-        }
-    };
-    const auto edge_ids = [](const auto& index, uint32_t left, uint32_t right) {
-        const auto found = index.find({left, right});
-        return found == index.end() ? nullptr : &found->second;
-    };
-
-    for (const GapPair& pair : gap_pairs) {
-        const Gap& hap1 = gaps[pair.hap1];
-        const Gap& hap2 = gaps[pair.hap2];
-        const uint64_t distance = static_cast<uint64_t>(
-            std::llabs(hap1.begin - hap2.begin) + std::llabs(hap1.end - hap2.end)
-        );
-
-        const size_t option_begin = options.size();
-        add_options(
-            candidates,
-            edge_ids(direct_by_ends, hap1.left, hap1.right),
-            edge_ids(direct_by_ends, hap2.left, hap2.right),
-            pair.locus, distance, false
-        );
-        add_options(
-            phase_edges,
-            edge_ids(cross_by_ends, hap1.left, hap2.right),
-            edge_ids(cross_by_ends, hap2.left, hap1.right),
-            pair.locus, distance, true
-        );
-        if (options.size() != option_begin) {
-            for (size_t id : hap1.edges) in_locus[id] = 1;
-            for (size_t id : hap2.edges) in_locus[id] = 1;
-        }
-    }
-
-    // More observed boundaries are stronger than neutral missing values. The
-    // phase similarity then chooses straight versus crossed assignments.
-    std::sort(options.begin(), options.end(), [](const PairOption& a, const PairOption& b) {
-        if (a.locus != b.locus) return a.locus < b.locus;
-        if (a.phase_evidence != b.phase_evidence) return a.phase_evidence > b.phase_evidence;
-        if (a.phase != b.phase) return a.phase > b.phase;
-        if (a.relative_phase != b.relative_phase) return a.relative_phase > b.relative_phase;
-        if (a.shared != b.shared) return a.shared > b.shared;
-        if (a.crossed != b.crossed) return !a.crossed;
-        if (a.distance != b.distance) return a.distance < b.distance;
-        return std::tie(a.first.left, a.first.right, a.first.bridge,
-                        a.second.left, a.second.right, a.second.bridge) <
-            std::tie(b.first.left, b.first.right, b.first.bridge,
-                     b.second.left, b.second.right, b.second.bridge);
-    });
-
-    // ------------------------------------------------ Replace locus edges with atomic alternatives ------------------------------------------------
-    std::vector<Candidate> grouped;
-    grouped.reserve(candidates.size() + 2 * options.size());
-    for (size_t id = 0; id < candidates.size(); ++id) {
-        if (!in_locus[id]) grouped.push_back(std::move(candidates[id]));
-    }
-    uint32_t next_group = 0;
-    for (PairOption& option : options) {
-        option.first.phase_group = next_group;
-        option.second.phase_group = next_group++;
-        option.first.phase_locus = option.locus;
-        option.second.phase_locus = option.locus;
-        grouped.push_back(std::move(option.first));
-        grouped.push_back(std::move(option.second));
-    }
-    candidates.swap(grouped);
-}
-
 
 // ================================================= Candidate selection =================================================
+// The chosen gap fills with their walks, chosen again without those that found none; the chosen scaffold joins go to scaffold_joins_
 std::vector<GfaGapfill::Candidate> GfaGapfill::select_and_walk_(
     std::vector<Candidate>& candidates
 ) {
     // Candidate indexes stay stable throughout selection and graph walking.
-    std::vector<size_t> selected_ids;
+    std::vector<size_t> fill_ids, scaffold_ids;
     size_t failed = 0;
     do {
-        selected_ids = select_candidates_(candidates);
-        failed = resolve_fill_paths_(candidates, selected_ids);
+        fill_ids.clear();
+        scaffold_ids.clear();
+        for (size_t id : select_candidates_(candidates)) (candidates[id].scaffold ? scaffold_ids : fill_ids).push_back(id);
+        failed = resolve_fill_paths_(candidates, fill_ids);
         if (failed) {
             log_stream() << "Choosing the gap fills again without the " << failed << " that found no walk ...\n\n";
         }
     } while (failed);
 
+    for (size_t id : scaffold_ids) scaffold_joins_.emplace(candidates[id].left, candidates[id]);
     std::vector<Candidate> selected;
-    selected.reserve(selected_ids.size());
-    for (size_t id : selected_ids) selected.push_back(candidates[id]);
+    selected.reserve(fill_ids.size());
+    for (size_t id : fill_ids) selected.push_back(candidates[id]);
     return selected;
 }
 
@@ -2011,131 +1832,26 @@ std::vector<size_t> GfaGapfill::select_candidates_(
 ) {
     log_stream() << "Choosing the best fill for each gap ...\n";
 
-    struct Unit {
-        size_t first{SIZE_MAX};
-        size_t second{SIZE_MAX};
-    };
-    std::vector<Unit> units;
-    std::map<uint32_t, std::vector<size_t>> pairs;
+    std::vector<size_t> pending;
     for (size_t id = 0; id < candidates.size(); ++id) {
         Candidate& candidate = candidates[id];
-        candidate.walk_hap = 0;
-        const bool crossover = candidate.left_boundary.bridge_pos == candidate.right_boundary.bridge_pos;
-        candidate.right_boundary.target_cut_bp = fragments_[candidate.right].path_bp[
-            candidate.right_boundary.target_pos + static_cast<uint32_t>(crossover)
-        ];
         candidate.fill.reset();
-        if (candidate.status != Candidate::NO_PATH && candidate.status != Candidate::PAIR_CONFLICT) {
+        if (candidate.status != Candidate::NO_PATH && candidate.status != Candidate::LOW_PHASE) {
             candidate.status = Candidate::PENDING;
         }
-        if (candidate.status != Candidate::PENDING) continue;
-        if (candidate.phase_group == UINT32_MAX) {
-            units.push_back({id, SIZE_MAX});
-            continue;
-        }
-        pairs[candidate.phase_group].push_back(id);
-    }
-    for (auto& item : pairs) {
-        if (item.second.size() == 2 &&
-            candidates[item.second[0]].phase_locus == candidates[item.second[1]].phase_locus) {
-            units.push_back({item.second[0], item.second[1]});
-        } else {
-            for (size_t id : item.second) {
-                candidates[id].status = Candidate::PAIR_CONFLICT;
-            }
-        }
+        if (candidate.status == Candidate::PENDING) pending.push_back(id);
     }
 
-    // ------------------------------------------------ Sort complete connection units ------------------------------------------------
-    const auto weakest = [&](const Unit& unit) {
-        if (unit.second == SIZE_MAX) return unit.first;
-        return candidate_better_(candidates[unit.first], candidates[unit.second]) ?
-            unit.second : unit.first;
-    };
-    const auto stable_key = [&](const Unit& unit) {
-        const Candidate& first_candidate = candidates[unit.first];
-        std::array<uint32_t, 6> key{
-            first_candidate.left, first_candidate.right, first_candidate.bridge,
-            UINT32_MAX, UINT32_MAX, UINT32_MAX
-        };
-        if (unit.second != SIZE_MAX) {
-            const Candidate& second_candidate = candidates[unit.second];
-            std::array<uint32_t, 3> first{key[0], key[1], key[2]};
-            std::array<uint32_t, 3> second{
-                second_candidate.left, second_candidate.right, second_candidate.bridge
-            };
-            if (second < first) std::swap(first, second);
-            std::copy(first.begin(), first.end(), key.begin());
-            std::copy(second.begin(), second.end(), key.begin() + 3);
-        }
-        return key;
-    };
-    const auto boundary_phase = [&](const Unit& unit) {
-        double total = 0.0;
-        uint32_t evidence = 0, boundaries = 0;
-        const size_t edges[2] = {unit.first, unit.second};
-        for (size_t id : edges) {
-            if (id == SIZE_MAX) continue;
-            const Candidate& edge = candidates[id];
-            const double values[2] = {
-                edge.left_boundary.phase.similarity,
-                edge.right_boundary.phase.similarity
-            };
-            for (double value : values) {
-                total += value >= 0.0 ? value : 0.5;
-                evidence += value >= 0.0;
-                ++boundaries;
-            }
-        }
-        return std::pair<double, uint32_t>{total / boundaries, evidence};
-    };
-    std::sort(units.begin(), units.end(), [&](const Unit& a, const Unit& b) {
-        const Fragment& af = fragments_[candidates[a.first].left];
-        const Fragment& bf = fragments_[candidates[b.first].left];
+    // ------------------------------------------------ Sort connections ------------------------------------------------
+    std::sort(pending.begin(), pending.end(), [&](size_t a, size_t b) {
+        const Candidate& ac = candidates[a];
+        const Candidate& bc = candidates[b];
+        const Fragment& af = fragments_[ac.left];
+        const Fragment& bf = fragments_[bc.left];
         if (af.sample != bf.sample) return af.sample < bf.sample;
         if (af.component != bf.component) return af.component < bf.component;
-
-        const size_t aw = weakest(a);
-        const size_t bw = weakest(b);
-        // Ordinary samples keep the original r22 ordering. Part-phase
-        // samples use one fixed unit ordering for single and paired edges.
-        if (!part_phase_.count(af.sample)) {
-            if (connection_better_(candidates[aw], candidates[bw])) return true;
-            if (connection_better_(candidates[bw], candidates[aw])) return false;
-            return stable_key(a) < stable_key(b);
-        }
-
-        const bool a_homolog = candidates[a.first].homolog_span ||
-            (a.second != SIZE_MAX && candidates[a.second].homolog_span);
-        const bool b_homolog = candidates[b.first].homolog_span ||
-            (b.second != SIZE_MAX && candidates[b.second].homolog_span);
-        if (a_homolog != b_homolog) return a_homolog;
-
-        const auto a_boundary_phase = boundary_phase(a);
-        const auto b_boundary_phase = boundary_phase(b);
-        if (a_boundary_phase.second != b_boundary_phase.second) {
-            return a_boundary_phase.second > b_boundary_phase.second;
-        }
-        if (a_boundary_phase.first != b_boundary_phase.first) {
-            return a_boundary_phase.first > b_boundary_phase.first;
-        }
-        const double a_relative_phase = a.second != SIZE_MAX ?
-            std::sqrt(candidates[a.first].phase_score * candidates[a.second].phase_score) :
-            candidates[a.first].phase_score;
-        const double b_relative_phase = b.second != SIZE_MAX ?
-            std::sqrt(candidates[b.first].phase_score * candidates[b.second].phase_score) :
-            candidates[b.first].phase_score;
-        if (a_relative_phase != b_relative_phase) return a_relative_phase > b_relative_phase;
-
-        const bool a_crossed = fragments_[candidates[a.first].left].hap !=
-            fragments_[candidates[a.first].right].hap;
-        const bool b_crossed = fragments_[candidates[b.first].left].hap !=
-            fragments_[candidates[b.first].right].hap;
-        if (a_crossed != b_crossed) return !a_crossed;
-
-        if (connection_better_(candidates[aw], candidates[bw])) return true;
-        if (connection_better_(candidates[bw], candidates[aw])) return false;
-        return stable_key(a) < stable_key(b);
+        if (ac.scaffold != bc.scaffold) return bc.scaffold;  // fills take the contig ends first
+        return connection_better_(ac, bc);
     });
 
     // ------------------------------------------------ Prepare selection state ------------------------------------------------
@@ -2143,105 +1859,61 @@ std::vector<size_t> GfaGapfill::select_candidates_(
     // Track used contig ends and connected components.
     std::vector<size_t> incoming(fragments_.size(), SIZE_MAX), outgoing(fragments_.size(), SIZE_MAX);
     DisjointSet sets(fragments_.size());
-    std::unordered_set<uint32_t> used_phase_loci;
 
-    // ------------------------------------------------ Check each connection unit ------------------------------------------------
-    for (Unit& unit : units) {
-        const size_t edges[2] = {unit.first, unit.second};
-        const size_t count = unit.second != SIZE_MAX ? 2 : 1;
+    // ------------------------------------------------ Check each connection ------------------------------------------------
+    for (const size_t id : pending) {
+        Candidate& edge = candidates[id];
+        const Fragment& left = fragments_[edge.left];
+        const Fragment& right = fragments_[edge.right];
         Candidate::Status rejected = Candidate::PENDING;
         const char* decision = "keep";
-
-        const uint32_t phase_locus = candidates[unit.first].phase_locus;
-        if (phase_locus != UINT32_MAX && used_phase_loci.count(phase_locus)) {
+        if (edge.target_overlaps && static_cast<double>(edge.target_distance) /
+                std::min(left.length, right.length) > params_.max_overlap) {
             rejected = Candidate::COORDINATE_CONFLICT;
-            decision = "drop:phase-locus";
-        }
-
-        // All ends and target intervals in a part-phase pair are checked before either edge is committed.
-        for (size_t i = 0; i < count && rejected == Candidate::PENDING; ++i) {
-            Candidate& edge = candidates[edges[i]];
-            const Fragment& left = fragments_[edge.left];
-            const Fragment& right = fragments_[edge.right];
-            if (edge.target_overlaps && static_cast<double>(edge.target_distance) /
-                    std::min(left.length, right.length) > params_.max_overlap) {
+            decision = "drop:long-overlap";
+        } else if (outgoing[edge.left] != SIZE_MAX || incoming[edge.right] != SIZE_MAX) {
+            rejected = Candidate::USED_END;
+            decision = "drop:used-end";
+        } else {
+            const uint32_t left_entry = incoming[edge.left] == SIZE_MAX ? 0 :
+                candidates[incoming[edge.left]].right_boundary.target_pos;
+            const uint32_t right_exit = outgoing[edge.right] == SIZE_MAX ?
+                static_cast<uint32_t>(right.vertices.size() - 1) :
+                candidates[outgoing[edge.right]].left_boundary.target_pos;
+            if (left_entry > edge.left_boundary.target_pos ||
+                edge.right_boundary.target_pos > right_exit) {
                 rejected = Candidate::COORDINATE_CONFLICT;
-                decision = "drop:long-overlap";
-            } else if (outgoing[edge.left] != SIZE_MAX || incoming[edge.right] != SIZE_MAX) {
-                rejected = Candidate::USED_END;
-                decision = "drop:used-end";
-            } else {
-                const uint32_t left_entry = incoming[edge.left] == SIZE_MAX ? 0 :
-                    candidates[incoming[edge.left]].right_boundary.target_pos;
-                const uint32_t right_exit = outgoing[edge.right] == SIZE_MAX ?
-                    static_cast<uint32_t>(right.vertices.size() - 1) :
-                    candidates[outgoing[edge.right]].left_boundary.target_pos;
-                if (left_entry > edge.left_boundary.target_pos ||
-                    edge.right_boundary.target_pos > right_exit) {
-                    rejected = Candidate::COORDINATE_CONFLICT;
-                    decision = "drop:coordinate-conflict";
-                }
+                decision = "drop:coordinate-conflict";
             }
         }
 
-        // Adding either edge must not close a cycle; paired edges are tested atomically.
-        if (rejected == Candidate::PENDING) {
-            const Candidate& first = candidates[unit.first];
-            const uint32_t a = sets.find(first.left);
-            const uint32_t b = sets.find(first.right);
-            if (a == b) {
-                rejected = Candidate::CYCLE;
-                decision = "drop:cycle";
-            } else if (unit.second != SIZE_MAX) {
-                const Candidate& second = candidates[unit.second];
-                const uint32_t c = sets.find(second.left);
-                const uint32_t d = sets.find(second.right);
-                if (c == d || ((c == a || c == b) && (d == a || d == b))) {
-                    rejected = Candidate::CYCLE;
-                    decision = "drop:cycle";
-                }
-            }
+        // Adding the edge must not close a cycle.
+        if (rejected == Candidate::PENDING && sets.find(edge.left) == sets.find(edge.right)) {
+            rejected = Candidate::CYCLE;
+            decision = "drop:cycle";
         }
 
-        for (size_t i = 0; i < count; ++i) {
-            const size_t id = edges[i];
-            Candidate& edge = candidates[id];
-            if (rejected != Candidate::PENDING) {
-                edge.status = rejected;
-            } else {
-                edge.status = Candidate::KEPT;
-                selected.push_back(id);
-                outgoing[edge.left] = id;
-                incoming[edge.right] = id;
-                sets.join(edge.left, edge.right);
-            }
-            GfaGapfillDebugger::selection(
-                paths_[fragments_[edge.left].path_id].name,
-                paths_[fragments_[edge.right].path_id].name,
-                paths_[fragments_[edge.bridge].path_id].name,
-                decision
-            );
+        if (rejected != Candidate::PENDING) {
+            edge.status = rejected;
+        } else {
+            edge.status = Candidate::KEPT;
+            selected.push_back(id);
+            outgoing[edge.left] = id;
+            incoming[edge.right] = id;
+            sets.join(edge.left, edge.right);
         }
-        if (rejected == Candidate::PENDING && phase_locus != UINT32_MAX) {
-            used_phase_loci.insert(phase_locus);
-        }
+        GfaGapfillDebugger::selection(
+            paths_[left.path_id].name,
+            paths_[right.path_id].name,
+            paths_[fragments_[edge.bridge].path_id].name,
+            decision
+        );
     }
 
-    // Propagate the output haplotype from each chain start.  After a
-    // part-phase exchange this follows the assembled chain, not the original
-    // h1/h2 label of each downstream contig.
-    for (size_t fragment = 0; fragment < fragments_.size(); ++fragment) {
-        if (incoming[fragment] != SIZE_MAX || outgoing[fragment] == SIZE_MAX) continue;
-        const uint8_t hap = fragments_[fragment].hap;
-        if (hap < 1 || hap > 2) continue;
-        size_t current = fragment;
-        while (outgoing[current] != SIZE_MAX) {
-            const size_t id = outgoing[current];
-            candidates[id].walk_hap = hap;
-            current = candidates[id].right;
-        }
-    }
-    log_stream() << "  - Gap fills chosen: " << selected.size() << "\n\n";
+    const size_t fills = std::count_if(selected.begin(), selected.end(), [&](size_t id) { return !candidates[id].scaffold; });
+    log_stream() << "  - Gap fills chosen: " << fills << "\n";
+    if (params_.scaffold_n > 0) log_stream() << "  - Scaffold joins chosen: " << selected.size() - fills << "\n";
+    std::cerr << '\n';
     return selected;
 }
 
@@ -2290,17 +1962,10 @@ size_t GfaGapfill::resolve_fill_paths_(
         const Fragment& al = fragments_[a.left];
         const Fragment& bl = fragments_[b.left];
         if (al.sample != bl.sample) return al.sample < bl.sample;
-
-        if (part_phase_.count(al.sample)) {
-            if (al.component != bl.component) return al.component < bl.component;
-            if (a.phase_group != b.phase_group) return a.phase_group < b.phase_group;
-            if (al.hap != bl.hap) return al.hap < bl.hap;
-        } else {
-            const uint8_t ah = al.hap == 1 ? 0 : (al.hap == 2 ? 1 : 2);
-            const uint8_t bh = bl.hap == 1 ? 0 : (bl.hap == 2 ? 1 : 2);
-            if (ah != bh) return ah < bh;
-            if (al.component != bl.component) return al.component < bl.component;
-        }
+        const uint8_t ah = al.hap == 1 ? 0 : (al.hap == 2 ? 1 : 2);
+        const uint8_t bh = bl.hap == 1 ? 0 : (bl.hap == 2 ? 1 : 2);
+        if (ah != bh) return ah < bh;
+        if (al.component != bl.component) return al.component < bl.component;
         return std::tie(al.layout_start, a.left, a.right, a_id) <
             std::tie(bl.layout_start, b.left, b.right, b_id);
     });
@@ -2322,7 +1987,7 @@ size_t GfaGapfill::resolve_fill_paths_(
     }
     for (uint32_t fragment_id = 0; fragment_id < fragments_.size(); ++fragment_id) {
         const Fragment& fragment = fragments_[fragment_id];
-        if (fragment.length < params_.min_contig || fragment.hap < 1 || fragment.hap > 2) continue;
+        if (fragment.length < params_.min_contig || fragment.hap < 1 || fragment.hap > 2 || part_phase_.count(fragment.sample)) continue;  // a --part_phase sample's fills copy their bridges: none of its contigs blocks a walk
         const auto found = work_by_sample.find(fragment.sample);
         if (found != work_by_sample.end()) work[found->second].fragments.push_back(fragment_id);
     }
@@ -2399,29 +2064,26 @@ size_t GfaGapfill::resolve_sample_fill_paths_(
 ) const {
     // ------------------------------------------------ Haplotype nodes ------------------------------------------------
     std::vector<uint32_t> kept_from(fragments_.size(), 0), kept_to(fragments_.size(), UINT32_MAX);
-    std::vector<uint8_t> walk_hap(fragments_.size(), 0);
-    for (uint32_t fragment_id : sample_fragments) walk_hap[fragment_id] = fragments_[fragment_id].hap;
     for (size_t i = begin; i < end; ++i) {
         const Candidate& candidate = candidates[selected[i]];
         kept_to[candidate.left] = candidate.left_boundary.target_pos;
         kept_from[candidate.right] = candidate.right_boundary.target_pos;
-        walk_hap[candidate.left] = walk_hap[candidate.right] = candidate.walk_hap ? candidate.walk_hap : fragments_[candidate.left].hap;
     }
     std::vector<uint8_t> used(nodes_.size(), 0); // bit 0: hap1, bit 1: hap2
     for (uint32_t fragment_id : sample_fragments) {
-        for (Vertex vertex : fragments_[fragment_id].vertices) used[vertex.node()] |= static_cast<uint8_t>(1u << (walk_hap[fragment_id] - 1));
+        for (Vertex vertex : fragments_[fragment_id].vertices) used[vertex.node()] |= static_cast<uint8_t>(1u << (fragments_[fragment_id].hap - 1));
     }
     std::set<std::pair<uint32_t, uint8_t>> walking;
     const auto start_walks = [&](uint32_t component, uint8_t hap) {
         if (!walking.emplace(component, hap).second) return;
         const uint8_t bit = static_cast<uint8_t>(1u << (hap - 1));
         for (uint32_t fragment_id : sample_fragments) {
-            if (walk_hap[fragment_id] != hap || fragments_[fragment_id].component != component) continue;
+            if (fragments_[fragment_id].hap != hap || fragments_[fragment_id].component != component) continue;
             for (Vertex vertex : fragments_[fragment_id].vertices) used[vertex.node()] &= static_cast<uint8_t>(~bit);
         }
         for (uint32_t fragment_id : sample_fragments) {
             const Fragment& fragment = fragments_[fragment_id];
-            if (walk_hap[fragment_id] != hap || fragment.component != component) continue;
+            if (fragment.hap != hap || fragment.component != component) continue;
             const uint32_t last = std::min<uint32_t>(kept_to[fragment_id], static_cast<uint32_t>(fragment.vertices.size()) - 1);
             for (uint32_t pos = kept_from[fragment_id]; pos <= last; ++pos) used[fragment.vertices[pos].node()] |= bit;
         }
@@ -2434,72 +2096,17 @@ size_t GfaGapfill::resolve_sample_fill_paths_(
     };
     size_t resolved = 0;
 
-    // ------------------------------------------------ Resolve single connections and atomic pairs ------------------------------------------------
-    for (size_t i = begin; i < end;) {
-        const Candidate& current = candidates[selected[i]];
-        size_t mate = SIZE_MAX;
-        if (current.phase_group != UINT32_MAX && i + 1 < end &&
-            candidates[selected[i + 1]].phase_group == current.phase_group) {
-            mate = i + 1;
+    // ------------------------------------------------ Resolve each connection ------------------------------------------------
+    for (size_t i = begin; i < end; ++i) {
+        Candidate& candidate = candidates[selected[i]];
+        const uint8_t hap = fragments_[candidate.left].hap;
+        start_walks(fragments_[candidate.left].component, hap);
+        if (!resolve_fill_path_(candidate, used, static_cast<uint8_t>(1u << (2 - hap)))) {
+            candidate.status = Candidate::NO_PATH;
+            continue;
         }
-
-        const size_t count = mate == SIZE_MAX ? 1 : 2;
-        size_t edges[2] = {selected[i], mate == SIZE_MAX ? SIZE_MAX : selected[mate]};
-        if (count == 2) {
-            const bool second_better = candidate_better_(candidates[edges[1]], candidates[edges[0]]);
-            const bool tied = !second_better && !candidate_better_(candidates[edges[0]], candidates[edges[1]]);
-            if (second_better || (tied && fragments_[candidates[edges[1]].left].hap < fragments_[candidates[edges[0]].left].hap)) {
-                std::swap(edges[0], edges[1]);
-            }
-        }
-
-        Candidate first = candidates[edges[0]];
-        const uint8_t first_hap = first.walk_hap ? first.walk_hap : fragments_[first.left].hap;
-        bool ok = first_hap >= 1 && first_hap <= 2;
-        if (ok) {
-            start_walks(fragments_[first.left].component, first_hap);
-            const uint8_t blocked_bit = static_cast<uint8_t>(1u << (2 - first_hap));
-            ok = resolve_fill_path_(first, used, blocked_bit);
-        }
-
-        Candidate second;
-        if (ok && count == 2) {
-            second = candidates[edges[1]];
-            const uint8_t second_hap = second.walk_hap ? second.walk_hap : fragments_[second.left].hap;
-            ok = second_hap >= 1 && second_hap <= 2;
-            if (ok) {
-                start_walks(fragments_[second.left].component, second_hap);
-                const uint8_t blocked_bit = static_cast<uint8_t>(1u << (2 - second_hap));
-                std::vector<NodeId> temporary;
-                for (size_t pos = 1; pos + 1 < first.fill->vertices.size(); ++pos) {
-                    const NodeId segment = first.fill->vertices[pos].node();
-                    if (!(used[segment] & blocked_bit)) {
-                        used[segment] |= blocked_bit;
-                        temporary.push_back(segment);
-                    }
-                }
-                ok = resolve_fill_path_(second, used, blocked_bit);
-                for (NodeId segment : temporary) used[segment] &= static_cast<uint8_t>(~blocked_bit);
-            }
-        }
-
-        if (!ok) {
-            for (size_t edge = 0; edge < count; ++edge) {
-                candidates[edges[edge]].fill.reset();
-                candidates[edges[edge]].status = Candidate::NO_PATH;
-            }
-        } else {
-            candidates[edges[0]] = std::move(first);
-            if (count == 2) candidates[edges[1]] = std::move(second);
-            for (size_t edge = 0; edge < count; ++edge) {
-                Candidate& candidate = candidates[edges[edge]];
-                const uint8_t hap = candidate.walk_hap ? candidate.walk_hap : fragments_[candidate.left].hap;
-                add_internal(*candidate.fill, used, static_cast<uint8_t>(1u << (hap - 1)));
-                ++resolved;
-            }
-        }
-
-        i += count;
+        add_internal(*candidate.fill, used, static_cast<uint8_t>(1u << (hap - 1)));
+        ++resolved;
     }
     return resolved;
 }
@@ -2514,55 +2121,55 @@ bool GfaGapfill::resolve_fill_path_(
     const Fragment& bridge = fragments_[candidate.bridge];
     const Vertex source = left.vertices[candidate.left_boundary.target_pos];
     const Vertex sink = right.vertices[candidate.right_boundary.target_pos];
-
-    // ------------------------------------------------ Configure source-aware walk ------------------------------------------------
-    GfaSourceWalker::Options options;
-    const std::string bridge_source = bridge.sample + ".hap" + std::to_string(bridge.hap);
-    const auto named_source = source_ids_.find(bridge_source);
-    if (named_source != source_ids_.end()) options.preferred_source = named_source->second;
     const bool coassembled = is_coassembly_sample(bridge.sample);  // a co-assembled bridge may cross a gap of any size, and is a source of its walk
-    std::unordered_set<uint32_t> widened;
-    if (coassembled && named_source != source_ids_.end()) {
-        widened = source_scope_;
-        widened.insert(named_source->second);
-    }
-    const std::unordered_set<uint32_t>& scope = widened.empty() ? source_scope_ : widened;
 
-    // Use the dominant local SN carried by the real spanning bridge. This is
-    // robust when P-path sample names and node provenance names are different.
-    std::vector<double> bridge_source_weight(sample_names().size(), 0.0);
-    for (uint32_t pos = candidate.left_boundary.bridge_pos + 1; pos < candidate.right_boundary.bridge_pos; ++pos) {
-        const NodeId segment = bridge.vertices[pos].node();
-        std::vector<uint32_t> sources;
-        for (uint32_t source_id : node_sample_ids(segment)) {
-            if (scope.empty() || scope.count(source_id)) sources.push_back(source_id);
-        }
-        if (sources.empty()) continue;
-        const double share = static_cast<double>(
-            bridge.path_bp[pos + 1] - bridge.path_bp[pos]
-        ) / sources.size();
-        for (uint32_t source_id : sources) bridge_source_weight[source_id] += share;
-    }
-    for (uint32_t source_id = 0; source_id < bridge_source_weight.size(); ++source_id) {
-        if (bridge_source_weight[source_id] > 0.0 && (options.preferred_source == UINT32_MAX || bridge_source_weight[source_id] > bridge_source_weight[options.preferred_source])) {
-            options.preferred_source = source_id;
-        }
-    }
-    options.source_scope = scope.empty() ? nullptr : &scope;
-    options.transition_sources = &source_transitions_;
-    options.soft_blocked = soft_blocked.empty() || left.trio_parent ? nullptr : &soft_blocked;
-    options.soft_block_flags = soft_block_flags;
-    options.allowed_sources = left.trio_parent ? &source_parents_ : nullptr;
-    options.allowed_flags = left.trio_parent;
-    options.max_depth = params_.max_depth;
-    options.max_bp = coassembled ? UINT64_MAX : params_.max_gap;
-    options.max_states = params_.max_states;
-
-    // ------------------------------------------------ Walk, or copy a phased bridge of a trio haplotype ------------------------------------------------
+    // ------------------------------------------------ Copy a phased bridge: of a trio haplotype, or of another --part_phase sample ------------------------------------------------
     auto fill = std::make_shared<FillPath>();
-    if (left.trio_parent && full_phase_.count(bridge.sample)) {
+    fill->copied = (left.trio_parent && full_phase_.count(bridge.sample)) || part_phase_.count(left.sample);
+    if (fill->copied) {
         fill->vertices.assign(bridge.vertices.begin() + candidate.left_boundary.bridge_pos, bridge.vertices.begin() + candidate.right_boundary.bridge_pos + 1);
     } else {
+        // ------------------------------------------------ Or walk, source-aware ------------------------------------------------
+        GfaSourceWalker::Options options;
+        const std::string bridge_source = bridge.sample + ".hap" + std::to_string(bridge.hap);
+        const auto named_source = source_ids_.find(bridge_source);
+        if (named_source != source_ids_.end()) options.preferred_source = named_source->second;
+        std::unordered_set<uint32_t> widened;
+        if (coassembled && named_source != source_ids_.end()) {
+            widened = source_scope_;
+            widened.insert(named_source->second);
+        }
+        const std::unordered_set<uint32_t>& scope = widened.empty() ? source_scope_ : widened;
+
+        // Use the dominant local SN carried by the real spanning bridge. This is
+        // robust when P-path sample names and node provenance names are different.
+        std::vector<double> bridge_source_weight(sample_names().size(), 0.0);
+        for (uint32_t pos = candidate.left_boundary.bridge_pos + 1; pos < candidate.right_boundary.bridge_pos; ++pos) {
+            const NodeId segment = bridge.vertices[pos].node();
+            std::vector<uint32_t> sources;
+            for (uint32_t source_id : node_sample_ids(segment)) {
+                if (scope.empty() || scope.count(source_id)) sources.push_back(source_id);
+            }
+            if (sources.empty()) continue;
+            const double share = static_cast<double>(
+                bridge.path_bp[pos + 1] - bridge.path_bp[pos]
+            ) / sources.size();
+            for (uint32_t source_id : sources) bridge_source_weight[source_id] += share;
+        }
+        for (uint32_t source_id = 0; source_id < bridge_source_weight.size(); ++source_id) {
+            if (bridge_source_weight[source_id] > 0.0 && (options.preferred_source == UINT32_MAX || bridge_source_weight[source_id] > bridge_source_weight[options.preferred_source])) {
+                options.preferred_source = source_id;
+            }
+        }
+        options.source_scope = scope.empty() ? nullptr : &scope;
+        options.transition_sources = &source_transitions_;
+        options.soft_blocked = soft_blocked.empty() || left.trio_parent ? nullptr : &soft_blocked;
+        options.soft_block_flags = soft_block_flags;
+        options.allowed_sources = left.trio_parent ? &source_parents_ : nullptr;
+        options.allowed_flags = left.trio_parent;
+        options.max_depth = params_.max_depth;
+        options.max_bp = coassembled ? UINT64_MAX : params_.max_gap;
+        options.max_states = params_.max_states;
         GfaSourceWalker::Result result = GfaSourceWalker(*this).walk(source, sink, options);
         if (!result || result.truncated) return false;
         fill->vertices = std::move(result.vertices);
@@ -2578,12 +2185,11 @@ bool GfaGapfill::resolve_fill_path_(
     // Source belongs to the left target; sink belongs to the right target.
     if (source == sink) {
         fill->left_cut = fill->right_cut = fill->length;
-        candidate.right_boundary.target_cut_bp = right.path_bp[candidate.right_boundary.target_pos + 1];
     } else {
         fill->left_cut = nodes_[source.node()].length;
         fill->right_cut = fill->length - nodes_[sink.node()].length;
     }
-    if (fill->left_cut > fill->right_cut || (!coassembled && fill->right_cut - fill->left_cut > params_.max_gap) || fill->right_cut > fill->length || candidate.right_boundary.target_cut_bp > right.length) return false;
+    if (fill->left_cut > fill->right_cut || (!coassembled && fill->right_cut - fill->left_cut > params_.max_gap) || fill->right_cut > fill->length) return false;
 
     candidate.fill = std::move(fill);
     return true;
@@ -2617,6 +2223,96 @@ void GfaGapfill::mark_used_relocations_(const std::vector<Candidate>& selected) 
 
 
 // ================================================= Assign haplotypes =================================================
+// Moves the --part_phase contigs the joins put on the other haplotype: a chain with both haplotypes onto the one with more bp, then each chain a moved contig lies over (--max_overlap) onto the other haplotype, and so on
+void GfaGapfill::move_part_phase_contigs_(const std::vector<Candidate>& selected) {
+    if (part_phase_.empty()) return;
+    log_stream() << "Moving the joined --part_phase contigs onto one haplotype ...\n";
+    std::vector<uint32_t> next(fragments_.size(), UINT32_MAX);
+    std::vector<uint8_t> joined(fragments_.size(), 0);  // the right contig of a join
+    for (const Candidate& candidate : selected) {
+        next[candidate.left] = candidate.right;
+        joined[candidate.right] = 1;
+    }
+    const auto lies_over = [&](uint32_t a, uint32_t b) {
+        const Fragment& x = fragments_[a];
+        const Fragment& y = fragments_[b];
+        return static_cast<double>(std::min(x.layout_end(), y.layout_end()) - std::max(x.layout_start, y.layout_start)) > params_.max_overlap * std::min(x.length, y.length);
+    };
+
+    size_t moved_contigs = 0;
+    for (size_t first = 0, last = 0; first < fragments_.size(); first = last) {  // fragments_ runs by sample, component and layout start
+        while (last < fragments_.size() && fragments_[last].sample == fragments_[first].sample && fragments_[last].component == fragments_[first].component) ++last;
+        if (!part_phase_.count(fragments_[first].sample)) continue;
+
+        // ------------------------------------------------ Chains of the joins, those with both haplotypes by their layout span ------------------------------------------------
+        std::vector<std::vector<uint32_t>> chains;
+        std::vector<uint32_t> chain_of(last - first, UINT32_MAX);  // fragment - first -> its chain
+        std::vector<std::pair<int64_t, uint32_t>> crossing;  // (-span, chain)
+        for (uint32_t i = first; i < last; ++i) {
+            if (joined[i] || fragments_[i].length < params_.min_contig) continue;  // shorter contigs keep their haplotype
+            std::vector<uint32_t>& chain = chains.emplace_back();
+            uint8_t haps = 0;
+            int64_t end = INT64_MIN;
+            for (uint32_t id = i; id != UINT32_MAX; id = next[id]) {
+                chain_of[id - first] = static_cast<uint32_t>(chains.size() - 1);
+                chain.push_back(id);
+                haps |= fragments_[id].hap;
+                end = std::max(end, fragments_[id].layout_end());
+            }
+            if (haps == 3) crossing.emplace_back(fragments_[i].layout_start - end, static_cast<uint32_t>(chains.size() - 1));
+        }
+        std::sort(crossing.begin(), crossing.end());
+
+        // ------------------------------------------------ Place each crossing chain, then the chains its moved contigs lie over ------------------------------------------------
+        std::vector<uint8_t> chain_hap(chains.size(), 0);  // 0: stays as it is
+        std::queue<uint32_t> pushed;  // moved contigs, whose overlaps are left to check
+        const auto place = [&](uint32_t chain, uint8_t hap) {
+            chain_hap[chain] = hap;
+            for (uint32_t id : chains[chain]) {
+                if (fragments_[id].hap != hap) pushed.push(id);
+            }
+        };
+        int64_t max_length = 0;  // the longest contig in chains: a contig over another starts less than this before it
+        for (const std::vector<uint32_t>& chain : chains) {
+            for (uint32_t id : chain) max_length = std::max(max_length, static_cast<int64_t>(fragments_[id].length));
+        }
+        for (const auto& [span, chain] : crossing) {
+            if (chain_hap[chain]) continue;
+            uint64_t bp[3] = {0, 0, 0};
+            for (uint32_t id : chains[chain]) bp[fragments_[id].hap] += fragments_[id].length;
+            place(chain, bp[2] > bp[1] ? 2 : 1);
+            while (!pushed.empty()) {
+                const uint32_t contig = pushed.front();
+                pushed.pop();
+                const Fragment& moved_contig = fragments_[contig];
+                const uint8_t hap = chain_hap[chain_of[contig - first]];
+                std::vector<uint32_t> over;  // the chains left to place with a contig of hap over it, found along the layout and placed in chain order
+                const auto first_over = std::partition_point(fragments_.begin() + first, fragments_.begin() + last, [&](const Fragment& fragment) { return fragment.layout_start + max_length <= moved_contig.layout_start; });
+                for (uint32_t id = static_cast<uint32_t>(first_over - fragments_.begin()); id < last && fragments_[id].layout_start < moved_contig.layout_end(); ++id) {
+                    const uint32_t other = chain_of[id - first];
+                    if (other != UINT32_MAX && !chain_hap[other] && fragments_[id].hap == hap && lies_over(id, contig)) over.push_back(other);
+                }
+                std::sort(over.begin(), over.end());
+                over.erase(std::unique(over.begin(), over.end()), over.end());
+                for (uint32_t other : over) place(other, static_cast<uint8_t>(3 - hap));
+            }
+        }
+
+        // ------------------------------------------------ Move them ------------------------------------------------
+        std::vector<size_t> moved;
+        for (uint32_t chain = 0; chain < chains.size(); ++chain) {
+            for (uint32_t id : chains[chain]) {
+                if (!chain_hap[chain] || fragments_[id].hap == chain_hap[chain]) continue;
+                move_contig_(fragments_[id], chain_hap[chain]);
+                moved.push_back(id);
+            }
+        }
+        retag_moved_contigs_(first, last, moved);
+        moved_contigs += moved.size();
+    }
+    log_stream() << "  - Contigs moved onto the other haplotype: " << moved_contigs << "\n\n";
+}
+
 void GfaGapfill::build_sample_chains_(const std::vector<Candidate>& selected) {
     log_stream() << "Joining the contigs through the filled gaps ...\n\n";
 
@@ -2627,7 +2323,7 @@ void GfaGapfill::build_sample_chains_(const std::vector<Candidate>& selected) {
         outgoing[selected[i].left] = static_cast<int32_t>(i);
     }
 
-    // ------------------------------------------------ Build chains in their selected left-end phase ------------------------------------------------
+    // ------------------------------------------------ Build each chain from its first contig ------------------------------------------------
     for (uint32_t i = 0; i < fragments_.size(); ++i) {
         const Fragment& fragment = fragments_[i];
         if (incoming[i] >= 0 || !fragment.eligible || fragment.redundant ||
@@ -2706,17 +2402,6 @@ void GfaGapfill::mark_redundant_fragments_(const std::vector<Candidate>& selecte
 
     // ------------------------------------------------ Group selected gaps ------------------------------------------------
     std::vector<uint8_t> used(fragments_.size(), false);
-    std::vector<uint8_t> assigned_hap(fragments_.size(), 0);  // 0 = unassigned, 1 = hap1, 2 = hap2
-    for (const auto& sample : sample_chains_) {
-        for (const auto& haplotype : sample.second) {
-            for (const Chain& chain : haplotype) {
-                for (uint32_t fragment_id : chain.source_fragments) {
-                    assigned_hap[fragment_id] = chain.hap;
-                }
-            }
-        }
-    }
-
     using Group = std::tuple<std::string, uint32_t, uint8_t>;  // sample, component, hap
     std::map<Group, std::vector<size_t>> gaps_by_group;
     for (size_t candidate_id = 0; candidate_id < selected.size(); ++candidate_id) {
@@ -2724,11 +2409,7 @@ void GfaGapfill::mark_redundant_fragments_(const std::vector<Candidate>& selecte
         used[candidate.left] = true;
         used[candidate.right] = true;
         const Fragment& left = fragments_[candidate.left];
-        /**************************** may have bugs ********************************/
-        // Coverage for left/right with different haplotypes uses the final chain hap. (2026-08-11 v0.1.3-r21)
-        const uint8_t hap = assigned_hap[candidate.left];
-        if (hap > 0) gaps_by_group[{left.sample, left.component, hap}].push_back(candidate_id);
-        /**************************** may have bugs ********************************/
+        gaps_by_group[{left.sample, left.component, left.hap}].push_back(candidate_id);
     }
 
     // ------------------------------------------------ Check unused fragments ------------------------------------------------
@@ -2738,14 +2419,10 @@ void GfaGapfill::mark_redundant_fragments_(const std::vector<Candidate>& selecte
     for (uint32_t fragment_id = 0; fragment_id < fragments_.size(); ++fragment_id) {
         Fragment& fragment = fragments_[fragment_id];
         if (!fragment.eligible || used[fragment_id]) continue;
-        const uint8_t hap = assigned_hap[fragment_id];
-        if (hap == 0) continue;
-        const auto group = gaps_by_group.find({fragment.sample, fragment.component, hap});
+        const auto group = gaps_by_group.find({fragment.sample, fragment.component, fragment.hap});
         if (group == gaps_by_group.end()) continue;
 
         // ------------------------------------------------ Check layout coverage ------------------------------------------------
-        const int64_t fragment_begin = fragment.layout_start;
-        const int64_t fragment_end = fragment.layout_start + static_cast<int64_t>(fragment.length);
         std::string sequence;
         bool sequence_loaded = false;
         for (size_t candidate_id : group->second) {
@@ -2757,8 +2434,8 @@ void GfaGapfill::mark_redundant_fragments_(const std::vector<Candidate>& selecte
                 static_cast<int64_t>(candidate.left_boundary.target_cut_bp);
             const int64_t gap_end = fragments_[candidate.right].layout_start +
                 static_cast<int64_t>(candidate.right_boundary.target_cut_bp);
-            const int64_t overlap_begin = std::max(fragment_begin, gap_begin);
-            const int64_t overlap_end = std::min(fragment_end, gap_end);
+            const int64_t overlap_begin = std::max(fragment.layout_start, gap_begin);
+            const int64_t overlap_end = std::min(fragment.layout_end(), gap_end);
             if (overlap_end <= overlap_begin || static_cast<uint64_t>(overlap_end - overlap_begin) * 10 < fragment.length * 8) continue;
 
             // ------------------------------------------------ Compare covered sequences ------------------------------------------------
@@ -3002,8 +2679,12 @@ GfaGapfill::PrimarySelection GfaGapfill::select_primary_chains_() const {
         primary_bp[1] += bp[1];
     }
 
-    // ------------------------------------------------ Place small components, move short and unmapped chains out ------------------------------------------------
     PrimarySelection selection;
+
+    // ------------------------------------------------ Join the primary's phase blocks through other samples' unitigs ------------------------------------------------
+    if (params_.utg_votes > 0) join_primary_phase_blocks_(primary_components, chain_lengths, selection.rebuilt_chains);
+
+    // ------------------------------------------------ Place small components, move short and unmapped chains out ------------------------------------------------
     selection.low_quality = place_small_primary_chains_(primary_components, chain_lengths);
     for (uint8_t hap = 0; hap < 2; ++hap) {
         selection.low_quality[hap].insert(
@@ -3238,11 +2919,13 @@ void GfaGapfill::print_summary(size_t selected) const {
     for (const auto& item : sample_chains_) {
         path_count += item.second[0].size() + item.second[1].size();
     }
+    const size_t scaffolded = std::count_if(records_.begin(), records_.end(), [](const GapRecord& record) { return record.scaffold; });
     log_stream() << "gapfill summary:\n";
     log_stream() << "  - Samples: " << sample_chains_.size() << "\n";
     log_stream() << "  - Input contigs: " << fragments_.size() << "\n";
     log_stream() << "  - Gaps filled: " << selected << "\n";
-    log_stream() << "  - Contigs after gap filling: " << path_count << "\n";
+    if (params_.scaffold_n > 0) log_stream() << "  - Gaps scaffolded: " << scaffolded << "\n";
+    log_stream() << "  - Contigs after gap filling: " << path_count - scaffolded << "\n";
     log_stream() << "  - Outputs: " << params_.prefix << ".<sample>.hap{1,2}.*, "
                  << (params_.trio.empty() ? params_.prefix + ".primary.hap{1,2}.gapfill.*, " + params_.prefix + ".primary.hap{1,2}.lowQ.gapfill.*, " : "")
                  << params_.prefix << ".gapfill.{tsv,relocations.tsv,html}\n\n";
@@ -3269,13 +2952,15 @@ std::vector<GfaGapfill::VcfOutput> GfaGapfill::save_samples(
         child_parents.emplace(name, params_.trio[source_parents_[id] - 1]);
     }
 
-    // Write both haplotypes of a sample or of the primary; those of the VCF sample also give the VCF contigs
-    const auto save_haplotype_pair = [&](const std::string& label, const ChainRefs& chains, const std::string& base, bool primary) {
+    // Write both haplotypes of a sample or of the primary, the chains that scaffold joins link merged first; those of the VCF sample also give the VCF contigs
+    const auto save_haplotype_pair = [&](const std::string& label, const ChainRefs& chains, const std::string& base, OutputRole role) {
         const bool is_vcf_sample = label == vcf_sample;
         for (uint8_t hap = 1; hap <= 2; ++hap) {
             const std::string hap_prefix = base + ".hap" + std::to_string(hap);
             if (is_vcf_sample) vcf_outputs.push_back({hap_prefix + (original ? "" : ".gapfill"), {}, child_parents});
-            save_haplotype_(hap, chains[hap - 1], hap_prefix, command_line, primary, "pr", is_vcf_sample && !original ? &vcf_outputs.back().reference_paths : nullptr);
+            std::deque<Chain> scaffolds;
+            const std::vector<const Chain*> merged = join_scaffold_chains_(chains[hap - 1], scaffolds);
+            save_haplotype_(hap, merged, hap_prefix, command_line, role, is_vcf_sample && !original ? &vcf_outputs.back().reference_paths : nullptr);
         }
         if (!is_vcf_sample || !original) return;
         size_t cut_ends = 0;
@@ -3301,7 +2986,7 @@ std::vector<GfaGapfill::VcfOutput> GfaGapfill::save_samples(
             chains[hap].reserve(item.second[hap].size());
             for (const Chain& chain : item.second[hap]) chains[hap].push_back(&chain);
         }
-        save_haplotype_pair(item.first, chains, prefix + "." + name, false);
+        save_haplotype_pair(item.first, chains, prefix + "." + name, OutputRole::SAMPLE);
     }
     log_stream() << "  - Samples written: " << sample_chains_.size() << "\n";
     if (vcf_sample == "primary" && children.size() > 1) {
@@ -3314,18 +2999,21 @@ std::vector<GfaGapfill::VcfOutput> GfaGapfill::save_samples(
     if (params_.trio.empty()) {
         const PrimarySelection primary = select_primary_chains_();
         log_stream() << "Writing primary haplotype graphs ...\n";
-        save_haplotype_pair("primary", primary.primary, prefix + ".primary", true);
+        save_haplotype_pair("primary", primary.primary, prefix + ".primary", OutputRole::PRIMARY);
         std::cerr << '\n';
 
         log_stream() << "Writing low-quality primary graphs ...\n";
-        save_haplotype_(1, primary.low_quality[0], prefix + ".primary.hap1.lowQ", command_line, true, "lq");
-        save_haplotype_(2, primary.low_quality[1], prefix + ".primary.hap2.lowQ", command_line, true, "lq");
+        for (uint8_t hap = 1; hap <= 2; ++hap) {
+            std::deque<Chain> scaffolds;
+            const std::vector<const Chain*> merged = join_scaffold_chains_(primary.low_quality[hap - 1], scaffolds);
+            save_haplotype_(hap, merged, prefix + ".primary.hap" + std::to_string(hap) + ".lowQ", command_line, OutputRole::LOW_QUALITY);
+        }
         std::cerr << '\n';
     }
 
     SAVE report(prefix + ".gapfill.tsv");
     report.save(
-        "sample\thap\tcomponent\tcontig\tleft\tright\tbridge\tgap_interval\tphase\n"
+        "sample\thap\tcomponent\tcontig\tleft\tright\tbridge\tgap_interval\tphase_match\tphase_score\tphase_prob\tjoin\n"
     );
     for (const GapRecord& record : records_) {
         std::ostringstream line;
@@ -3335,7 +3023,7 @@ std::vector<GfaGapfill::VcfOutput> GfaGapfill::save_samples(
              << record.bridge << '\t'
              << record.gap_beg << '-' << record.gap_end << '\t'
              << std::fixed << std::setprecision(2);
-        line << metric_pair(record.phase_left, record.phase_right) << '\n';
+        line << metric_pair(record.phase_left, record.phase_right) << '\t' << record.phase_score << '\t' << record.phase_prob_text << '\t' << (record.scaffold ? "scaffold" : "fill") << '\n';
         report.save(line.str());
     }
 
@@ -3363,8 +3051,7 @@ void GfaGapfill::save_haplotype_(
     const std::vector<const Chain*>& chains,
     const std::string& prefix,
     const std::string& command_line,
-    bool primary,
-    const char* primary_kind,
+    OutputRole role,
     std::vector<GfaBubble::ReferencePath>* reference_paths
 ) {
     // ------------------------------------------------ Open files ------------------------------------------------
@@ -3378,8 +3065,10 @@ void GfaGapfill::save_haplotype_(
         {"S", "SN:Z", "sample the contig comes from"},
         {"S", "CP:i", "component of the input graph"},
         {"S", "GF:Z", "filled gaps, as start-end on this contig"},
+        {"S", "NG:Z", "N's of scaffold joins, as start-end on this contig"},
         {"S", "SC:Z", "input contig pieces it is made of, as contig:start-end+/- on those contigs"},
         {"S", "GS:Z", "the haplotypes filling its gaps in GF order, as sample.hap:start-end+ on the filling walk"},
+        {"S", "PB:Z", "unitig phase blocks of the primary (--utg_votes), as id:start-end on this contig; an id on hap1 and hap2 is one block"},
     });
     with_seq.save(header);
     no_seq.save(header);
@@ -3388,7 +3077,7 @@ void GfaGapfill::save_haplotype_(
     std::unordered_set<std::string> output_names;
     for (const Chain* chain_ptr : chains) {
         const Chain& chain = *chain_ptr;
-        if (!chain.gaps.empty() || chain.source_fragments.empty()) continue;
+        if (chain.parts.size() > 1) continue;
         const Fragment& source = fragments_[chain.source_fragments.front()];
         output_names.insert(output_contig_name(paths_[source.path_id].name, chain.sample));
     }
@@ -3398,36 +3087,35 @@ void GfaGapfill::save_haplotype_(
     size_t primary_number = 0;
     for (const Chain* chain_ptr : chains) {
         const Chain& chain = *chain_ptr;
-        if (chain.source_fragments.empty()) continue;
-        const bool gap_filled = !chain.gaps.empty();
+        const bool pieced = chain.parts.size() > 1;
         const Fragment& first_source = fragments_[chain.source_fragments.front()];
 
         // ------------------------------------------------ Choose output name ------------------------------------------------
         std::string name = output_contig_name(paths_[first_source.path_id].name, chain.sample);
-        if (primary) {
-            name = numbered_contig_name(hap, primary_kind, ++primary_number);
-        } else if (gap_filled) {
+        if (role != OutputRole::SAMPLE) {
+            name = numbered_contig_name(hap, role == OutputRole::PRIMARY ? "pr" : "lq", ++primary_number);
+        } else if (pieced) {
             do {
                 name = numbered_contig_name(hap, "gf", ++filled_number);
             } while (!output_names.insert(name).second);
         }
 
         // ------------------------------------------------ Choose graph path ------------------------------------------------
-        const std::vector<Vertex>& assembled_vertices = gap_filled ? chain.vertices : paths_[first_source.path_id].vertices;
+        const std::vector<Vertex>& assembled_vertices = pieced ? chain.vertices : paths_[first_source.path_id].vertices;
 
         // ------------------------------------------------ Prepare sequence state ------------------------------------------------
         uint64_t assembled_length = 0;
         bool sequence_available = true;
         std::string sequence;
-        std::vector<std::pair<uint64_t, uint64_t>> intervals;
+        std::vector<std::pair<uint64_t, uint64_t>> gap_intervals(chain.gaps.size());  // the fill or N's of each gap, on this contig
 
         // ------------------------------------------------ Build chain sequence ------------------------------------------------
-        if (gap_filled) {
+        if (pieced) {
             sequence.reserve(chain_length_(chain));
             for (const Chain::Part& chain_part : chain.parts) {
                 const uint64_t part_length = chain_part.end - chain_part.begin;
-                if (chain_part.filled) {
-                    intervals.emplace_back(assembled_length, assembled_length + part_length);
+                if (chain_part.fragment == UINT32_MAX) {
+                    gap_intervals[chain_part.gap] = {assembled_length, assembled_length + part_length};
                 }
                 if (chain_part.begin < chain_part.end) {
                     std::string part;
@@ -3438,6 +3126,8 @@ void GfaGapfill::save_haplotype_(
                                 chain_part.begin, chain_part.end - chain_part.begin
                             );
                         }
+                    } else if (chain_part.fragment == UINT32_MAX) {
+                        part.assign(part_length, 'N');
                     } else {
                         part = fragment_subsequence_(
                             fragments_[chain_part.fragment], chain_part.begin, chain_part.end
@@ -3480,8 +3170,18 @@ void GfaGapfill::save_haplotype_(
                 const uint32_t overlap = i == 0 ? 0 : get_arc_ow(assembled_vertices[i - 1], vertex);
                 path_length += node_length > overlap ? node_length - overlap : 0;
             }
-            if (path_length == assembled_length) {
-                reference_paths->push_back({name, assembled_vertices});
+            std::vector<ContigEdit> scaffold_edits;  // the N's, which the node path does not spell
+            std::vector<uint64_t> scaffold_bp;
+            uint64_t n_bases = 0;
+            for (size_t i = 0; i < chain.gaps.size(); ++i) {
+                if (!chain.gaps[i].scaffold) continue;
+                const auto [begin, end] = gap_intervals[i];
+                scaffold_edits.push_back({begin, end, 0, -static_cast<int64_t>(n_bases)});
+                scaffold_bp.push_back(begin - n_bases);
+                n_bases += end - begin;
+            }
+            if (path_length + n_bases == assembled_length) {
+                reference_paths->push_back({name, assembled_vertices, 0, 0, "", std::move(scaffold_edits), std::move(scaffold_bp)});
             } else {
                 warning_stream() << "  ! Contig not used as VCF reference: "
                                  << name << " (node path " << path_length
@@ -3493,37 +3193,42 @@ void GfaGapfill::save_haplotype_(
         std::ostringstream tags;
         tags << "\tLN:i:" << assembled_length << "\tSN:Z:" << chain.sample
              << "\tCP:i:" << chain.component;
-        if (!intervals.empty()) {
-            tags << "\tGF:Z:";
-            for (size_t i = 0; i < intervals.size(); ++i) {
-                if (i) tags << ',';
-                tags << intervals[i].first << '-' << intervals[i].second;
+        for (const bool scaffold : {false, true}) {  // GF: the fills, NG: the N's
+            const char* separator = scaffold ? "\tNG:Z:" : "\tGF:Z:";
+            for (size_t i = 0; i < chain.gaps.size(); ++i) {
+                if (chain.gaps[i].scaffold != scaffold) continue;
+                tags << separator << gap_intervals[i].first << '-' << gap_intervals[i].second;
+                separator = ",";
             }
         }
-        if (gap_filled) {
-            tags << "\tSC:Z:";
-            bool first = true;
+        if (pieced) {
+            const char* separator = "\tSC:Z:";
             for (const Chain::Part& part : chain.parts) {
-                if (part.filled) continue;
-                if (!first) tags << ',';
-                first = false;
+                if (part.fragment == UINT32_MAX) continue;
                 const Fragment& source = fragments_[part.fragment];
                 const GfaPath& path = paths_[source.path_id];
                 const ContigRange range = source.layout_to_contig_range(path, part.begin, part.end);
-                tags << output_contig_name(original_contig(path), chain.sample)
+                tags << separator << output_contig_name(original_contig(path), chain.sample)
                      << ':' << range.begin << '-' << range.end << (source.reverse ? '-' : '+');
+                separator = ",";
             }
-            tags << "\tGS:Z:";
-            first = true;
+            separator = "\tGS:Z:";  // only with a fill
             for (const Chain::Part& part : chain.parts) {
                 if (!part.filled) continue;
-                if (!first) tags << ',';
-                first = false;
                 const Candidate& gap = chain.gaps[part.gap];
                 const Fragment& bridge = fragments_[gap.bridge];
-                tags << bridge.sample << ".hap" << static_cast<uint32_t>(bridge.hap)
+                tags << separator << bridge.sample << ".hap" << static_cast<uint32_t>(bridge.hap)
                      << ':' << part.begin << '-' << part.end << '+';
+                separator = ",";
             }
+        }
+        const bool reversed = !pieced && first_source.reverse;  // written on the strand of its P line, against the layout
+        const size_t written_blocks = role == OutputRole::PRIMARY ? chain.phase_blocks.size() : 0;  // none in lowQ
+        const char* separator = "\tPB:Z:";
+        for (size_t i = 0; i < written_blocks; ++i) {
+            const Chain::PhaseBlock& block = chain.phase_blocks[reversed ? written_blocks - 1 - i : i];
+            tags << separator << block.id << ':' << (reversed ? assembled_length - block.end : block.begin) << '-' << (reversed ? assembled_length - block.begin : block.end);
+            separator = ",";
         }
 
         // ------------------------------------------------ Write GFA segment records ------------------------------------------------
@@ -3533,7 +3238,7 @@ void GfaGapfill::save_haplotype_(
         no_seq.save("S\t" + name + "\t*" + tags.str() + '\n');
 
         // ------------------------------------------------ Add gap report records ------------------------------------------------
-        for (size_t i = 0; !primary && i < intervals.size() && i < chain.gaps.size(); ++i) {
+        for (size_t i = 0; role == OutputRole::SAMPLE && i < chain.gaps.size(); ++i) {
             const Candidate& candidate = chain.gaps[i];
             records_.push_back({
                 chain.sample,
@@ -3543,19 +3248,78 @@ void GfaGapfill::save_haplotype_(
                 paths_[fragments_[candidate.bridge].path_id].name,
                 hap,
                 chain.component,
-                intervals[i].first,
-                intervals[i].second,
+                gap_intervals[i].first,
+                gap_intervals[i].second,
                 candidate.left_boundary.phase.similarity,
-                candidate.right_boundary.phase.similarity
+                candidate.right_boundary.phase.similarity,
+                candidate.phase_score,
+                format_phase_prob_(candidate),
+                candidate.scaffold
             });
         }
+        std::vector<std::string> path_vertices;
+        if (DEBUG_ENABLED) {
+            path_vertices.reserve(assembled_vertices.size());
+            for (Vertex vertex : assembled_vertices) path_vertices.push_back(vertex_name(vertex));
+        }
         GfaGapfillDebugger::chain(
-            name, hap, chain.component, chain.gaps.size() + 1,
-            intervals.size(), assembled_length
+            name, hap, chain.component, chain.source_fragments.size(),
+            gap_intervals.size(), assembled_length, path_vertices
         );
     }
 
     log_stream() << "  - " << std::filesystem::path(prefix).filename().string() << ": " << chains.size() << " contigs\n";
+}
+
+// The chains of one output, those that scaffold joins link end to end merged into one chain with --scaffold_n N's at each join (the merged copies kept in scaffolds)
+std::vector<const GfaGapfill::Chain*> GfaGapfill::join_scaffold_chains_(
+    const std::vector<const Chain*>& chains,
+    std::deque<Chain>& scaffolds
+) const {
+    // ------------------------------------------------ Link each chain to the one its last contig is scaffold-joined to ------------------------------------------------
+    std::unordered_map<uint32_t, const Chain*> chain_by_first;  // first contig -> its chain
+    for (const Chain* chain : chains) chain_by_first.emplace(chain->source_fragments.front(), chain);
+    std::unordered_map<const Chain*, std::pair<const Chain*, const Candidate*>> next;  // the chain after the join, and the join
+    std::unordered_set<const Chain*> joined;  // chains after a scaffold join
+    for (const Chain* chain : chains) {
+        const auto join = scaffold_joins_.find(chain->source_fragments.back());
+        if (join == scaffold_joins_.end()) continue;
+        const auto right = chain_by_first.find(join->second.right);
+        if (right == chain_by_first.end()) continue;
+        next.emplace(chain, std::make_pair(right->second, &join->second));
+        joined.insert(right->second);
+    }
+
+    // ------------------------------------------------ Merge each run of linked chains into a copy of its first chain ------------------------------------------------
+    std::vector<const Chain*> merged;
+    merged.reserve(chains.size());
+    for (const Chain* chain : chains) {
+        if (joined.count(chain)) continue;
+        if (!next.count(chain)) {
+            merged.push_back(chain);
+            continue;
+        }
+        Chain& scaffold = scaffolds.emplace_back(*chain);
+        uint64_t length = chain_length_(*chain);  // of the scaffold so far
+        for (auto link = next.find(chain); link != next.end(); link = next.find(link->second.first)) {
+            const auto& [right, join] = link->second;
+            const uint32_t gap = static_cast<uint32_t>(scaffold.gaps.size());
+            scaffold.gaps.push_back(*join);
+            scaffold.parts.push_back({UINT32_MAX, gap, 0, params_.scaffold_n, false});
+            length += params_.scaffold_n;  // where the right chain starts
+            for (Chain::PhaseBlock block : right->phase_blocks) scaffold.phase_blocks.push_back({block.begin + length, block.end + length, block.id});
+            for (Chain::Part part : right->parts) {
+                if (part.gap != UINT32_MAX) part.gap += gap + 1;
+                scaffold.parts.push_back(part);
+            }
+            scaffold.gaps.insert(scaffold.gaps.end(), right->gaps.begin(), right->gaps.end());
+            scaffold.vertices.insert(scaffold.vertices.end(), right->vertices.begin(), right->vertices.end());
+            scaffold.source_fragments.insert(scaffold.source_fragments.end(), right->source_fragments.begin(), right->source_fragments.end());
+            length += chain_length_(*right);
+        }
+        merged.push_back(&scaffold);
+    }
+    return merged;
 }
 
 
@@ -3692,6 +3456,79 @@ GfaGapfillBoundary::Boundary GfaGapfillBoundary::inspect(
         target, target_pos, bridge, bridge_pos, before
     );
     return boundary;
+}
+
+// --part_phase: the nearest --phase_sites phase sites from a gap end inward to stop_pos, the bridge's node on the target farthest from the gap: at a bubble of at most --phase_len bp between two nodes the target shares with just one of its other contigs, where the two differ, the bridge has one allele and another contig of its sample the other
+void GfaGapfillBoundary::count_phase_sites(
+    uint32_t target_id, uint32_t target_pos, uint32_t bridge_id, uint32_t stop_pos,
+    const std::vector<uint32_t>& target_others, const std::vector<uint32_t>& bridge_others, bool before, PhaseSupport& phase
+) const {
+    if (target_others.empty() || bridge_others.empty()) return;  // no sample with two alleles to compare
+    const GfaGapfill::Fragment& target = gapfill_.fragments_[target_id];
+    const GfaGapfill::Fragment& bridge = gapfill_.fragments_[bridge_id];
+    const uint64_t phase_len = gapfill_.params_.phase_len;
+
+    // The allele of a contig between two target nodes it walks in their order, along the target; its first node, or UINT32_MAX
+    const auto read_allele = [&](const GfaGapfill::Fragment& contig, Vertex from, Vertex to, std::vector<Vertex>& allele) {
+        uint32_t begin = contig.index_of(from), end = contig.index_of(to);
+        const bool forward = begin != UINT32_MAX && end != UINT32_MAX && begin < end;
+        if (!forward) {
+            begin = contig.index_of(to.flip());
+            end = contig.index_of(from.flip());
+            if (begin == UINT32_MAX || end == UINT32_MAX || begin > end) return UINT32_MAX;
+        }
+        if (contig.path_bp[end] - contig.path_bp[begin + 1] > phase_len) return UINT32_MAX;
+        allele.assign(contig.vertices.begin() + begin + 1, contig.vertices.begin() + end);
+        if (!forward) reverse_walk(allele);
+        return begin;
+    };
+
+    // The other contig that alone walks a target node, on either strand; SIZE_MAX for none or several
+    const auto only_walker = [&](Vertex vertex) {
+        size_t other = SIZE_MAX, walks = 0;
+        for (size_t k = 0; k < target_others.size(); ++k) {
+            const GfaGapfill::Fragment& contig = gapfill_.fragments_[target_others[k]];
+            if (contig.index_of(vertex) == UINT32_MAX && contig.index_of(vertex.flip()) == UINT32_MAX) continue;
+            other = k;
+            ++walks;
+        }
+        return walks == 1 ? other : SIZE_MAX;
+    };
+    const auto is_anchor = [&](Vertex vertex) {  // a target node one other contig alone walks
+        return (target.index_of(vertex) != UINT32_MAX || target.index_of(vertex.flip()) != UINT32_MAX) && only_walker(vertex) != SIZE_MAX;
+    };
+
+    const uint64_t edge = before ? target.path_bp[target_pos + 1] : target.path_bp[target_pos];  // the outer edge of the gap's anchor node
+    const uint32_t steps = (before ? target_pos - stop_pos : stop_pos - target_pos) + 1;
+    std::vector<uint32_t> previous(target_others.size(), UINT32_MAX);  // the last anchor of each other contig
+    std::vector<Vertex> target_allele, other_allele, bridge_allele, bridge_other_allele;
+    for (uint32_t step = 0; step < steps && phase.sites() < gapfill_.params_.phase_sites; ++step) {
+        // ------------------------------------------------ Anchor: a node one other contig walks ------------------------------------------------
+        const uint32_t pos = before ? target_pos - step : target_pos + step;
+        const size_t other = only_walker(target.vertices[pos]);
+        if (other == SIZE_MAX) continue;
+        const uint32_t last = std::exchange(previous[other], pos);
+        if (last == UINT32_MAX) continue;
+
+        // ------------------------------------------------ Bubble between its two anchors ------------------------------------------------
+        const uint32_t from_pos = std::min(last, pos), to_pos = std::max(last, pos);
+        const Vertex from = target.vertices[from_pos], to = target.vertices[to_pos];
+        if (target.path_bp[to_pos] - target.path_bp[from_pos + 1] > phase_len || read_allele(gapfill_.fragments_[target_others[other]], from, to, other_allele) == UINT32_MAX) continue;
+        target_allele.assign(target.vertices.begin() + from_pos + 1, target.vertices.begin() + to_pos);
+        if (target_allele == other_allele || std::any_of(other_allele.begin(), other_allele.end(), is_anchor) || target.layout_to_contig_range(gapfill_.paths_[target.path_id], target.path_bp[from_pos], target.path_bp[to_pos + 1]).edited) continue;
+
+        // ------------------------------------------------ Site of the bridge ------------------------------------------------
+        const uint32_t bridge_from = read_allele(bridge, from, to, bridge_allele);
+        if (bridge_from == UINT32_MAX || (bridge_allele != target_allele && bridge_allele != other_allele)) continue;
+        const bool same = bridge_allele == target_allele;
+        const uint32_t bridge_to = bridge_from + static_cast<uint32_t>(bridge_allele.size()) + 1;
+        if (bridge.layout_to_contig_range(gapfill_.paths_[bridge.path_id], bridge.path_bp[bridge_from], bridge.path_bp[bridge_to + 1]).edited) continue;
+        if (std::none_of(bridge_others.begin(), bridge_others.end(), [&](uint32_t id) {
+                return read_allele(gapfill_.fragments_[id], from, to, bridge_other_allele) != UINT32_MAX && bridge_other_allele == (same ? other_allele : target_allele);
+            })) continue;
+        ++(same ? phase.same_sites : phase.opposite_sites);
+        phase.sites_bp = before ? edge - target.path_bp[from_pos] : target.path_bp[to_pos + 1] - edge;
+    }
 }
 
 // Anchor discovery keeps graph order and rejects ambiguous or non-unique bridge intervals.

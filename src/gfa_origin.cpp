@@ -42,6 +42,20 @@ void record_path_edit(GfaPath& path, uint64_t begin, uint64_t end, uint64_t leng
 
 }  // namespace
 
+std::vector<std::pair<uint32_t, uint32_t>> find_rising_pairs(const std::vector<std::pair<uint32_t, uint32_t>>& pairs) {
+    std::vector<uint32_t> tails, previous(pairs.size(), UINT32_MAX);  // tails[k] ends the chain of k + 1 with the lowest end
+    for (uint32_t f = 0; f < pairs.size(); ++f) {
+        const auto at = std::lower_bound(tails.begin(), tails.end(), pairs[f].second, [&](uint32_t t, uint32_t second) { return pairs[t].second < second; });
+        if (at != tails.begin()) previous[f] = *std::prev(at);
+        if (at == tails.end()) tails.push_back(f);
+        else *at = f;
+    }
+    std::vector<std::pair<uint32_t, uint32_t>> chain;
+    for (uint32_t f = tails.empty() ? UINT32_MAX : tails.back(); f != UINT32_MAX; f = previous[f]) chain.push_back(pairs[f]);
+    std::reverse(chain.begin(), chain.end());
+    return chain;
+}
+
 std::vector<PathEdit> find_path_edits(std::span<const Vertex> old_walk, std::span<const Vertex> new_walk, uint64_t begin_bp, const std::vector<GfaNode>& nodes) {
     // ------------------------------------------------ Vertices both walks have in the same order ------------------------------------------------
     std::unordered_map<Vertex, uint32_t> old_index;  // vertex -> its index on old_walk (a P line visits a node once)
@@ -50,21 +64,14 @@ std::vector<PathEdit> find_path_edits(std::span<const Vertex> old_walk, std::spa
     for (uint32_t j = 0; j < new_walk.size(); ++j) {
         if (const auto it = old_index.find(new_walk[j]); it != old_index.end()) found.emplace_back(j, it->second);
     }
-    std::vector<uint32_t> tails, previous(found.size(), UINT32_MAX);  // the longest chain of rising old indices: tails[k] ends the chain of k + 1 with the lowest end
-    for (uint32_t f = 0; f < found.size(); ++f) {
-        const auto at = std::lower_bound(tails.begin(), tails.end(), found[f].second, [&](uint32_t t, uint32_t old) { return found[t].second < old; });
-        if (at != tails.begin()) previous[f] = *std::prev(at);
-        if (at == tails.end()) tails.push_back(f);
-        else *at = f;
-    }
-    std::vector<std::pair<uint32_t, uint32_t>> kept{{static_cast<uint32_t>(new_walk.size()), static_cast<uint32_t>(old_walk.size())}};  // the vertices that stay (new and old index), last first, after a stop at the ends of both walks
-    for (uint32_t f = tails.empty() ? UINT32_MAX : tails.back(); f != UINT32_MAX; f = previous[f]) kept.push_back(found[f]);
+    std::vector<std::pair<uint32_t, uint32_t>> kept = find_rising_pairs(found);  // the vertices that stay (new and old index)
+    kept.emplace_back(static_cast<uint32_t>(new_walk.size()), static_cast<uint32_t>(old_walk.size()));  // then a stop at the ends of both walks
 
     // ------------------------------------------------ Edits between them ------------------------------------------------
     std::vector<PathEdit> edits;
     uint64_t path_bp = begin_bp;
     uint32_t i = 0, j = 0;
-    for (auto it = kept.rbegin(); it != kept.rend(); ++it) {
+    for (auto it = kept.begin(); it != kept.end(); ++it) {
         uint64_t old_length = 0, new_length = 0;
         for (; i < it->second; ++i) old_length += nodes[old_walk[i].node()].length;
         for (; j < it->first; ++j) new_length += nodes[new_walk[j].node()].length;

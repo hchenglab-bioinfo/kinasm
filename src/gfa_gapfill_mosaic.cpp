@@ -168,6 +168,7 @@ public:
                         if (!equal) continue;
 
                         const uint32_t end = hit.position + static_cast<uint32_t>(allele.size()) - 1;
+                        if (path.path->spans_scaffold(path.begins[hit.position], path.begins[end])) continue;
                         if (std::find(places.begin(), places.end(), std::make_tuple(hit.path, hit.position, end)) != places.end()) continue;
                         places.emplace_back(hit.path, hit.position, end);
                         const uint64_t first_pos = path.begins[hit.position]
@@ -320,8 +321,10 @@ void GfaGapfillMosaic::save(const std::string& prefix, const std::string& comman
         const IndexedPath& path = paths[path_id];
         block_count += blocks[path_id].size();
 
+        const std::vector<uint64_t>& scaffold_bp = path.path->scaffold_bp;
         std::vector<uint64_t> cuts{0, path.length};
-        cuts.reserve(retained[path_id].size() * 2 + blocks[path_id].size() * 2 + 2);
+        cuts.reserve(retained[path_id].size() * 2 + blocks[path_id].size() * 2 + scaffold_bp.size() + 2);
+        cuts.insert(cuts.end(), scaffold_bp.begin(), scaffold_bp.end());
         for (const Block& block : blocks[path_id]) {
             cuts.push_back(block.begin);
             cuts.push_back(block.end);
@@ -336,26 +339,31 @@ void GfaGapfillMosaic::save(const std::string& prefix, const std::string& comman
         const std::string& contig = original_contig(*path.path);
         std::vector<uint32_t> backbone;
         backbone.reserve(cuts.size() - 1);
+        PathRecord reference_path;  // the backbone, with a segment of N's at each scaffold join
+        reference_path.name = contig;
+        uint64_t contig_end = 0;  // where the last piece ends on the original contig
         for (size_t i = 1; i < cuts.size(); ++i) {
             if (cuts[i - 1] >= cuts[i]) continue;
             const uint64_t begin = cuts[i - 1];
             const uint64_t end = cuts[i];
             const ContigRange piece = path_to_contig_range(*path.path, begin, end);  // on the original contig
+            if (std::binary_search(scaffold_bp.begin(), scaffold_bp.end(), begin)) {
+                reference_path.segments.push_back({static_cast<uint32_t>(output.segments.size()), false});
+                output.segments.push_back({contig + ':' + std::to_string(contig_end) + '-' + std::to_string(piece.begin), std::string(piece.begin - contig_end, 'N'), {}, piece.begin - contig_end});
+            }
             const std::string base = contig + ':' + std::to_string(piece.begin) + '-' + std::to_string(piece.end);
             std::string name = base;
             for (size_t copy = 2; !backbone_names.insert(name).second; ++copy) name = base + '_' + std::to_string(copy);
             const std::string sequence = path.sequence.empty() ? "*" : path.sequence.substr(begin, end - begin);
             backbone.push_back(static_cast<uint32_t>(output.segments.size()));
+            reference_path.segments.push_back({backbone.back(), false});
             output.segments.push_back({name, sequence, {}, end - begin});
+            contig_end = piece.end;
         }
 
-        for (size_t i = 1; i < backbone.size(); ++i) {
-            output.edges.push_back({backbone[i - 1], backbone[i], false, false});
+        for (size_t i = 1; i < reference_path.segments.size(); ++i) {
+            output.edges.push_back({reference_path.segments[i - 1].first, reference_path.segments[i].first, false, false});
         }
-
-        PathRecord reference_path;
-        reference_path.name = contig;
-        for (uint32_t segment : backbone) reference_path.segments.push_back({segment, false});
         output.paths.push_back(std::move(reference_path));
 
         for (const Placement& placement : retained[path_id]) {

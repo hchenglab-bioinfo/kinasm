@@ -4210,6 +4210,7 @@ public:
         const auto add_place = [&](const Occurrence& occurrence, uint32_t allele_id, uint32_t path_size, bool reverse) {
             const IndexedPath& path = paths_[occurrence.path_id];
             const uint32_t last = occurrence.position + path_size - 1;
+            if (path.path->spans_scaffold(path.begins[occurrence.position] - path.path->trimmed_bp, path.begins[last] - path.path->trimmed_bp)) return;
 
             ReferencePlace candidate;
             candidate.path_id = occurrence.path_id;
@@ -4439,7 +4440,17 @@ std::vector<MosaicSite> BubbleWriter::save_vcf(
             const auto [begin, end] = contig_records[i];
             const uint32_t path_id = path_ids.at(vcf_records[begin].chrom);
             const std::string sequence = annotation.uses_sequence() ? reference_index.sequence(path_id) : std::string();
-            annotation.annotate({vcf_records.data() + begin, end - begin}, sequence, reference_index.trimmed_bp(path_id));
+            const std::vector<uint64_t>& scaffold_bp = reference_index.path(path_id).scaffold_bp;
+            const uint64_t offset = reference_index.trimmed_bp(path_id);
+            for (size_t k = 0, first = begin; k <= scaffold_bp.size(); ++k) {  // each stretch between scaffold N's on its own
+                const uint64_t from = k ? scaffold_bp[k - 1] : 0;
+                const uint64_t to = k < scaffold_bp.size() ? scaffold_bp[k] : UINT64_MAX;
+                size_t last = first;
+                while (last < end && vcf_records[last].pos - 1 - offset < to) ++last;
+                const std::string_view stretch = annotation.uses_sequence() && sequence != "*" ? std::string_view(sequence).substr(from, to - from) : std::string_view(sequence);
+                annotation.annotate({vcf_records.data() + first, last - first}, stretch, offset + from);
+                first = last;
+            }
             prog.hit();
         });
         pool.stop();

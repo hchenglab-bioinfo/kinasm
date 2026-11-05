@@ -186,11 +186,16 @@ struct GapfillOpts {
     std::vector<std::string> part_phase;  // samples phased only within each contig
     uint32_t phase_len = 10;
     uint64_t phase_win = 500'000;
+    uint32_t phase_sites = 1000;  // --part_phase: the phase sites judged at each gap end, the nearest ones; fewer where the bridge ends
+    double phase_prob = 0.9;  // --part_phase: a join needs this share of the phase sites at each end agreeing with the bridge; 0 disables
+    uint32_t phase_guides = 1;  // a join needs bridges passing --phase_prob from this many other --part_phase samples (a male's chrX and chrY: any one bridge)
+    uint32_t utg_votes = 2;  // unitigs of other samples, all agreeing, that join two primary phase blocks; 0 disables
 
     // gap detection, selection, and replacement
     uint64_t min_contig = 1'000'000;
     uint64_t max_gap = 2'000'000;
     uint64_t max_discard = 200'000;
+    uint64_t scaffold_n = 100;  // N's of a scaffold join; 0 disables
     double max_overlap = 0.1;
     uint64_t min_shared = 1'000'000;
     double span_sim = 0.7;

@@ -105,7 +105,7 @@ Fills each sample's contig gaps with contigs that span them and writes the final
 liftasm gapfill -t 16 -g out.msfix.gfa
 ```
 
-Outputs: `out.gapfill.{tsv,relocations.tsv,html}` (filled gaps, moved contig ends, report), the haplotype GFAs of each sample and of the primary (the best sample per component, a graph part of about a chromosome; `lowQ`: its low-quality contigs), and the VCFs `out.primary.hap{1,2}.gapfill.bubbles.vcf`.
+Outputs: `out.gapfill.{tsv,relocations.tsv,html}` (filled and scaffolded gaps, moved contig ends, report), the haplotype GFAs of each sample and of the primary (the best sample per component, a graph part of about a chromosome; `lowQ`: its low-quality contigs), and the VCFs `out.primary.hap{1,2}.gapfill.bubbles.vcf`.
 
 For a family, build the graph with `collapse --repeat_mask 0,0,0`, skip `msreads` and `msfix`, and run `gapfill --trio PAT,MAT --full_phase CHILD` on `out.iter3.collapse.gfa`, e.g. `--trio NA12889,NA12890 --full_phase NA12877`. Each child haplotype takes only its parent's sequence; the VCFs go on the child, with de novo alleles marked (MT tag), and no `out.primary.*` files are written.
 
@@ -113,9 +113,13 @@ For a family, build the graph with `collapse --repeat_mask 0,0,0`, skip `msreads
 | --- | --- |
 | `--trio PAT,MAT` | father and mother of the `--full_phase` children |
 | `--full_phase STR ...` | trio-binned samples; needs `--trio` |
-| `--part_phase STR ...` | Hi-C or Pore-C phased samples (beta) |
+| `--part_phase STR ...` | Hi-C or Pore-C phased samples, `all`: every sample but the co-assemblies; a gap takes a copy of another `--part_phase` sample's contig, and joined contigs move onto one haplotype |
+| `--phase_prob FLOAT` `[0.9]` | join `--part_phase` contigs only where, at each end, at least this share of the phase sites agree with the bridge (`phase_prob` in `out.gapfill.tsv`); `0` disables |
+| `--phase_guides INT` `[1]` | join `--part_phase` contigs only where bridges from at least this many other `--part_phase` samples pass `--phase_prob` (a male's chrX and chrY: any one bridge, no `--phase_prob` check) |
+| `--utg_votes INT` `[2]` | join two primary phase blocks where at least this many unitigs of other samples link them and none disagrees; swaps stretches between primary hap1 and hap2 and lists the unitig phase blocks in PB tags; `0` disables; off where the primary is a `--part_phase` sample |
 | `--min_contig INT` `[1Mb]` | shortest contig used |
-| `--max_gap INT` `[2Mb]` | largest gap filled |
+| `--max_gap INT` `[2Mb]` | largest gap filled; `msfix` co-assemblies may bridge larger ones |
+| `--scaffold_n INT` `[100]` | N's joining two whole contigs where no fill of their gap keeps the limits and one fails only on `--max_discard`; `0` disables; not for `--part_phase` samples |
 | `--vcf_sample STR` `[primary]` | sample whose contigs are the VCF reference (`out.STR.hap{1,2}.gapfill.bubbles.vcf`); `--trio`: the child (give it with two or more children) |
 | `--vcf_coord STR` `[gapfill]` | VCF positions after gap filling, or on the input contigs (`original`: `out.<sample>.hap{1,2}.bubbles.vcf`) |
 | `--mosaic_freq FLOAT` `[0]` | mark alleles carried by at most this share of the samples as mosaic (MT, TF) and write a mosaic GFA; `0` disables, not with `--trio` |
@@ -126,7 +130,7 @@ For a family, build the graph with `collapse --repeat_mask 0,0,0`, skip `msreads
 | `--max_overlap FLOAT` `[0.1]` | largest overlap of the two contigs of a gap |
 | `--min_shared INT` `[1Mb]` | shared sequence a bridging contig needs with each side |
 | `--span_sim FLOAT` `[0.7]` | prefer joins the sample's other haplotype also spans |
-| `--phase_len INT` `[10]`, `--phase_win INT` `[500kb]` | match haplotypes across a gap with bubbles whose paths are at most `--phase_len` bp, within `--phase_win` of each end |
+| `--phase_len INT` `[10]`, `--phase_win INT` `[500kb]`, `--phase_sites INT` `[1000]` | use bubbles whose paths are at most `--phase_len` bp: within `--phase_win` of each end to rank the bridges of a gap (phase score), the nearest `--phase_sites` phase sites at each end to judge `--part_phase` joins |
 | `--dedup_sim FLOAT` `[0.95]` | drop a contig when this much of it matches a filled gap or a larger contig |
 | `--dedup_len INT` `[10Mb]` | a primary component up to this size goes on the haplotype that lacks it; it goes to lowQ instead when that haplotype already has it, or when it lies inside a component with large contigs on the other haplotype only (e.g. male chrY) |
 | `--repeat_mask INT,INT,INT` `[18,6,2]` | `--trio`: a child allele that differs from a parent allele only inside one tandem repeat is not de novo; `0,0,0` disables |

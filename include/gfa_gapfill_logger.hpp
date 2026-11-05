@@ -17,6 +17,7 @@ public:
     static void component(const std::string& sample, uint32_t component, size_t paths);
     static void overlap(const std::string& a, const std::string& b, uint64_t shared_bp, uint64_t overlap_bp, double similarity, double a_fraction, double b_fraction, const BoundarySupport& left, const BoundarySupport& right);
     static void search(const std::string& sample, size_t paths, uint64_t tested, uint64_t low_support, uint64_t wrong_group, uint64_t anchor_failed, size_t candidates);
+    static void phase_sites(const std::string& left, const std::string& right, const std::string& bridge, uint32_t left_same, uint32_t left_opposite, uint64_t left_sites_bp, uint32_t right_same, uint32_t right_opposite, uint64_t right_sites_bp, double phase_prob);
     static void candidate(const std::string& left, const std::string& right, const std::string& bridge, uint32_t component, double left_phase, double right_phase, uint64_t left_target_bp, uint64_t left_bridge_bp, uint64_t right_target_bp, uint64_t right_bridge_bp, bool homolog_span, double phase_score);
 
     // Candidate selection and node-level graph walk.
@@ -25,5 +26,9 @@ public:
 
     // Haplotype output.
     static void primary_candidate(uint32_t component, const std::string& sample, uint64_t component_bp, uint64_t hap1_ng50, uint64_t hap2_ng50);
-    static void chain(const std::string& name, uint8_t hap, uint32_t component, size_t contigs, size_t gaps, uint64_t bp);
+    static void chain(const std::string& name, uint8_t hap, uint32_t component, size_t contigs, size_t gaps, uint64_t bp, const std::vector<std::string>& vertices);
+
+    // Primary phase blocks (--utg_votes).
+    static void utg_vote(uint32_t component, const std::string& hap1, const std::string& sample, uint32_t utg, bool opposite);
+    static void phase_junction(uint32_t component, const std::string& hap1, const std::string& hap2, uint32_t same, uint32_t opposite, const char* decision, bool swapped);
 };

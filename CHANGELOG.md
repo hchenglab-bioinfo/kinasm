@@ -2,6 +2,19 @@
 
 Main work of this branch (v0.1.3 to v0.2): `collapse` gains CTG mode, which collapses the hap1/hap2 contigs of every sample into one graph. `msreads` then extracts the reads of the low-confidence and gap regions, the user co-assembles them, `msfix` brings the co-assemblies into the graph, and `gapfill` fills the contig gaps.
 
+## v0.2-r49 (N scaffolds, unitig phase blocks and Hi-C joins) (2026-11-05)
+
+### Added
+
+- `gapfill --scaffold_n INT` (default 100): where no fill of a gap keeps the limits and one fails only on `--max_discard`, and the two contigs do not overlap, they are joined whole with INT N's (NG:Z tag, `scaffold` in the new last column `join` of `out.gapfill.tsv`; no VCF record spans the N's); not for `--part_phase` samples. Before, such gaps stayed open.
+- `gapfill --utg_votes INT` (default 2): the primary's phase blocks, the stretches its sample's unitigs hold in phase, are joined where at least INT unitigs of other samples link two of them and none disagrees, swapping stretches between primary hap1 and hap2 (PB:Z tag), except where the primary is a `--part_phase` sample. Before, the primary's hap1 and hap2 followed its sample's contigs.
+
+### Changed
+
+- `gapfill --part_phase` (`all`: every sample but the co-assemblies) trusts the phase of Hi-C or Pore-C contigs only within each contig: a gap takes a copy of another `--part_phase` sample's contig only where at least `--phase_prob` (default 0.9) of the nearest `--phase_sites` (default 1000) phase sites at each end agree with that contig (`phase_prob` column of `out.gapfill.tsv`), and such bridges come from at least `--phase_guides` (default 1) other `--part_phase` samples; the joined contigs move onto one haplotype. Before, joins followed the hap1/hap2 labels of the contigs, so on Hi-C assemblies some joins linked contigs of different haplotypes.
+- `out.gapfill.tsv` names two columns as the HTML report does: `phase_match` and the new `phase_score`. Before, `phase_match` was `phase`.
+- The help of `collapse`, `msreads`, `msfix` and `gapfill` gives each option on one line. Before, many options had extra note lines.
+
 ## v0.2-r48 (unitigs in VCFs and input-contig coordinate fix) (2026-11-02)
 
 ### Added

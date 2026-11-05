@@ -1,4 +1,5 @@
 #pragma once
+#include <algorithm>
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -17,6 +18,14 @@ struct ReferencePath {
     uint64_t trimmed_end_bp{0};            // bp cut off the end of the contig (P line tag TE:i)
     std::string contig;                    // the original contig, without the sample prefix, when it is not the name
     std::vector<ContigEdit> contig_edits;  // edited contig stretches (P line tag CE:Z)
+    std::vector<uint64_t> scaffold_bp;     // path bp where a contig after scaffold N's starts: no allele or sequence context across them
+
+    // Path bp first and last lie on the two sides of scaffold N's
+    bool spans_scaffold(uint64_t first, uint64_t last) const
+    {
+        const auto join = std::upper_bound(scaffold_bp.begin(), scaffold_bp.end(), first);
+        return join != scaffold_bp.end() && *join <= last;
+    }
 };
 
 enum class Type : uint8_t {

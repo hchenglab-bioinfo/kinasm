@@ -116,6 +116,26 @@ void GfaGapfillDebugger::search(
     debug_stream() << "  - Candidates: " << candidates << '\n';
 }
 
+void GfaGapfillDebugger::phase_sites(
+    const std::string& left,
+    const std::string& right,
+    const std::string& bridge,
+    uint32_t left_same,
+    uint32_t left_opposite,
+    uint64_t left_sites_bp,
+    uint32_t right_same,
+    uint32_t right_opposite,
+    uint64_t right_sites_bp,
+    double phase_prob
+) {
+    if (!DEBUG_ENABLED) return;
+    std::ostringstream out;
+    out << "Phase sites: " << left << " -> " << right << " bridge=" << bridge
+        << " left=" << left_same << ':' << left_opposite << '/' << left_sites_bp << "bp right=" << right_same << ':' << right_opposite << '/' << right_sites_bp << "bp"
+        << " phase_prob=" << std::setprecision(17) << phase_prob;
+    debug_stream() << out.str() << '\n';
+}
+
 void GfaGapfillDebugger::candidate(
     const std::string& left,
     const std::string& right,
@@ -202,11 +222,42 @@ void GfaGapfillDebugger::chain(
     uint32_t component,
     size_t contigs,
     size_t gaps,
-    uint64_t bp
+    uint64_t bp,
+    const std::vector<std::string>& vertices
 ) {
     if (!DEBUG_ENABLED) return;
     debug_stream() << "Output contig: " << name << '\n';
     debug_stream() << "  - Component: " << component << " hap=" << static_cast<uint32_t>(hap) << '\n';
     debug_stream() << "  - Sources: contigs=" << contigs << " gaps=" << gaps << '\n';
     debug_stream() << "  - Length: " << bp << " bp\n";
+    std::ostream& path = debug_stream() << "  - Path:";
+    for (size_t i = 0; i < vertices.size(); ++i) path << (i ? ',' : ' ') << vertices[i];
+    path << '\n';
+}
+
+void GfaGapfillDebugger::utg_vote(
+    uint32_t component,
+    const std::string& hap1,
+    const std::string& sample,
+    uint32_t utg,
+    bool opposite
+) {
+    if (!DEBUG_ENABLED) return;
+    debug_stream() << "UTG vote: component=" << component << " hap1=" << hap1
+                   << " voter=" << sample << ":utg" << utg << ' ' << (opposite ? "opposite" : "same") << '\n';
+}
+
+void GfaGapfillDebugger::phase_junction(
+    uint32_t component,
+    const std::string& hap1,
+    const std::string& hap2,
+    uint32_t same,
+    uint32_t opposite,
+    const char* decision,
+    bool swapped
+) {
+    if (!DEBUG_ENABLED) return;
+    debug_stream() << "Phase junction: component=" << component << " hap1=" << hap1 << " hap2=" << hap2
+                   << " same=" << same << " opposite=" << opposite
+                   << " decision=" << decision << " swapped=" << (swapped ? "yes" : "no") << '\n';
 }

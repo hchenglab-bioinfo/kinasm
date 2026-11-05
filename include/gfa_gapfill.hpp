@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <deque>
 #include <map>
 #include <memory>
 #include <string>
@@ -21,6 +22,9 @@ class GfaGapfillMisassembly;
 // Contig name written by gapfill and msfix: h<hap><kind><6-digit number>l, e.g. h1gf000001l.
 std::string numbered_contig_name(uint8_t hap, const char* kind, size_t number);
 
+// A number written with digits decimals, e.g. 1.23 for (1.234, 2).
+std::string format_decimal(double value, int digits);
+
 
 /* =================================================================================================================
  *                                             GAP BOUNDARY START
@@ -33,6 +37,10 @@ public:
         uint64_t bridge_bp{0};   // Bubble bp examined on the bridge contig.
         uint64_t shared_bp{0};   // Bubble bp shared by both local paths.
         double similarity{-1.0}; // shared_bp / min(target_bp, bridge_bp); -1 if unavailable.
+        uint32_t same_sites{0}, opposite_sites{0}; // --part_phase: phase sites where the bridge has the target's allele, or the other contig's
+        uint64_t sites_bp{0};  // --part_phase: from the gap end to the farthest phase site counted
+        uint32_t sites() const { return same_sites + opposite_sites; }
+        double share() const { return sites() == 0 ? 0.0 : static_cast<double>(same_sites) / sites(); }  // the share that agrees with the bridge; 0 without sites
     };
 
     struct Boundary {
@@ -51,6 +59,8 @@ public:
     bool spans(uint32_t left, uint32_t right, uint32_t bridge) const;
     // Inspect one known overlap boundary for debug output.
     Boundary inspect(uint32_t target, uint32_t target_pos, uint32_t bridge, uint32_t bridge_pos, bool before) const;
+    // --part_phase: count the nearest --phase_sites phase sites from a gap end inward, where the bridge has the target's allele or the other one, the two samples each having both.
+    void count_phase_sites(uint32_t target, uint32_t target_pos, uint32_t bridge, uint32_t stop_pos, const std::vector<uint32_t>& target_others, const std::vector<uint32_t>& bridge_others, bool before, PhaseSupport& phase) const;
 
 private:
     const GfaGapfill& gapfill_;
@@ -135,6 +145,8 @@ protected:
         // A stretch along the layout as bp of the original contig (reads.map; through its P line: TB, CE), and a contig bp back (begin: it begins a stretch)
         ContigRange layout_to_contig_range(const GfaPath& path, uint64_t begin, uint64_t end) const { return reverse ? path_to_contig_range(path, length - end, length - begin) : path_to_contig_range(path, begin, end); }
         uint64_t contig_to_layout_bp(const GfaPath& path, uint64_t bp, bool begin) const { return reverse ? length - contig_to_path_bp(path, bp, !begin) : contig_to_path_bp(path, bp, begin); }
+        // Where it ends after layout
+        int64_t layout_end() const { return layout_start + static_cast<int64_t>(length); }
 
         // The index of an oriented vertex on the path; UINT32_MAX when the path does not walk it
         uint32_t index_of(Vertex vertex) const {
@@ -165,15 +177,16 @@ protected:
         std::vector<Vertex> vertices;   // complete source-to-sink walk
         std::string sequence;           // walk sequence
         uint64_t length{0}, left_cut{0}, right_cut{0}; // full walk and copied interval
+        bool copied{false};             // a copy of the bridge, not a graph walk
     };
 
     struct Candidate {
-        // Why a candidate was kept or dropped during selection.
+        // Why a candidate was kept or dropped.
         enum Status : uint8_t {
             PENDING,             // not selected yet
             KEPT,                // selected
             NO_PATH,             // no bounded source-to-sink graph walk
-            PAIR_CONFLICT,       // incomplete part-phase reciprocal pair
+            LOW_PHASE,           // --part_phase: the bridges do not carry the haplotype of both contigs (--phase_prob, --phase_guides)
             USED_END,            // left/right end already used
             COORDINATE_CONFLICT, // overlaps an already selected connection
             CYCLE                // would create a loop
@@ -186,19 +199,17 @@ protected:
         bool target_overlaps{false};  // whether the target contigs overlap in the graph
         bool homolog_span{false};
         bool coassembled{false};  // bridged by a co-assembled contig, which is taken only where no sample bridges
-        bool over_limits{false};  // cuts more than --max_discard or fills more than --max_gap: compared against, never taken
-        uint32_t phase_group{UINT32_MAX}; // reciprocal part-phase connections selected as one unit
-        uint32_t phase_locus{UINT32_MAX}; // alternative straight/cross units for one overlapping diploid gap
-        uint8_t walk_hap{0}; // output haplotype track after part-phase exchanges
+        bool over_limits{false};  // cuts more than --max_discard or fills more than --max_gap: compared against; taken only as a scaffold join
+        bool scaffold{false};  // a scaffold join: no bridge fills the gap within --max_discard, both contigs stay whole with --scaffold_n N's between them
         std::shared_ptr<FillPath> fill; // final node-level gap sequence
         double phase_score{0.5}; // haplotype support
+        double phase_prob{1.0}; // --part_phase: the share of phase sites agreeing with the bridge at the weaker end; 1 where not counted (other samples, a male's chrX or chrY)
         Status status{PENDING}; // selection result
     };
 
     // Candidate search result produced independently for one sample/thread.
     struct CandidateBatch {
-        std::vector<Candidate> candidates; // within-haplotype gap candidates from one sample
-        std::vector<Candidate> phase_edges; // cross-haplotype assignment evidence for part-phase samples
+        std::vector<Candidate> candidates; // gap candidates of one sample
         uint64_t tested{0}; // pairs tested
         uint64_t low_support{0}; // not enough shared bp
         uint64_t wrong_group{0}; // wrong sample/component/layout
@@ -212,6 +223,9 @@ protected:
         uint32_t component{UINT32_MAX};
         uint64_t gap_beg{0}, gap_end{0};
         double phase_left{0.0}, phase_right{0.0};
+        double phase_score{0.5};
+        std::string phase_prob_text;  // the tsv phase_prob column: format_phase_prob_
+        bool scaffold{false};  // N's of a scaffold join, not a fill
     };
 
     struct RelocationRecord {
@@ -225,10 +239,15 @@ protected:
     struct Chain {
         // One sequence piece copied from a target fragment or node walk.
         struct Part {
-            uint32_t fragment{UINT32_MAX}; // source fragment
-            uint32_t gap{UINT32_MAX}; // gap record for a node-walk piece
-            uint64_t begin{0}, end{0}; // bp range on the fragment
-            bool filled{false}; // copied from a node walk
+            uint32_t fragment{UINT32_MAX}; // source fragment; UINT32_MAX for a node walk or scaffold N's
+            uint32_t gap{UINT32_MAX}; // gap record for a node-walk or N piece
+            uint64_t begin{0}, end{0}; // bp range on the fragment or walk; N's: 0 to their number
+            bool filled{false}; // copied from a node walk or a phased bridge
+        };
+        // A stretch of the primary whose two haplotypes the sample's and other samples' unitigs phase as one (--utg_votes).
+        struct PhaseBlock {
+            uint64_t begin{0}, end{0}; // chain bp along the layout
+            uint32_t id{0}; // one id on hap1 and hap2
         };
         std::string sample; // sample name
         uint8_t hap{0}; // assigned haplotype
@@ -237,12 +256,15 @@ protected:
         std::vector<uint32_t> source_fragments; // fragments used by this chain
         std::vector<Part> parts; // bp pieces used for output
         std::vector<Candidate> gaps; // gap connections in this chain
+        std::vector<PhaseBlock> phase_blocks; // the primary's phase blocks, by position
     };
     using ChainRefs = std::array<std::vector<const Chain*>, 2>;
     struct PrimarySelection {
         ChainRefs primary;
         ChainRefs low_quality;
+        std::deque<Chain> rebuilt_chains;  // primary chains rebuilt with their phase blocks, in place of the sample's
     };
+    enum class OutputRole : uint8_t { SAMPLE, PRIMARY, LOW_QUALITY };  // one haplotype of a sample, of the primary, or of the primary's lowQ chains
 
     /* Configuration followed by pipeline state in production order. */
     GapfillOpts params_;
@@ -272,6 +294,7 @@ protected:
     std::unordered_set<std::string> male_samples_;  // samples with --haploid_xy bp of chrY
     std::vector<std::vector<Vertex>> duplicate_walks_;  // the copies the haploid duplicate removal gave up, along the layout
     std::unordered_map<uint32_t, uint64_t> backbone_bp_;  // component -> backbone path length
+    std::unordered_map<uint32_t, Candidate> scaffold_joins_;  // chosen scaffold joins, by their left contig
     std::map<std::string, std::array<std::vector<Chain>, 2>> sample_chains_;  // sample -> haplotype -> chains
     std::vector<GapRecord> records_;
     std::vector<RelocationRecord> relocations_;
@@ -289,6 +312,8 @@ protected:
     void find_male_samples_();
     uint8_t label_sexchr_(const std::vector<Vertex>& vertices, uint64_t length) const;
     void move_misplaced_contigs_();
+    void move_contig_(Fragment& fragment, uint8_t to);
+    void retag_moved_contigs_(size_t first, size_t last, const std::vector<size_t>& moved);
     std::pair<size_t, size_t> remove_duplicate_copies_(size_t first, size_t last, uint32_t to_id, bool sexchr_group);
     void index_source_transitions_();
     void assign_trio_parents_();
@@ -298,14 +323,15 @@ protected:
     static void lay_contigs_by_shared_nodes_(std::vector<LayoutContig>& contigs);
 
     // ================================================= Shared-node candidate evidence =================================================
-    std::vector<Candidate> build_candidates_(bool include_long_gaps = false) const;
-    CandidateBatch build_sample_candidates_(const std::vector<uint32_t>& sample_fragments, const OverlapIndex& overlaps, bool include_long_gaps) const;
-    bool ordered_pair_(const Fragment& left, const Fragment& right, bool include_long_gaps) const;
-    bool skips_backbone_(uint32_t left, uint32_t right) const;
+    std::vector<Candidate> build_candidates_() const;
+    CandidateBatch build_sample_candidates_(const std::vector<uint32_t>& sample_fragments, const OverlapIndex& overlaps) const;
+    size_t count_phase_guides_(uint32_t left, uint32_t right, std::vector<Candidate>& candidates, const OverlapIndex& overlaps, const GfaGapfillBoundary& boundary) const;
+    bool ordered_pair_(const Fragment& left, const Fragment& right, bool any_gap) const;
+    bool skips_backbone_(uint32_t left, uint32_t right, const std::vector<uint32_t>& joinable) const;
     OverlapSupport overlap_support_(const Fragment& a, const Fragment& b, const PathOverlap& overlap) const;
     bool homolog_spans_(uint32_t left, uint32_t right, const OverlapIndex& overlaps) const;
     static double raw_phase_score_(const Candidate& candidate);
-    void group_part_phase_candidates_(std::vector<Candidate>& candidates, const std::vector<Candidate>& phase_edges) const;
+    static std::string format_phase_prob_(const Candidate& candidate);
 
     // ================================================= Candidate selection =================================================
     std::vector<Candidate> select_and_walk_(std::vector<Candidate>& candidates);
@@ -322,6 +348,7 @@ protected:
     void mark_used_relocations_(const std::vector<Candidate>& selected);
 
     // ================================================= Assign haplotypes =================================================
+    void move_part_phase_contigs_(const std::vector<Candidate>& selected);
     void build_sample_chains_(const std::vector<Candidate>& selected);
     Chain build_chain_(uint32_t start, const std::vector<int32_t>& incoming, const std::vector<int32_t>& outgoing, const std::vector<Candidate>& selected) const;
 
@@ -334,10 +361,24 @@ protected:
     std::pair<uint8_t, uint8_t> label_component_sexchr_(const ChainRefs& pair, const std::unordered_map<const Chain*, uint64_t>& chain_lengths) const;
     ChainRefs place_small_primary_chains_(std::map<uint32_t, ChainRefs>& components, const std::unordered_map<const Chain*, uint64_t>& chain_lengths) const;
 
+    // ================================================= Join the primary's phase blocks =================================================
+    struct PhasePair;
+    struct PhaseSite;
+    struct PhaseSites;
+    struct PhaseSwap;
+    void join_primary_phase_blocks_(std::map<uint32_t, ChainRefs>& components, std::unordered_map<const Chain*, uint64_t>& chain_lengths, std::deque<Chain>& rebuilt_chains) const;
+    PhaseSites find_phase_sites_(const ChainRefs& chains, const std::vector<const Chain*>& all_chains) const;
+    std::vector<std::array<uint32_t, 2>> count_utg_votes_(const std::vector<uint32_t>& voters, const PhaseSites& phase_sites) const;
+    void choose_swap_points_(const std::vector<std::array<uint32_t, 2>>& votes, PhaseSites& phase_sites) const;
+    PhaseSwap swap_phase_stretches_(const PhaseSites& phase_sites) const;
+    uint32_t find_fragment_utg_(uint32_t fragment_id, uint64_t begin, uint64_t end) const;
+    std::string format_chain_bp_(const Chain& chain, uint64_t bp) const;
+
     // ================================================= Sequence, chain, and output helpers =================================================
     void write_html_(const std::vector<Candidate>& candidates) const;
-    void save_haplotype_(uint8_t hap, const std::vector<const Chain*>& chains, const std::string& prefix, const std::string& command_line, bool primary = false, const char* primary_kind = "pr", std::vector<GfaBubble::ReferencePath>* reference_paths = nullptr);
-    
+    void save_haplotype_(uint8_t hap, const std::vector<const Chain*>& chains, const std::string& prefix, const std::string& command_line, OutputRole role, std::vector<GfaBubble::ReferencePath>* reference_paths = nullptr);
+    std::vector<const Chain*> join_scaffold_chains_(const std::vector<const Chain*>& chains, std::deque<Chain>& scaffolds) const;
+
     // ================================================= Sequence helpers =================================================
     std::string fragment_sequence_(const Fragment& fragment, uint32_t begin, uint32_t end) const;
     std::string fragment_subsequence_(const Fragment& fragment, uint64_t begin, uint64_t end) const;
