@@ -124,10 +124,10 @@ struct MsReadsOpts {
 
     // interval detection
     uint64_t min_contig = 1'000'000;  // ignore shorter contigs
-    uint32_t min_haps = 0;  // a node is trusted when this many haplotypes pass through it; 0 = auto
-    uint64_t win = 50'000;  // window slid along each contig
-    uint64_t step = 10'000;  // distance between consecutive windows
-    double frac = 0.2;  // fraction of a window that untrusted nodes must cover to flag it
+    uint32_t min_haps = 0;  // a node or link is trusted when this many haplotypes pass through it; 0 = auto
+    uint64_t win = 5'000;  // window slid along each contig
+    uint64_t step = 1'000;  // distance between consecutive windows
+    double frac = 0.2;  // fraction of a window that untrusted nodes, and the bp others have across untrusted links, must cover to flag it
     uint64_t flank = 1'000'000;  // trusted sequence kept on both sides of an interval
     uint32_t min_node = 100;  // shortest node that may anchor a region
 
@@ -158,6 +158,9 @@ struct MsFixOpts {
     double haploid_dup = 0.999;  // duplicates of the moved contigs removed; the value msreads used
     double misplaced_overlap = 0.9;  // contigs on the wrong haplotype moved onto the other; the value msreads used
     uint64_t ali_flank = 2'000'000;  // co-assembled contigs are aligned to the backbone within this many bp of their region
+    uint64_t pair_flank = 50'000;  // donor haplotypes are paired with the replaced ones by the bp they share, less those only the donor has, within this many bp of the region
+    uint64_t genotype_tol_bp = 50;  // haplotype bp between the anchors match within this many bp: a larger change is structural
+    double genotype_tol_frac = 0.01;  // or within this fraction of the longer
 
     // msfix defaults: an alignment stops where haplotypes part, so the rest aligns to a stretch of the other haplotype
     int zdrop = 400;

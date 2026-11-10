@@ -19,7 +19,7 @@ struct Contig {
 
 struct Connection {
     // Spanning contig that proves the two target boundaries are connected.
-    uint32_t component{0}, left{0}, right{0}, bridge{0};
+    uint32_t component{0}, left{0}, right{0}, bridge{0}, phase_bridge{0};
     double phase_left{0.0}, phase_right{0.0};
     uint64_t phase_left_target_bp{0}, phase_left_bridge_bp{0};
     uint64_t phase_right_target_bp{0}, phase_right_bridge_bp{0};
@@ -36,14 +36,22 @@ struct Connection {
 
     // Node-level path used for the actual gap sequence.
     uint64_t walk_length{0}, walk_left_cut_bp{0}, walk_right_cut_bp{0};
-    uint64_t scaffold_n{0};  // N's of a scaffold join
     std::string status;
+};
+
+// A scaffold join of the sample outputs: N's between two neighbouring contigs that no fill joins
+struct ScaffoldJoin {
+    uint32_t component{0}, left{0}, right{0};
+    uint64_t left_cut_bp{0}, right_cut_bp{0};
+    int64_t gap_bp{0};
 };
 
 void save(
     const std::string& file,
     const std::vector<Contig>& contigs,
     const std::vector<Connection>& connections,
+    const std::vector<ScaffoldJoin>& scaffold_joins,
+    uint64_t scaffold_n,
     double phase_prob
 );
 

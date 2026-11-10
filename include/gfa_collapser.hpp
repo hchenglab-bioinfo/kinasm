@@ -175,8 +175,7 @@ class GfaPathCycleGuard {
 public:
     explicit GfaPathCycleGuard(GfaCollapser& graph);
 
-    size_t filter_path_rules(SegReplace::Expander& expander) const;
-    size_t filter_rules(const std::vector<GfaPath>& paths, SegReplace::Expander& expander) const;
+    void filter_rules(const std::vector<GfaPath>& paths, SegReplace::Expander& expander) const;
 
 private:
     struct ExpandedStep {
@@ -197,7 +196,6 @@ private:
 
     GfaCollapser& graph_;
 
-    size_t filter_(const std::vector<const GfaPath*>& paths, SegReplace::Expander& expander) const;
     std::unordered_set<SegReplace::Seg, SegReplace::U128Hash, SegReplace::U128Eq> find_bad_rules_(const std::vector<const GfaPath*>& paths, const SegReplace::Expander& expander) const;
     PathScan scan_path_(const GfaPath& path, const SegReplace::Expander& expander) const;
     static CycleIndex find_cycles_(uint32_t node_count, const std::vector<uint64_t>& edges);

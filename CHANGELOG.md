@@ -2,6 +2,27 @@
 
 Main work of this branch (v0.1.3 to v0.2): `collapse` gains CTG mode, which collapses the hap1/hap2 contigs of every sample into one graph. `msreads` then extracts the reads of the low-confidence and gap regions, the user co-assembles them, `msfix` brings the co-assemblies into the graph, and `gapfill` fills the contig gaps.
 
+## v0.2-r50 (allele-aware fills, trio unitig fills and scaffold view) (2026-11-10)
+
+### Added
+
+- `msfix --pair_flank INT` (default 50 kb): one complete sample replaces all low-confidence stretches of a sample, chosen, and its haplotypes paired with the replaced ones, by how well they match around the region. Before, each stretch took any complete haplotype that walked it.
+- `msfix --genotype_tol INT,FLOAT` (default 50,0.01): a replacement may change a stretch's length beyond this only where no other sample has the old genotype and one has the new.
+- The `gapfill` HTML report draws N joins as dotted lines, with a "Scaffolded" filter and count.
+
+### Changed
+
+- `gapfill` fills an unphased sample's gap with the bridge, taking at each variant the best supported allele the other haplotype does not have there. Before, the fill was a graph walk that could mix alleles of different samples.
+- `gapfill --trio`: a child's gap takes the stretch of its parent's contig that is the most like the child on both sides and lies on one parent unitig; elsewhere the walk is as before. The tsv `bridge` column and GS tags name the contig the fill comes from.
+- `gapfill --scaffold_n` puts N's between neighbouring contigs that no fill joins and that overlap by at most `--max_overlap`. Before, only where a fill failed on `--max_discard`.
+- `gapfill` PB tags list where each phase block ends, on every primary contig.
+- `gapfill --part_phase all` takes the co-assemblies too; `coasm` stands for every co-assembly.
+- `msreads` counts low-support links as well as nodes, so private deletions and misjoins are found; defaults `--win 5kb --step 1kb`.
+
+### Fixed
+
+- `collapse` (CTG): bubbles sharing a tandem repeat with another bubble keep the contigs' own walks. Before, each became its longest path, which could join alleles no contig has.
+
 ## v0.2-r49 (N scaffolds, unitig phase blocks and Hi-C joins) (2026-11-05)
 
 ### Added

@@ -57,7 +57,7 @@ void GfaGapfill::join_primary_phase_blocks_(
     // ------------------------------------------------ Large components: the chains to pair, all the primary's chains, the voters ------------------------------------------------
     std::vector<uint32_t> ids;
     std::vector<ChainRefs> large;
-    std::unordered_map<uint32_t, size_t> index_of;  // component -> its index in ids
+    std::unordered_map<uint32_t, size_t> index_of;
     for (const auto& [id, pair] : components) {
         ChainRefs chains;
         uint64_t bp[2]{0, 0};
@@ -74,7 +74,7 @@ void GfaGapfill::join_primary_phase_blocks_(
     }
     if (ids.empty()) return;
     log_stream() << "Joining the primary's phase blocks through other samples' unitigs (--utg_votes " << params_.utg_votes << ") ...\n";
-    std::vector<std::vector<const Chain*>> all_chains(ids.size());  // every chain of the sample in the component, the short and unmapped ones too
+    std::vector<std::vector<const Chain*>> all_chains(ids.size());
     for (const auto& [sample, haps] : sample_chains_) {
         for (const std::vector<Chain>& hap_chains : haps) {
             for (const Chain& chain : hap_chains) {
@@ -102,11 +102,10 @@ void GfaGapfill::join_primary_phase_blocks_(
     });
     progress.finish();
 
-    // ------------------------------------------------ Put the rebuilt chains in place, phase blocks numbered along hap1 ------------------------------------------------
+    // ------------------------------------------------ Put the rebuilt chains in place ------------------------------------------------
     std::vector<uint64_t> own_block_bp, phase_block_bp;
     size_t stretches = 0;
     uint64_t swapped_bp = 0;
-    uint32_t phase_blocks = 0;
     for (size_t i = 0; i < ids.size(); ++i) {
         PhaseSwap& swap = swaps[i];
         std::unordered_map<const Chain*, Chain*> rebuilt_of;
@@ -115,17 +114,10 @@ void GfaGapfill::join_primary_phase_blocks_(
             chain_lengths.emplace(&placed, chain_length_(placed));
             rebuilt_of.emplace(chain, &placed);
         }
-        std::unordered_map<uint32_t, uint32_t> phase_block_ids;  // phase block of the component -> its id
         for (uint8_t hap = 0; hap < 2; ++hap) {
             for (const Chain*& chain : components.at(ids[i])[hap]) {
                 const auto found = rebuilt_of.find(chain);
-                if (found == rebuilt_of.end()) continue;
-                chain = found->second;
-                for (Chain::PhaseBlock& block : found->second->phase_blocks) {
-                    const auto [id, added] = phase_block_ids.emplace(block.id, phase_blocks + 1);
-                    phase_blocks += added;
-                    block.id = id->second;
-                }
+                if (found != rebuilt_of.end()) chain = found->second;
             }
         }
         own_block_bp.insert(own_block_bp.end(), swap.own_block_bp.begin(), swap.own_block_bp.end());
@@ -178,7 +170,7 @@ GfaGapfill::PhaseSites GfaGapfill::find_phase_sites_(
     };
 
     // ------------------------------------------------ Pair each hap1 chain with the hap2 chains sharing anchors ------------------------------------------------
-    std::unordered_map<NodeId, std::pair<uint32_t, uint32_t>> on_hap2;  // node the sample walks twice -> hap2 chain and vertex index
+    std::unordered_map<NodeId, std::pair<uint32_t, uint32_t>> on_hap2;
     for (uint32_t c = 0; c < chains[1].size(); ++c) {
         const std::vector<Vertex>& vertices = chains[1][c]->vertices;
         for (uint32_t i = 0; i < vertices.size(); ++i) {
@@ -186,9 +178,9 @@ GfaGapfill::PhaseSites GfaGapfill::find_phase_sites_(
         }
     }
     uint32_t run = 0;
-    std::array<uint32_t, 2> last_utg{NO_UTG, NO_UTG};  // the sample's unitigs holding the sides of the last site
+    std::array<uint32_t, 2> last_utg{NO_UTG, NO_UTG};
     for (uint32_t a = 0; a < chains[0].size(); ++a) {
-        std::map<uint32_t, std::vector<std::pair<uint32_t, uint32_t>>> shared;  // hap2 chain -> vertex index of each node both walk the same way, on hap1 and hap2
+        std::map<uint32_t, std::vector<std::pair<uint32_t, uint32_t>>> shared;
         const std::vector<Vertex>& vertices = chains[0][a]->vertices;
         for (uint32_t i = 0; i < vertices.size(); ++i) {
             const auto found = on_hap2.find(vertices[i].node());
@@ -218,7 +210,7 @@ GfaGapfill::PhaseSites GfaGapfill::find_phase_sites_(
                     end[hap] = vertex_bp[hap][c[hap]][pair.anchors[k + 1][hap]];
                 }
                 if (std::equal(sides[0].begin(), sides[0].end(), sides[1].begin(), sides[1].end())) continue;
-                bool obstacle = false;  // a node of either side the sample walks elsewhere, equally long sides with a missing sequence ("*"), or no unitig on either side
+                bool obstacle = false;
                 for (const std::span<const Vertex>& side : sides) {
                     for (Vertex vertex : side) obstacle |= occurrences.at(vertex.node()) > 1;
                 }
@@ -297,8 +289,8 @@ std::vector<std::array<uint32_t, 2>> GfaGapfill::count_utg_votes_(
         uint8_t side;
     };
     std::vector<Label> labels;
-    std::unordered_map<std::string, uint32_t> sample_index;  // voter sample -> its number
-    std::vector<const std::string*> samples;  // number -> voter sample
+    std::unordered_map<std::string, uint32_t> sample_index;
+    std::vector<const std::string*> samples;
     for (uint32_t v : voters) {
         const Fragment& voter = fragments_[v];
         const auto [sample, added] = sample_index.emplace(voter.sample, static_cast<uint32_t>(samples.size()));
@@ -333,7 +325,7 @@ std::vector<std::array<uint32_t, 2>> GfaGapfill::count_utg_votes_(
     // ------------------------------------------------ Votes: each voter unitig's majority sides in two adjacent own blocks of a run ------------------------------------------------
     const auto run = [&](size_t own_block) { return sites[own_block_starts[own_block]].run; };
     std::sort(labels.begin(), labels.end(), [](const Label& a, const Label& b) { return std::tie(a.utg, a.own_block) < std::tie(b.utg, b.own_block); });
-    uint64_t utg = UINT64_MAX;  // the last own block a voter unitig labels, and its side
+    uint64_t utg = UINT64_MAX;
     uint32_t own_block = 0;
     uint8_t side = 0;
     for (size_t i = 0, j; i < labels.size(); i = j) {
@@ -371,17 +363,17 @@ void GfaGapfill::choose_swap_points_(
     }
 
     // ------------------------------------------------ Swap the joined own blocks of each run ------------------------------------------------
-    std::vector<uint8_t> relative(own_block_count, 0), swapped(own_block_count, 0);  // relative: to the first own block of its joined block
+    std::vector<uint8_t> relative(own_block_count, 0), swapped(own_block_count, 0);
     for (size_t begin = 0, end; begin < own_block_count; begin = end) {
         for (end = begin + 1; end < own_block_count && run(end) == run(begin); ++end) {
             relative[end] = decision[end - 1] ? relative[end - 1] ^ (decision[end - 1] == 2) : 0;
         }
         for (size_t g = begin, h; g < end; g = h) {
             for (h = g + 1; h < end && decision[h - 1]; ++h) {}
-            if (g == begin && h == end && relative[end - 1]) break;  // one joined block whose ends disagree: the run stays
-            uint8_t swap = h == end ? relative[h - 1] : 0;  // the first joined block keeps its first own block, the last its last
+            if (g == begin && h == end && relative[end - 1]) break;
+            uint8_t swap = h == end ? relative[h - 1] : 0;
             if (g > begin && h < end) {
-                size_t changed[2]{0, 0};  // sites each swap changes
+                size_t changed[2]{0, 0};
                 for (size_t k = g; k < h; ++k) changed[relative[k] ^ 1] += own_block_starts[k + 1] - own_block_starts[k];
                 swap = changed[1] < changed[0];
             }
@@ -413,16 +405,16 @@ void GfaGapfill::choose_swap_points_(
 // The chains of a component's pairs rebuilt, each stretch of swapped own blocks taken from the other chain between the anchors around it, with the phase blocks of both
 GfaGapfill::PhaseSwap GfaGapfill::swap_phase_stretches_(const PhaseSites& phase_sites) const {
     const auto& [pairs, sites, own_block_starts] = phase_sites;
-    struct Piece {  // vertices [first, last) and chain bp [from, to) of chains[chain], from offset on a rebuilt chain
+    struct Piece {
         uint32_t chain, first, last;
         uint64_t from, to, offset;
     };
     PhaseSwap swap;
 
     // ------------------------------------------------ Stretches of swapped own blocks ------------------------------------------------
-    std::vector<const Chain*> chains;  // the chains of the pairs
+    std::vector<const Chain*> chains;
     std::unordered_map<const Chain*, uint32_t> chain_index;
-    std::vector<std::vector<std::array<Piece, 2>>> stretches;  // of each chain: its piece a stretch replaces, and the other chain's piece put there
+    std::vector<std::vector<std::array<Piece, 2>>> stretches;
     for (const PhasePair& pair : pairs) {
         for (const Chain* chain : pair.chains) {
             if (!chain_index.emplace(chain, static_cast<uint32_t>(chains.size())).second) continue;
@@ -449,8 +441,8 @@ GfaGapfill::PhaseSwap GfaGapfill::swap_phase_stretches_(const PhaseSites& phase_
 
     // ------------------------------------------------ Chain bp where each part starts, with its contig; then the chain end ------------------------------------------------
     struct PartStart {
-        uint64_t bp, slot;  // where the part starts, and where its contig does
-        uint32_t contig;    // its contig in source_fragments: the fills before it
+        uint64_t bp, slot;
+        uint32_t contig;
     };
     std::vector<std::vector<PartStart>> part_starts(chains.size());
     for (uint32_t c = 0; c < chains.size(); ++c) {
@@ -472,7 +464,7 @@ GfaGapfill::PhaseSwap GfaGapfill::swap_phase_stretches_(const PhaseSites& phase_
         rebuilt.vertices.insert(rebuilt.vertices.end(), chain.vertices.begin() + piece.first, chain.vertices.begin() + piece.last);
         const auto holds = [&](uint64_t begin, uint64_t end) { return begin < end ? begin < piece.to && end > piece.from : begin >= piece.from && begin < piece.to; };
         size_t k = std::partition_point(starts.begin() + 1, starts.end(), [&](const PartStart& next) { return next.bp < piece.from; }) - starts.begin() - 1;  // the first part to end at or after from
-        uint64_t begin = starts[k].bp, slot = starts[k].slot;  // slot: where the current contig of the chain starts
+        uint64_t begin = starts[k].bp, slot = starts[k].slot;
         size_t contig = starts[k].contig;
         const auto add_contig = [&](uint64_t end) {
             if (holds(slot, end) && (rebuilt.source_fragments.empty() || rebuilt.source_fragments.back() != chain.source_fragments[contig])) rebuilt.source_fragments.push_back(chain.source_fragments[contig]);
@@ -480,7 +472,7 @@ GfaGapfill::PhaseSwap GfaGapfill::swap_phase_stretches_(const PhaseSites& phase_
         for (; k < chain.parts.size() && begin < piece.to; ++k) {
             const Chain::Part& part = chain.parts[k];
             const uint64_t end = begin + part.end - part.begin;
-            if (part.fragment == UINT32_MAX) {  // a fill ends the contig before it
+            if (part.fragment == UINT32_MAX) {
                 add_contig(begin);
                 ++contig;
                 slot = end;
@@ -522,15 +514,15 @@ GfaGapfill::PhaseSwap GfaGapfill::swap_phase_stretches_(const PhaseSites& phase_
         }
     }
 
-    // ------------------------------------------------ Own blocks and phase blocks on the rebuilt chains ------------------------------------------------
-    for (std::vector<Piece>& chain_pieces : pieces) {  // by source chain and bp: the pieces of one source chain do not overlap
+    // ------------------------------------------------ Own blocks, and where the phase blocks end on the rebuilt chains ------------------------------------------------
+    for (std::vector<Piece>& chain_pieces : pieces) {
         std::sort(chain_pieces.begin(), chain_pieces.end(), [](const Piece& a, const Piece& b) { return std::tie(a.chain, a.from) < std::tie(b.chain, b.from); });
     }
     const auto rebuilt_bp = [&](uint32_t c, uint32_t source, uint64_t bp) {  // chain bp of chains[source] on rebuilt chain c
         const Piece& piece = *std::prev(std::partition_point(pieces[c].begin(), pieces[c].end(), [&](const Piece& p) { return std::tie(p.chain, p.from) <= std::tie(source, bp); }));
         return piece.offset + bp - piece.from;
     };
-    for (size_t b = 0; b + 1 < own_block_starts.size(); ++b) {  // an own block lies on one side of each chain
+    for (size_t b = 0; b + 1 < own_block_starts.size(); ++b) {
         const PhaseSite& first = sites[own_block_starts[b]];
         swap.own_block_bp.push_back(sites[own_block_starts[b + 1] - 1].end[first.swapped] - first.begin[first.swapped]);
     }
@@ -542,15 +534,11 @@ GfaGapfill::PhaseSwap GfaGapfill::swap_phase_stretches_(const PhaseSites& phase_
         for (uint8_t hap = 0; hap < 2; ++hap) {
             const uint32_t c = chain_index.at(pair.chains[hap]);
             const uint8_t first_side = hap ^ first.swapped, last_side = hap ^ last.swapped;
-            const uint64_t begin = rebuilt_bp(c, chain_index.at(pair.chains[first_side]), first.begin[first_side]);
-            const uint64_t end = rebuilt_bp(c, chain_index.at(pair.chains[last_side]), last.end[last_side]);
-            swap.chains[c].second.phase_blocks.push_back({begin, end, first.phase_block});
-            if (hap == 0) swap.phase_block_bp.push_back(end - begin);
+            swap.chains[c].second.phase_block_ends.push_back(rebuilt_bp(c, chain_index.at(pair.chains[last_side]), pair.ends[last.anchor + 1][last_side]));
+            if (hap == 0) swap.phase_block_bp.push_back(rebuilt_bp(c, chain_index.at(pair.chains[last_side]), last.end[last_side]) - rebuilt_bp(c, chain_index.at(pair.chains[first_side]), first.begin[first_side]));
         }
     }
-    for (auto& [chain, rebuilt] : swap.chains) {
-        std::sort(rebuilt.phase_blocks.begin(), rebuilt.phase_blocks.end(), [](const Chain::PhaseBlock& a, const Chain::PhaseBlock& b) { return a.begin < b.begin; });
-    }
+    for (auto& [chain, rebuilt] : swap.chains) std::sort(rebuilt.phase_block_ends.begin(), rebuilt.phase_block_ends.end());
     return swap;
 }
 
@@ -567,8 +555,8 @@ std::string GfaGapfill::format_chain_bp_(const Chain& chain, uint64_t bp) const 
     for (; bp >= chain.parts[k].end - chain.parts[k].begin; ++k) bp -= chain.parts[k].end - chain.parts[k].begin;
     const Chain::Part& part = chain.parts[k];
     if (part.fragment == UINT32_MAX) {
-        const Fragment& bridge = fragments_[chain.gaps[part.gap].bridge];
-        return "fill_walk:" + bridge.sample + ".hap" + std::to_string(bridge.hap) + ':' + std::to_string(part.begin + bp);
+        const Fragment& source = fragments_[chain.gaps[part.gap].fill->taken_from];
+        return "fill_walk:" + source.sample + ".hap" + std::to_string(source.hap) + ':' + std::to_string(part.begin + bp);
     }
     const Fragment& fragment = fragments_[part.fragment];
     const GfaPath& path = paths_[fragment.path_id];

@@ -308,6 +308,7 @@ private:
     PathAnnotation annotate_path_(size_t path_id) const;
     void annotate_paths_();
     void index_bubble_starts_(const std::vector<GfaBubble::Bubble>& bubbles);
+    std::vector<uint8_t> find_repeat_sharing_bubbles_(const std::vector<GfaBubble::Bubble>& bubbles) const;
     bool build_candidate_(const GfaBubble::Bubble& bubble, Candidate& candidate) const;
     size_t apply_candidates_(std::vector<Candidate> candidates);
 };

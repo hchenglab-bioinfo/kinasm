@@ -119,6 +119,7 @@ protected:
         int64_t start{0};  // layout position
         bool reverse{false};  // need reverse
         bool laid{false};  // laid on a backbone or by graph propagation
+        bool guessed{false};  // laid after the others at a guessed place: no shared node ties it to them
         std::vector<LayoutAnchor> anchors;
     };
 
@@ -133,6 +134,7 @@ protected:
         bool reverse{false};  // path was reversed
         bool eligible{true};  // long enough for gapfill
         bool redundant{false};  // covered by a selected gap
+        bool guessed{false};  // laid after the others at a guessed place: no shared node ties it to them
         int32_t relocation{-1};  // relocation record id
         uint8_t trio_parent{0};  // trio parent of its sequence (1 father, 2 mother, 0 none), the only parent it is filled from
         uint8_t sexchr{0};  // built-in k-mer label: 0 none, 1 chrX, 2 chrY
@@ -177,7 +179,18 @@ protected:
         std::vector<Vertex> vertices;   // complete source-to-sink walk
         std::string sequence;           // walk sequence
         uint64_t length{0}, left_cut{0}, right_cut{0}; // full walk and copied interval
-        bool copied{false};             // a copy of the bridge, not a graph walk
+        bool copied{false};             // a plain copy of the bridge (trio or --part_phase), not a walk or an allele choice
+        uint32_t taken_from{0};         // the contig the sequence comes from: the bridge, or the parent's contig a trio fill takes on one unitig
+    };
+
+    // The other haplotype's walks a fill avoids: its contigs >= --min_contig (cut to their kept ranges once it is filled) and its joins made before
+    struct OtherWalks {
+        struct Join {
+            uint32_t left, left_first, right, right_last;  // the joined contigs and the ends of their kept ranges
+            const std::vector<Vertex>* fill;               // the fill walk, from the left contig's source to the right one's sink
+        };
+        std::vector<std::array<uint32_t, 3>> pieces;  // fragment id, first and last vertex index kept
+        std::vector<Join> joins;                      // each read as the left kept part, the fill and the right kept part
     };
 
     struct Candidate {
@@ -185,7 +198,7 @@ protected:
         enum Status : uint8_t {
             PENDING,             // not selected yet
             KEPT,                // selected
-            NO_PATH,             // no bounded source-to-sink graph walk
+            NO_PATH,             // no trio walk within --max_depth, --max_gap and --max_states
             LOW_PHASE,           // --part_phase: the bridges do not carry the haplotype of both contigs (--phase_prob, --phase_guides)
             USED_END,            // left/right end already used
             COORDINATE_CONFLICT, // overlaps an already selected connection
@@ -199,8 +212,7 @@ protected:
         bool target_overlaps{false};  // whether the target contigs overlap in the graph
         bool homolog_span{false};
         bool coassembled{false};  // bridged by a co-assembled contig, which is taken only where no sample bridges
-        bool over_limits{false};  // cuts more than --max_discard or fills more than --max_gap: compared against; taken only as a scaffold join
-        bool scaffold{false};  // a scaffold join: no bridge fills the gap within --max_discard, both contigs stay whole with --scaffold_n N's between them
+        bool over_limits{false};  // cuts more than --max_discard or fills more than --max_gap: dropped after the --part_phase guides are counted
         std::shared_ptr<FillPath> fill; // final node-level gap sequence
         double phase_score{0.5}; // haplotype support
         double phase_prob{1.0}; // --part_phase: the share of phase sites agreeing with the bridge at the weaker end; 1 where not counted (other samples, a male's chrX or chrY)
@@ -244,11 +256,6 @@ protected:
             uint64_t begin{0}, end{0}; // bp range on the fragment or walk; N's: 0 to their number
             bool filled{false}; // copied from a node walk or a phased bridge
         };
-        // A stretch of the primary whose two haplotypes the sample's and other samples' unitigs phase as one (--utg_votes).
-        struct PhaseBlock {
-            uint64_t begin{0}, end{0}; // chain bp along the layout
-            uint32_t id{0}; // one id on hap1 and hap2
-        };
         std::string sample; // sample name
         uint8_t hap{0}; // assigned haplotype
         uint32_t component{UINT32_MAX}; // graph component
@@ -256,7 +263,7 @@ protected:
         std::vector<uint32_t> source_fragments; // fragments used by this chain
         std::vector<Part> parts; // bp pieces used for output
         std::vector<Candidate> gaps; // gap connections in this chain
-        std::vector<PhaseBlock> phase_blocks; // the primary's phase blocks, by position
+        std::vector<uint64_t> phase_block_ends; // the primary's phase blocks (--utg_votes): chain bp where each ends, after the anchor node that follows its last site
     };
     using ChainRefs = std::array<std::vector<const Chain*>, 2>;
     struct PrimarySelection {
@@ -282,11 +289,11 @@ protected:
 
     std::vector<uint8_t> bubble_nodes_;
     std::unordered_set<std::string> full_phase_;  // samples phased along the whole genome (--full_phase), e.g. trio-binned
-    std::unordered_set<std::string> part_phase_;  // samples phased within each contig (--part_phase): Hi-C or Pore-C
+    std::unordered_set<std::string> part_phase_;  // samples phased within each contig (--part_phase): Hi-C or Pore-C, and co-assemblies phased the same way
     std::vector<uint8_t> source_parents_;  // source id -> trio parent of the haplotype: 1 father, 2 mother, 0 none
     std::unordered_map<std::string, uint32_t> source_ids_;  // source_ids_["HG002.hap1"] = 0; source_ids_["HG002.hap2"] = 1;
-    std::unordered_set<uint32_t> source_scope_;
-    std::unordered_map<uint64_t, std::vector<uint32_t>> source_transitions_; // oriented P-path edge -> source IDs
+    std::unordered_set<uint32_t> source_scope_;  // trio walks: the haplotypes of samples, not of co-assemblies
+    std::unordered_map<uint64_t, std::vector<uint32_t>> link_sources_;  // trio walks: link_key -> the haplotypes of samples walking it either way
     std::vector<Fragment> fragments_;
     std::unordered_map<std::string, std::string> moved_names_;  // contig moved onto the other haplotype -> its new name
     std::unordered_set<uint32_t> haploid_components_;  // components where a haploid chromosome was moved onto one haplotype
@@ -294,7 +301,6 @@ protected:
     std::unordered_set<std::string> male_samples_;  // samples with --haploid_xy bp of chrY
     std::vector<std::vector<Vertex>> duplicate_walks_;  // the copies the haploid duplicate removal gave up, along the layout
     std::unordered_map<uint32_t, uint64_t> backbone_bp_;  // component -> backbone path length
-    std::unordered_map<uint32_t, Candidate> scaffold_joins_;  // chosen scaffold joins, by their left contig
     std::map<std::string, std::array<std::vector<Chain>, 2>> sample_chains_;  // sample -> haplotype -> chains
     std::vector<GapRecord> records_;
     std::vector<RelocationRecord> relocations_;
@@ -315,7 +321,7 @@ protected:
     void move_contig_(Fragment& fragment, uint8_t to);
     void retag_moved_contigs_(size_t first, size_t last, const std::vector<size_t>& moved);
     std::pair<size_t, size_t> remove_duplicate_copies_(size_t first, size_t last, uint32_t to_id, bool sexchr_group);
-    void index_source_transitions_();
+    void index_link_sources_();
     void assign_trio_parents_();
     static bool parse_path_name_(const std::string& name, std::string& sample, uint8_t& hap);
     void rebuild_fragment_index_(Fragment& fragment) const;
@@ -334,18 +340,21 @@ protected:
     static std::string format_phase_prob_(const Candidate& candidate);
 
     // ================================================= Candidate selection =================================================
-    std::vector<Candidate> select_and_walk_(std::vector<Candidate>& candidates);
+    std::vector<Candidate> select_fills_(std::vector<Candidate>& candidates);
     std::vector<size_t> select_candidates_(std::vector<Candidate>& candidates);
     static bool candidate_better_(const Candidate& a, const Candidate& b);
     static bool connection_better_(const Candidate& a, const Candidate& b);
 
     // ================================================= Node-level gap filling =================================================
-    size_t resolve_fill_paths_(std::vector<Candidate>& candidates, std::vector<size_t>& selected) const;
-    size_t resolve_sample_fill_paths_(std::vector<Candidate>& candidates, const std::vector<size_t>& selected, size_t begin, size_t end, const std::vector<uint32_t>& sample_fragments) const;
-    bool resolve_fill_path_(Candidate& candidate, const std::vector<uint8_t>& soft_blocked, uint8_t soft_block_flags) const;
+    size_t build_fills_(std::vector<Candidate>& candidates, std::vector<size_t>& selected) const;
+    size_t build_sample_fills_(std::vector<Candidate>& candidates, const std::vector<size_t>& selected, size_t begin, size_t end, const std::vector<uint32_t>& sample_fragments) const;
+    std::shared_ptr<FillPath> build_fill_path_(const Candidate& candidate, std::vector<Vertex> vertices, bool copied, uint32_t taken_from) const;
+    std::vector<Vertex> walk_trio_fill_(const Candidate& candidate, uint32_t& taken_from) const;
+    std::vector<Vertex> choose_fill_alleles_(const Candidate& candidate, const OtherWalks& other_walks) const;
 
     // ================================================= Misassembly detection and relocation =================================================
     void mark_used_relocations_(const std::vector<Candidate>& selected);
+    bool holds_unmapped_misassembly_(const Chain& chain) const;
 
     // ================================================= Assign haplotypes =================================================
     void move_part_phase_contigs_(const std::vector<Candidate>& selected);

@@ -577,7 +577,6 @@ std::vector<GfaCtgCollapser::AnchorBlock> GfaCtgCollapser::select_nonconflicting
         return std::tie(a.a_sid, a.a_beg, a.b_sid, a.b_beg) < std::tie(b.a_sid, b.a_beg, b.b_sid, b.b_beg);
     });
 
-    log_stream() << "  - Blocks between paired contigs: " << blocks.size() << '\n';
     log_stream() << "  - Non-overlapping blocks kept: " << kept.size() << "\n\n";
     CtgCollapseDebugger::blocks(*this, kept, "selected");
 
@@ -2266,7 +2265,7 @@ void GfaCtgCollapser::apply_path_alignments_(const std::string& prefix) {
     build_propagate_prune_cuts_(groups);
     build_rulemap_(groups);
     SegReplace::Expander expander = build_SegReplace_();
-    GfaPathCycleGuard(*this).filter_path_rules(expander);
+    GfaPathCycleGuard(*this).filter_rules(paths_, expander);
     expander.save_map(prefix + ".collapse.map");
     expand_and_rewire_edges_(expander);
     rewrite_paths_(expander);

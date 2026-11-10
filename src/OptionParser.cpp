@@ -419,7 +419,7 @@ static void validate_and_print(int argc, char** argv, AppConfig& cfg) {
             );
             ensure(
                 cfg.gapfill.trio.empty() || cfg.gapfill.part_phase != std::vector<std::string>{"all"},
-                "--part_phase all takes every sample but the co-assemblies: with --trio and --full_phase, list the --part_phase samples"
+                "--part_phase all takes every sample and co-assembly: with --trio and --full_phase, list the --part_phase samples"
             );
             ensure(
                 cfg.gapfill.trio.empty() || cfg.gapfill.mosaic_freq == 0,
@@ -1134,7 +1134,7 @@ void help_collapse(char** argv, bool advanced) {
         hp.line("--ctg_end", "FLOAT", "CTG: also merge contigs overlapping end to end, missing at most FLOAT of a contig, or 10 kb if more, at its end; 0 disables [" + format_double_(CollapseOpts().ctg_end) + "]");
     }
     hp.line("--repeat_mask", "INT,INT,INT", "find tandem repeats: min length, max unit length, max mismatches; 0,0,0 disables, for families [" + std::to_string(CollapseOpts().repeat_mask_min_len) + "," + std::to_string(CollapseOpts().repeat_mask_max_period) + "," + std::to_string(CollapseOpts().repeat_mask_max_mismatch) + "]");
-    hp.note(" * UTG: repeats stay unmerged; CTG: a bubble inside a repeat keeps only its longest path");
+    hp.note(" * UTG: repeats stay unmerged; CTG: a bubble alone in a repeat keeps only its longest path");
     if (advanced) {
         hp.line("--repeat_norm_len", "INT", "UTG: even out tandem repeat lengths in bubbles of one-node paths up to INT bp; 0 disables [" + format_size_arg_(CollapseOpts().repeat_norm_len) + "]");
         hp.line("--abnormal_cut", "LEN,COUNT", "drop the cut points between COUNT or more pieces of at most LEN bp in a row [" + std::to_string(CollapseOpts().abnormal_cut_len) + "," + std::to_string(CollapseOpts().abnormal_cut_count) + "]");
@@ -1555,10 +1555,10 @@ void help_msreads(char** argv, bool advanced) {
     hp.blank();
 
     hp.section("Low-confidence search options");
-    hp.line("--min_haps", "INT|auto", "a node has low support when fewer than INT haplotypes pass through it; auto: 2, or 3 above 4 haplotypes, off below 3 [auto]");
+    hp.line("--min_haps", "INT|auto", "a node or link has low support when fewer than INT haplotypes pass through it; auto: 2, or 3 above 4 haplotypes, off below 3 [auto]");
     hp.line("--win", "INT", "each contig is checked in windows of INT bp [" + format_size_arg_(MsReadsOpts().win) + "]");
     hp.line("--step", "INT", "each window starts INT bp after the one before [" + format_size_arg_(MsReadsOpts().step) + "]");
-    hp.line("--frac", "FLOAT", "a window is low-confidence when low-support nodes make up at least FLOAT of it [" + format_double_(MsReadsOpts().frac) + "]");
+    hp.line("--frac", "FLOAT", "a window is low-confidence when its low-support nodes and links add up to at least FLOAT of its length [" + format_double_(MsReadsOpts().frac) + "]");
 
     hp.blank();
 
@@ -1816,6 +1816,13 @@ void help_msfix(char** argv, bool advanced) {
 
     hp.blank();
 
+    if (advanced) {
+        hp.section("Replacement options");
+        hp.line("--pair_flank", "INT", "compare a region and up to INT bp around it to pick the replacing haplotypes [" + format_size_arg_(MsFixOpts().pair_flank) + "]");
+        hp.line("--genotype_tol", "INT,FLOAT", "let a low-confidence stretch change its length by up to max(INT, FLOAT x length); more needs support >= 2 [" + format_size_arg_(MsFixOpts().genotype_tol_bp) + "," + format_double_(MsFixOpts().genotype_tol_frac) + "]");
+        hp.blank();
+    }
+
     hp.section("General options");
     hp.line("-t, --threads", "INT", "number of threads [" + std::to_string(GlobalOpts().threads) + "]");
     hp.line("-h, --help", "", "show basic options");
@@ -1866,6 +1873,9 @@ AppConfig main_msfix(int argc, char** argv) {
         {"haploid_overlap",   required_argument, nullptr, 4001},
         {"haploid_dup",       required_argument, nullptr, 4002},
         {"misplaced_overlap", required_argument, nullptr, 4003},
+
+        {"pair_flank",    required_argument, nullptr, 5001},
+        {"genotype_tol",  required_argument, nullptr, 5002},
 
         {"threads",       required_argument, nullptr, 't'},
         {"help",          no_argument,       nullptr, 'h'},
@@ -1992,6 +2002,21 @@ AppConfig main_msfix(int argc, char** argv) {
                 cfg.msfix.misplaced_overlap = parse_double_arg_(optarg, "--misplaced_overlap");
                 break;
             }
+            case 5001: {
+                cfg.msfix.pair_flank = parse_size_arg_u64_(optarg, argc, argv, optind, "--pair_flank");
+                break;
+            }
+            case 5002: {
+                const std::string list = read_list_arg_(optarg, argc, argv, optind);
+                const size_t comma = list.find(',');
+                if (comma == std::string::npos || list.find(',', comma + 1) != std::string::npos) {
+                    error_stream() << "invalid --genotype_tol, expected INT,FLOAT, got: " << list << "\n";
+                    std::exit(1);
+                }
+                cfg.msfix.genotype_tol_bp = parse_size_arg_(list.substr(0, comma).c_str(), "--genotype_tol");
+                cfg.msfix.genotype_tol_frac = parse_double_arg_(list.substr(comma + 1).c_str(), "--genotype_tol");
+                break;
+            }
             case 't': {
                 cfg.global.threads = std::max(1, parse_int_arg_(optarg, "--threads"));
                 break;
@@ -2051,9 +2076,9 @@ void help_gapfill(char** argv, bool advanced) {
         hp.blank();
 
         hp.section("Bubble options");
-        hp.line("--max_depth", "INT", "walk at most INT nodes inside one bubble or gap [" + std::to_string(GapfillOpts().max_depth) + "]");
+        hp.line("--max_depth", "INT", "walk at most INT nodes inside one bubble or a trio haplotype's gap [" + std::to_string(GapfillOpts().max_depth) + "]");
         hp.line("--max_paths", "INT|auto", "keep at most INT paths per bubble; auto: two per sample, at least 20 [auto]");
-        hp.line("--max_states", "INT", "stop a bubble search, or drop a gap walk, after INT search steps [" + std::to_string(GapfillOpts().max_states) + "]");
+        hp.line("--max_states", "INT", "stop a bubble search, or drop a trio haplotype's gap walk, after INT search steps [" + std::to_string(GapfillOpts().max_states) + "]");
         hp.line("--path_sim", "FLOAT", "group paths at least FLOAT similar into one allele [" + format_double_(GapfillOpts().path_sim) + "]");
         hp.line("--stall_rounds", "INT", "stop searching a bubble after INT rounds find no new path [" + std::to_string(GapfillOpts().stall_rounds) + "]");
         hp.blank();
@@ -2062,7 +2087,7 @@ void help_gapfill(char** argv, bool advanced) {
     hp.section("Phase options");
     hp.line("--trio", "PAT,MAT", "father and mother of the --full_phase children; needs a graph from collapse --repeat_mask 0,0,0");
     hp.line("--full_phase", "STR ...", "trio-binned children, each haplotype from one parent; needs --trio");
-    hp.line("--part_phase", "STR ...", "Hi-C or Pore-C phased samples, or all; joins may move contigs between haplotypes");
+    hp.line("--part_phase", "STR ...", "Hi-C or Pore-C phased samples, coasm for co-assemblies phased the same way, or all: every sample and co-assembly; joins may move contigs between haplotypes");
     hp.line("--phase_prob", "FLOAT", "join --part_phase contigs only where at least FLOAT of the phase sites at each end agree with the bridge; 0 disables [" + format_double_(GapfillOpts().phase_prob) + "]");
     hp.line("--phase_guides", "INT", "join --part_phase contigs only where bridges from at least INT other --part_phase samples pass --phase_prob [" + std::to_string(GapfillOpts().phase_guides) + "]");
     if (advanced) {
@@ -2070,14 +2095,14 @@ void help_gapfill(char** argv, bool advanced) {
         hp.line("--phase_win", "INT", "rank the bridges of a gap by their bubbles within INT bp of each end (phase score) [" + format_size_arg_(GapfillOpts().phase_win) + "]");
         hp.line("--phase_sites", "INT", "judge --phase_prob by the nearest INT phase sites at each gap end [" + std::to_string(GapfillOpts().phase_sites) + "]");
     }
-    hp.line("--utg_votes", "INT", "join primary phase blocks linked by at least INT unitigs of other samples, none disagreeing; off where the primary is a --part_phase sample; 0 disables [" + std::to_string(GapfillOpts().utg_votes) + "]");
+    hp.line("--utg_votes", "INT", "join primary phase blocks linked by at least INT unitigs of other samples, none disagreeing; off where the primary is a --part_phase sample; 0 disables (no PB) [" + std::to_string(GapfillOpts().utg_votes) + "]");
 
     hp.blank();
 
     hp.section("Gap options");
-    hp.line("--min_contig", "INT", "leave out contigs shorter than INT bp when filling gaps; move primary ones to lowQ [" + format_size_arg_(GapfillOpts().min_contig) + "]");
+    hp.line("--min_contig", "INT", "leave out contigs shorter than INT bp when filling and scaffolding gaps; move primary ones to lowQ [" + format_size_arg_(GapfillOpts().min_contig) + "]");
     hp.line("--max_gap", "INT", "fill gaps of at most INT bp; msfix co-assemblies may bridge larger ones [" + format_size_arg_(GapfillOpts().max_gap) + "]");
-    hp.line("--scaffold_n", "INT", "join two whole contigs with INT N's where filling the gap would cut more than --max_discard; not for --part_phase samples; 0 disables [" + format_size_arg_(GapfillOpts().scaffold_n) + "]");
+    hp.line("--scaffold_n", "INT", "put INT N's between neighbouring contigs that no fill joins and that overlap by at most --max_overlap; not for --part_phase samples; 0 disables [" + format_size_arg_(GapfillOpts().scaffold_n) + "]");
     if (advanced) {
         hp.line("--max_discard", "INT", "cut at most INT bp off either contig of a gap [" + format_size_arg_(GapfillOpts().max_discard) + "]");
         hp.line("--max_overlap", "FLOAT", "join two contigs that overlap by at most FLOAT of the shorter one [" + format_double_(GapfillOpts().max_overlap) + "]");

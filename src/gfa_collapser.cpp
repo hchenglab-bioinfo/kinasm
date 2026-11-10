@@ -1951,7 +1951,7 @@ void GfaCollapser::collapse_homologous_seq(
     build_rulemap_(align_groups);
 
     SegReplace::Expander ex = build_SegReplace_();
-    GfaPathCycleGuard(*this).filter_path_rules(ex);
+    GfaPathCycleGuard(*this).filter_rules(paths_, ex);
     ex.save_map(prefix + ".collapse.map");
     expand_and_rewire_edges_(ex);
     rewrite_paths_(ex);
@@ -1966,51 +1966,20 @@ void GfaCollapser::collapse_homologous_seq(
 GfaPathCycleGuard::GfaPathCycleGuard(GfaCollapser& graph)
     : graph_(graph) {}
 
-size_t GfaPathCycleGuard::filter_rules(
-    const std::vector<GfaPath>& source_paths,
-    SegReplace::Expander& expander
-) const {
+// Undoes the merges that would make a path walk a node twice, round by round until none does
+void GfaPathCycleGuard::filter_rules(const std::vector<GfaPath>& source_paths, SegReplace::Expander& expander) const {
+    log_stream() << "Checking paths for loops caused by merges ...\n";
     std::vector<const GfaPath*> paths;
     paths.reserve(source_paths.size());
     for (const GfaPath& path : source_paths) {
         if (!path.vertices.empty()) paths.push_back(&path);
     }
-    return filter_(paths, expander);
-}
-
-size_t GfaPathCycleGuard::filter_path_rules(SegReplace::Expander& expander) const {
-    return filter_rules(graph_.paths_, expander);
-}
-
-size_t GfaPathCycleGuard::filter_(
-    const std::vector<const GfaPath*>& paths,
-    SegReplace::Expander& expander
-) const {
-    log_stream() << "Checking paths for loops caused by merges ...\n";
-    if (paths.empty()) {
-        log_stream() << "  - Paths checked: 0\n";
-        log_stream() << "  - Merges undone: 0\n\n";
-        return 0;
-    }
-
-    size_t total_removed = 0;
-    size_t round = 0;
-    while (true) {
-        ++round;
-        const auto bad = find_bad_rules_(paths, expander);
-        if (bad.empty()) {
-            log_stream() << "  - Merges undone in round " << round << ": 0\n";
-            break;
-        }
-
+    size_t undone = 0;
+    for (auto bad = find_bad_rules_(paths, expander); !bad.empty(); bad = find_bad_rules_(paths, expander)) {
         for (SegReplace::Seg rule : bad) expander.remove_from_index_by_key(rule);
-        total_removed += bad.size();
-        log_stream() << "  - Merges undone in round " << round << ": " << bad.size() << "\n";
+        undone += bad.size();
     }
-
-    log_stream() << "  - Paths checked: " << paths.size() << "\n";
-    log_stream() << "  - Merges undone: " << total_removed << "\n\n";
-    return total_removed;
+    log_stream() << "  - Merges undone: " << undone << "\n\n";
 }
 
 std::unordered_set<SegReplace::Seg, SegReplace::U128Hash, SegReplace::U128Eq> GfaPathCycleGuard::find_bad_rules_(

@@ -160,11 +160,10 @@ void GfaMsReads::find_regions_() {
     }
 
     // ------------------------------------------ 2. Index Support ------------------------------------------
-    index_support_();  // support_ and the shared nodes on the layout
+    index_support_();  // support_, link_support_ and the shared nodes on the layout
 
     // ------------------------------------------ 3. Scan Layout for Gaps and Low-Confidence Windows ------------------------------------------
     log_stream() << "Listing the gaps and low-confidence regions of each haplotype ...\n";
-    const auto layout_end = [](const Fragment& fragment) { return fragment.layout_start + static_cast<int64_t>(fragment.length); };
     const Fragment* last[3] = {};  // contig of each haplotype reaching furthest along the layout
     size_t gaps = 0;
     for (size_t i = 0; i < fragments_.size(); ++i) {
@@ -172,10 +171,10 @@ void GfaMsReads::find_regions_() {
         if (i > 0 && (fragment.sample != fragments_[i - 1].sample || fragment.component != fragments_[i - 1].component)) {
             last[1] = last[2] = nullptr;
         }
-        if (!fragment.eligible || fragment.hap < 1 || fragment.hap > 2) continue;
+        if (!fragment.eligible) continue;
         add_lowconf_(static_cast<uint32_t>(i));
         const Fragment*& previous = last[fragment.hap];
-        if (previous && layout_end(fragment) <= layout_end(*previous)) continue;  // contained in the previous contig: no junction
+        if (previous && fragment.layout_end() <= previous->layout_end()) continue;  // contained in the previous contig: no junction
         if (previous) {
             add_gap_(*previous, fragment);
             ++gaps;
@@ -195,20 +194,21 @@ void GfaMsReads::find_regions_() {
         return region.causes.begin()->second == LOWCONF && found != gap_spans.end() &&
                std::any_of(found->second.begin(), found->second.end(), [&](const auto& gap) { return gap.first <= region.layout_end && region.layout_begin <= gap.second; });
     });
-    log_stream() << "  - Low-confidence regions away from gaps: " << regions_.size() - gaps << '\n';
+    log_stream() << "  - Low-confidence regions away from gaps: " << regions_.size() - gaps << "\n\n";
 
     // ------------------------------------------ 5. Merge Regions ------------------------------------------
     merge_regions_();
-    log_stream() << "  - Regions after merging overlaps: " << regions_.size() << "\n\n";
 
     // ------------------------------------------ 6. Find Complete Samples and the Anchors of the Reads ------------------------------------------
     // A region a sample crosses whole keeps its nearest anchors; the others reach --flank out and join the regions they cross
     place_haplotypes_();
+    log_stream() << "Widening the regions without a complete sample by --flank on each side ...\n";
     for (size_t count = 0; count != regions_.size();) {  // a joined region reaches --flank again from its new ends
         count = regions_.size();
         anchor_regions_();
         place_haplotypes_();
     }
+    std::cerr << '\n';
     const size_t complete = std::count_if(regions_.begin(), regions_.end(), [](const Region& region) { return !region.complete.empty(); });
     const size_t anchored = std::count_if(regions_.begin(), regions_.end(), [](const Region& region) { return !region.reads_left.open() && !region.reads_right.open(); });
     log_stream() << "Summarizing the regions ...\n";
@@ -218,7 +218,7 @@ void GfaMsReads::find_regions_() {
     log_stream() << "  - Anchored on both sides by sequence all haplotypes share: " << anchored << "\n\n";
 }
 
-// Haplotype support of every node, and the shared nodes placed on the layout: by the backbones, else by the longest contigs
+// Haplotype support of every node and link, and the shared nodes placed on the layout: by the backbones, else by the longest contigs
 void GfaMsReads::index_support_() {
     // ------------------------------------------ 1. Record Haplotypes of Components and Nodes ------------------------------------------
     std::vector<uint8_t> strands(nodes_.size(), 0);  // node -> the ways the eligible contigs walk it along the layout: forward = 1 | reverse = 2
@@ -264,7 +264,38 @@ void GfaMsReads::index_support_() {
         is_shared[segment] = support == haps.size() && nodes_[segment].length >= options_.min_node && strands[segment] != 3;  // not in an inversion
     }
 
-    // ------------------------------------------ 4. Place the Shared Nodes on the Layout ------------------------------------------
+    // ------------------------------------------ 4. Score Every Link ------------------------------------------
+    // The contigs of each haplotype the node support counts, and the haplotypes walking each link either way
+    for (uint32_t contig = 0; contig < fragments_.size(); ++contig) {
+        const Fragment& fragment = fragments_[contig];
+        const uint32_t source_id = source_ids_.at(fragment.sample + ".hap" + std::to_string(fragment.hap));
+        const auto haps = component_haps_.find(fragment.component);
+        if (haps == component_haps_.end()) continue;
+        const auto pos = std::lower_bound(haps->second.begin(), haps->second.end(), source_id);
+        if (pos == haps->second.end() || *pos != source_id) continue;
+        std::vector<std::vector<uint32_t>>& contigs = haplotype_contigs_[fragment.component];
+        contigs.resize(haps->second.size());
+        contigs[pos - haps->second.begin()].push_back(contig);
+    }
+    link_support_.assign(link_aux_.size(), 0);
+    std::vector<uint32_t> counted(link_aux_.size(), UINT32_MAX);  // link -> the last haplotype counted on it
+    uint32_t haplotype = 0;
+    for (const auto& [component, haplotypes] : haplotype_contigs_) {
+        for (const std::vector<uint32_t>& contigs : haplotypes) {
+            for (const uint32_t contig : contigs) {
+                const std::vector<Vertex>& vertices = fragments_[contig].vertices;
+                for (size_t k = 1; k < vertices.size(); ++k) {
+                    const uint32_t link = find_link_(vertices[k - 1], vertices[k]);
+                    if (counted[link] == haplotype) continue;
+                    counted[link] = haplotype;
+                    link_support_[link] = static_cast<uint8_t>(std::min<uint32_t>(link_support_[link] + 1, UINT8_MAX));
+                }
+            }
+            ++haplotype;
+        }
+    }
+
+    // ------------------------------------------ 5. Place the Shared Nodes on the Layout ------------------------------------------
     // Where the backbone of the component walks a shared node, else as many bp from a placed one as the longest contig walking both
     // has between them; oriented as the contigs walk it (as the backbone when none does)
     shared_index_.assign(nodes_.size(), UINT32_MAX);
@@ -322,6 +353,14 @@ void GfaMsReads::index_support_() {
         });
         for (uint32_t i = 0; i < shared.size(); ++i) shared_index_[shared[i].vertex.node()] = i;
     }
+}
+
+// The link of the arc from -> to, which every P line step has
+uint32_t GfaMsReads::find_link_(Vertex from, Vertex to) const {
+    for (const GfaArc& arc : out_arcs(from)) {
+        if (arc.target == to) return arc.link_id;
+    }
+    return UINT32_MAX;
 }
 
 // Haplotypes a node needs to be trusted, the automatic rule of gapfill --min_haps. 0 disables the component.
@@ -392,7 +431,39 @@ void GfaMsReads::add_gap_(const Fragment& left, const Fragment& right) {
     add_region_(left, 0, right, right.length, GAP, near_left, near_right);  // an open side reaches the far end of the contig there
 }
 
-// The low-confidence stretches of a contig, a region each: --win windows by --step where untrusted nodes cover --frac, joined and trimmed to them
+// bp the other haplotypes have between vertices i - 1 and i of a contig walking a link fewer than min_haps haplotypes walk: the lower median over them, each the lower median of its distinct spans
+uint64_t GfaMsReads::count_skipped_bp_(const Fragment& fragment, uint32_t i, uint32_t min_haps) const {
+    const Vertex from = fragment.vertices[i - 1], to = fragment.vertices[i];
+    if (link_support_[find_link_(from, to)] >= min_haps || support_[from.node()] < 2 || support_[to.node()] < 2) return 0;  // no other haplotype walks both nodes
+    const std::vector<uint32_t>& haps = component_haps_.at(fragment.component);
+    const std::vector<std::vector<uint32_t>>& haplotype_contigs = haplotype_contigs_.at(fragment.component);
+    const auto walks = [&](Vertex vertex, uint32_t source) {  // the haplotype has a contig on the node
+        const std::vector<uint32_t>& ids = nodes_[vertex.node()].sample_ids;
+        return std::binary_search(ids.begin(), ids.end(), source);
+    };
+    std::vector<uint64_t> medians, spans;  // of the other haplotypes; the distinct spans of one
+    for (size_t h = 0; h < haps.size(); ++h) {
+        const std::vector<uint32_t>& contigs = haplotype_contigs[h];
+        if (fragments_[contigs.front()].sample == fragment.sample && fragments_[contigs.front()].hap == fragment.hap) continue;
+        if (!walks(from, haps[h]) || !walks(to, haps[h])) continue;
+        spans.clear();
+        for (const uint32_t contig : contigs) {
+            const Fragment& other = fragments_[contig];
+            uint32_t a = other.index_of(from), b = UINT32_MAX;
+            if (a != UINT32_MAX) b = other.index_of(to);
+            else if ((b = other.index_of(from.flip())) != UINT32_MAX) a = other.index_of(to.flip());  // it runs the other way
+            if (a != UINT32_MAX && b != UINT32_MAX && a < b) spans.push_back(other.path_bp[b] - other.path_bp[a + 1]);
+        }
+        std::sort(spans.begin(), spans.end());
+        spans.erase(std::unique(spans.begin(), spans.end()), spans.end());  // a duplicated contig counts once
+        if (!spans.empty()) medians.push_back(spans[(spans.size() - 1) / 2]);
+    }
+    if (medians.empty()) return 0;
+    std::nth_element(medians.begin(), medians.begin() + (medians.size() - 1) / 2, medians.end());
+    return medians[(medians.size() - 1) / 2];
+}
+
+// The low-confidence stretches of a contig, a region each: --win windows by --step where untrusted nodes and skipped links cover --frac, joined and trimmed to them
 void GfaMsReads::add_lowconf_(uint32_t contig) {
     // ------------------------------------------ 1. Trust Threshold ------------------------------------------
     const Fragment& fragment = fragments_[contig];
@@ -401,23 +472,26 @@ void GfaMsReads::add_lowconf_(uint32_t contig) {
     if (min_haps == 0 || count == 0) return;
 
     // ------------------------------------------ 2. Prefix Sum of Untrusted bp ------------------------------------------
+    // A low-support link counts the bp the other haplotypes have between its nodes, at the start of its second node
     const std::vector<uint64_t>& path_bp = fragment.path_bp;
-    std::vector<uint64_t> low_bp(count + 1, 0);  // untrusted bp before each node, aligned with path_bp
+    std::vector<uint64_t> low_bp(count + 1, 0), skip_bp(count + 1, 0);  // untrusted bp before each node, aligned with path_bp; bp skipped by the link into each node
     for (uint32_t i = 0; i < count; ++i) {
         const NodeId segment = fragment.vertices[i].node();
-        low_bp[i + 1] = low_bp[i] + (support_[segment] < min_haps ? nodes_[segment].length : 0);
+        if (i > 0) skip_bp[i] = count_skipped_bp_(fragment, i, min_haps);
+        low_bp[i + 1] = low_bp[i] + skip_bp[i] + (support_[segment] < min_haps ? nodes_[segment].length : 0);
     }
     if (low_bp[count] == 0) return;
 
     // ------------------------------------------ 3. Helpers ------------------------------------------
-    const auto untrusted = [&](uint32_t node) { return low_bp[node + 1] > low_bp[node]; };
+    const auto node_low = [&](uint32_t node) { return support_[fragment.vertices[node].node()] < min_haps; };
+    const auto untrusted = [&](uint32_t node) { return node_low(node) || skip_bp[node] > 0 || skip_bp[node + 1] > 0; };  // a skipping link marks both its nodes, for msfix to walk across it
     const auto node_at = [&](uint64_t bp) {
         return static_cast<uint32_t>(std::upper_bound(path_bp.begin(), path_bp.end(), bp) - path_bp.begin() - 1);
     };
     const auto low_before = [&](uint64_t bp) {  // untrusted bp in [0, bp)
         if (bp >= fragment.length) return low_bp[count];
         const uint32_t node = node_at(bp);
-        return low_bp[node] + (untrusted(node) ? bp - path_bp[node] : 0);
+        return low_bp[node] + skip_bp[node] + (node_low(node) ? bp - path_bp[node] : 0);
     };
 
     // ------------------------------------------ 4. Slide Windows and Join Flagged Ones ------------------------------------------
@@ -439,8 +513,10 @@ void GfaMsReads::add_lowconf_(uint32_t contig) {
         while (first <= last && !untrusted(first)) ++first;
         while (last > first && !untrusted(last)) --last;
         if (first > last) continue;
-        const Anchor near_left = nearest_anchor_(fragment, static_cast<int64_t>(first) - 1, true, {});
-        const Anchor near_right = nearest_anchor_(fragment, last + 1, false, near_left);  // after the left one, should the contig run back
+        if (end == path_bp[last + 1] && skip_bp[last + 1] > 0) ++last;  // the run ends where it counts a skipping link: its second node too
+        // A trusted node at a stretch end, there for a skipping link, may anchor the stretch itself
+        const Anchor near_left = nearest_anchor_(fragment, node_low(first) ? static_cast<int64_t>(first) - 1 : first, true, {});
+        const Anchor near_right = nearest_anchor_(fragment, node_low(last) ? last + 1 : last, false, near_left);  // after the left one, should the contig run back
         add_region_(fragment, path_bp[first], fragment, path_bp[last + 1], LOWCONF, near_left, near_right);
         regions_.back().stretch_path_bp[contig].emplace_back(path_bp[first], path_bp[last + 1]);
     }
@@ -479,8 +555,6 @@ void GfaMsReads::merge_regions_() {
 
 // The reads anchors: --flank of shared bp past the nearest ones when no sample is complete, else those; crossing regions join
 void GfaMsReads::anchor_regions_() {
-    log_stream() << "Widening the regions without a complete sample by --flank on each side ...\n";
-
     // ------------------------------------------ 1. Walk Outward One Flank ------------------------------------------
     // --flank bp of shared nodes from the nearest anchor on, or as many as there are
     const auto flank_anchor = [&](const Anchor& nearest, uint32_t component, bool leftward) {
@@ -522,13 +596,11 @@ void GfaMsReads::anchor_regions_() {
         else merged.push_back(std::move(region));
     }
     regions_ = std::move(merged);
-    log_stream() << "  - Regions after joining those that now overlap: " << regions_.size() << "\n\n";
 }
 
 // The first and last contig of each haplotype across each region, and the samples crossing it whole on one contig, both haplotypes (one on a haploid chromosome)
 void GfaMsReads::place_haplotypes_() {
     // ------------------------------------------ 1. A Contig Crossing a Region, as msfix Walks It ------------------------------------------
-    const auto layout_end = [](const Fragment& fragment) { return fragment.layout_start + static_cast<int64_t>(fragment.length); };
     const auto walks = [](const Fragment& fragment, const Anchor& anchor) { return !anchor.open() && fragment.index_of(anchor.vertex) != UINT32_MAX; };
     // The contig walks the nearest anchors, the left one first, and past a gap on an open side it reaches as many bp past the other
     // anchor as the region. msfix can walk it over each stretch it replaces: from the nearest node they share at or before the stretch to
@@ -575,7 +647,7 @@ void GfaMsReads::place_haplotypes_() {
     std::map<std::pair<uint32_t, std::string>, uint8_t> sample_haps;  // (component, sample) -> its haplotypes there: hap1 = 1 | hap2 = 2
     for (uint32_t i = 0; i < fragments_.size(); ++i) {
         const Fragment& fragment = fragments_[i];
-        if (!fragment.eligible || fragment.hap < 1 || fragment.hap > 2) continue;
+        if (!fragment.eligible) continue;
         contigs[fragment.component].push_back(i);
         sample_haps[{fragment.component, fragment.sample}] |= fragment.hap;
     }
@@ -595,7 +667,7 @@ void GfaMsReads::place_haplotypes_() {
         for (uint32_t contig : contigs[region.component]) {
             const Fragment& fragment = fragments_[contig];
             const bool head = walks(fragment, region.near_left), tail = walks(fragment, region.near_right);
-            if (!head && !tail && (layout_end(fragment) < region.layout_begin || fragment.layout_start > region.layout_end)) continue;
+            if (!head && !tail && (fragment.layout_end() < region.layout_begin || fragment.layout_start > region.layout_end)) continue;
             const auto [entry, inserted] = region.contigs.try_emplace({fragment.sample, fragment.hap}, contig, contig);
             auto& [left, right] = entry->second;
             if (inserted) continue;
@@ -604,7 +676,7 @@ void GfaMsReads::place_haplotypes_() {
                 left = right = contig;
             } else if (kept_rank == 0) {
                 if (head && !walks(fragments_[left], region.near_left)) left = contig;
-                if (!walks(fragments_[right], region.near_right) && (tail || layout_end(fragment) > layout_end(fragments_[right]))) right = contig;
+                if (!walks(fragments_[right], region.near_right) && (tail || fragment.layout_end() > fragments_[right].layout_end())) right = contig;
             }
         }
         std::map<std::string, uint8_t> whole;  // sample -> haplotypes crossing the region whole: hap1 = 1 | hap2 = 2, in the order of the rows

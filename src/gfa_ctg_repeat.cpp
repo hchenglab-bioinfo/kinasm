@@ -270,6 +270,55 @@ void CtgRepeatNormalizer::index_bubble_starts_(const std::vector<GfaBubble::Bubb
     }
 }
 
+// Flags the bubbles whose contig walks share a tandem repeat with another bubble: they keep the contigs' own walks
+std::vector<uint8_t> CtgRepeatNormalizer::find_repeat_sharing_bubbles_(const std::vector<GfaBubble::Bubble>& bubbles) const {
+    std::vector<std::vector<uint32_t>> repeat_start(graph_.paths_.size());  // per path vertex: the first vertex of its repeat (a run of repeat vertices)
+    for (size_t path_id = 0; path_id < graph_.paths_.size(); ++path_id) {
+        const std::vector<uint8_t>& repeat = annotations_[path_id].repeat;
+        repeat_start[path_id].resize(repeat.size());
+        for (uint32_t i = 0; i < repeat.size(); ++i) {
+            repeat_start[path_id][i] = !repeat[i] ? UINT32_MAX : i > 0 && repeat[i - 1] ? repeat_start[path_id][i - 1] : i;
+        }
+    }
+
+    std::vector<std::vector<uint64_t>> repeats(bubbles.size());
+    std::unordered_map<uint64_t, uint32_t> bubbles_in;
+    for (size_t i = 0; i < bubbles.size(); ++i) {
+        const GfaBubble::Bubble& bubble = bubbles[i];
+        size_t steps = 0;
+        for (const std::vector<Vertex>& branch : bubble.get_paths()) steps = std::max(steps, branch.size());
+        for (const auto& [start, end] : {std::pair{bubble.get_source(), bubble.get_sink()}, std::pair{bubble.get_sink().flip(), bubble.get_source().flip()}}) {
+            const auto it = starts_.find(start);
+            if (it == starts_.end()) continue;
+            for (const Occurrence& occurrence : it->second) {
+                const std::vector<Vertex>& walk = graph_.paths_[occurrence.path].vertices;
+                const std::vector<uint32_t>& first = repeat_start[occurrence.path];
+                if (first.empty()) continue;
+                const uint64_t path_key = static_cast<uint64_t>(occurrence.path) << 32;
+
+                std::vector<uint64_t> keys;
+                for (size_t pos = occurrence.pos + 1; pos < std::min(walk.size(), occurrence.pos + steps); ++pos) {
+                    if (walk[pos] == end) {
+                        if (pos == occurrence.pos + 1 && first[pos] != UINT32_MAX && first[pos - 1] == first[pos]) keys.push_back(path_key | first[pos]);
+                        repeats[i].insert(repeats[i].end(), keys.begin(), keys.end());
+                        break;
+                    }
+                    if (first[pos] != UINT32_MAX) keys.push_back(path_key | first[pos]);
+                }
+            }
+        }
+        std::sort(repeats[i].begin(), repeats[i].end());
+        repeats[i].erase(std::unique(repeats[i].begin(), repeats[i].end()), repeats[i].end());
+        for (uint64_t key : repeats[i]) ++bubbles_in[key];
+    }
+
+    std::vector<uint8_t> shared(bubbles.size(), 0);
+    for (size_t i = 0; i < bubbles.size(); ++i) {
+        shared[i] = std::any_of(repeats[i].begin(), repeats[i].end(), [&](uint64_t key) { return bubbles_in[key] > 1; });
+    }
+    return shared;
+}
+
 bool CtgRepeatNormalizer::build_candidate_(
     const GfaBubble::Bubble& bubble,
     Candidate& candidate
@@ -627,17 +676,18 @@ size_t CtgRepeatNormalizer::run() {
     index_bubble_starts_(bubbles);
 
     log_stream() << "Selecting bubbles fully covered by tandem repeats ...\n";
+    const std::vector<uint8_t> shared = find_repeat_sharing_bubbles_(bubbles);
     std::vector<Candidate> candidates;
     candidates.reserve(bubbles.size());
     ProgressTracker progress(bubbles.size());
-    for (const GfaBubble::Bubble& bubble : bubbles) {
+    for (size_t i = 0; i < bubbles.size(); ++i) {
         Candidate candidate;
-        if (build_candidate_(bubble, candidate)) candidates.push_back(std::move(candidate));
+        if (!shared[i] && build_candidate_(bubbles[i], candidate)) candidates.push_back(std::move(candidate));
         progress.hit();
     }
     progress.finish();
 
-    log_stream() << "  - Bubbles fully inside tandem repeats: " << candidates.size() << "\n\n";
+    log_stream() << "  - Bubbles alone in a tandem repeat: " << candidates.size() << "\n\n";
     return apply_candidates_(std::move(candidates));
 }
 

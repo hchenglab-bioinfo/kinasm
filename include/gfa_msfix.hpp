@@ -40,7 +40,7 @@ private:
         Vertex left_anchor{Vertex::none()}, right_anchor{Vertex::none()};  // the anchor vertices of the table, before the collapse; none on an open side
         std::vector<Row> rows;  // msreads rows: those of a sample are consecutive, hap1 first
         std::vector<std::string> complete;  // samples whose haplotypes (one on a haploid chromosome) cross it whole (msreads)
-        bool haploid{false};  // on a haploid chromosome: one co-assembled haplotype crossing it is enough
+        bool haploid{false};  // on a haploid chromosome: one haplotype of a sample or of the co-assembly is enough
         std::vector<std::string> coassembled;  // P lines of its co-assembled contigs
     };
 
@@ -48,11 +48,21 @@ private:
     struct Replacement {
         const Region* region{nullptr};
         const Row* row{nullptr};
-        std::string status;  // replaced, unchanged, or why not: gap (a gap lies there too, left to gapfill), no_anchor, no_span, overlap, loop
+        std::string status;  // replaced, unchanged, or why not: gap (a gap lies there too, left to gapfill), no_anchor, no_span, genotype (the genotype rule allows no donor), overlap, loop (planned: they would overlap, or make the contig walk a node twice)
         std::string source;  // the contig replacing it: a haplotype of a complete sample, or a co-assembled contig
         std::vector<Vertex> walk;  // from the shared node before the stretch to the one after it, or to the end of the source on an open side
         size_t from{0}, to{0};  // indices of the first and last vertex it replaces in the layout walk of the contig
         uint64_t old_bp{0}, new_bp{0};  // bp between the shared nodes (to the end on an open side) before and after
+    };
+
+    using Window = std::unordered_map<Vertex, uint64_t>;  // oriented vertex -> its bp in a stretch around the anchors
+
+    // A haplotype that can fill a stretch: a complete haplotype of the region, or a co-assembled contig
+    struct Source {
+        const std::string* contig;
+        bool against;  // it runs against the layout
+        std::pair<size_t, size_t> span;  // the vertices it shares nodes with: a complete haplotype from anchor to anchor
+        const Row* row;  // a complete haplotype: its row
     };
 
     // A P line along the layout.
@@ -71,7 +81,10 @@ private:
     void load_regions_();  // read -a and -r
     void add_coassembly_(Region& region, const std::vector<std::string>& gfas);
     void place_coassemblies_();
-    void replace_lowconf_(const Region& region, std::vector<Replacement>& replacements);
+    using NodeIndexes = std::unordered_map<std::string, std::unordered_map<NodeId, size_t>>;  // P line -> node -> its index on the P line
+    Replacement find_walk_(const Region& region, const Row& row, const Source& source, NodeIndexes& index_on_sources);
+    std::vector<Vertex> patch_walk_(const std::string& contig, bool against, std::vector<Replacement*>& list);
+    void plan_replacements_(const Region& region, std::vector<Replacement>& replacements);
     std::vector<std::vector<Vertex>> apply_replacements_(std::vector<Replacement>& replacements);
     void remove_unused_(const std::vector<std::vector<Vertex>>& vacated);
     void save_report_(const std::vector<Replacement>& replacements) const;

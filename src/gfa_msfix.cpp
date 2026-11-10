@@ -7,6 +7,8 @@
 #include "save.hpp"
 
 #include <algorithm>
+#include <array>
+#include <map>
 #include <optional>
 #include <sstream>
 #include <tuple>
@@ -91,7 +93,6 @@ bool visits_once(const std::vector<Vertex>& walk) {
 
 
 // ================================================= Layout =================================================
-// The contig layout as gapfill and msreads lay it out, misplaced contigs moved onto their haplotype; it borrows the graph until release(), which keeps the moves
 class GfaMsFix::Layout : public GfaGapfill {
 public:
     Layout(GfaGraph&& graph, const MsFixOpts& options)
@@ -104,13 +105,10 @@ public:
 
     GfaGraph release() { return std::move(static_cast<GfaGraph&>(*this)); }
 
-    // True on a component where a haploid chromosome moved onto one haplotype
     bool is_haploid(uint32_t component) const { return haploid_components_.count(component) > 0; }
 
-    // The copies the haploid duplicate removal gave up, along the layout
     std::vector<std::vector<Vertex>> take_duplicate_walks() { return std::move(duplicate_walks_); }
 
-    // Vertex of an anchor written "name+" or "name-"; none when the graph has no such node
     std::optional<Vertex> anchor_vertex(const std::string& anchor) const {
         if (anchor.size() < 2 || (anchor.back() != '+' && anchor.back() != '-')) return std::nullopt;
         const NodeId node = node_id(std::string_view(anchor).substr(0, anchor.size() - 1));
@@ -118,9 +116,7 @@ public:
         return Vertex(node, anchor.back() == '-');
     }
 
-    // The contigs of a haplotype from the first to the last the msreads table names, and its stretch there; false when they are missing
     bool locate(const Region& region, const std::string& head_name, uint64_t head_contig_bp, const std::string& tail_name, uint64_t tail_contig_bp, Row& row) const {
-        // fragments_ are sorted by sample, component and layout start
         const auto key = std::tie(row.sample, region.component);
         const auto lo = std::lower_bound(fragments_.begin(), fragments_.end(), key, [](const Fragment& f, const auto& k) { return std::tie(f.sample, f.component) < k; });
         const auto hi = std::upper_bound(lo, fragments_.end(), key, [](const auto& k, const Fragment& f) { return k < std::tie(f.sample, f.component); });
@@ -130,11 +126,9 @@ public:
         const auto head = named(head_name), tail = named(tail_name);
         if (head == hi || tail == hi) return false;
 
-        // The first, those between it and the last reaching ever further along the layout, and the last
-        const auto layout_end = [](const Fragment& fragment) { return fragment.layout_start + static_cast<int64_t>(fragment.length); };
         std::vector<const Fragment*> contigs{&*head};
         for (auto it = std::next(head); it < tail; ++it) {
-            if (it->eligible && it->hap == row.hap && layout_end(*it) > layout_end(*contigs.back())) contigs.push_back(&*it);
+            if (it->eligible && it->hap == row.hap && it->layout_end() > contigs.back()->layout_end()) contigs.push_back(&*it);
         }
         if (tail != head) contigs.push_back(&*tail);
         const bool open_left = region.left_anchor == Vertex::none(), open_right = region.right_anchor == Vertex::none();  // an open side reaches the contig end
@@ -166,12 +160,12 @@ void GfaMsFix::run(const std::string& command_line) {
     std::vector<Replacement> replacements;
     uint32_t component = UINT32_MAX;
     for (const Region& region : regions_) {
-        if (region.component != component) layout_walks_.clear();  // a contig walk is only reused within its component
+        if (region.component != component) layout_walks_.clear();
         component = region.component;
-        replace_lowconf_(region, replacements);
+        plan_replacements_(region, replacements);
     }
     std::vector<std::vector<Vertex>> vacated = apply_replacements_(replacements);
-    vacated.insert(vacated.end(), duplicate_walks_.begin(), duplicate_walks_.end());  // and the copies the haploid duplicate removal gave up
+    vacated.insert(vacated.end(), duplicate_walks_.begin(), duplicate_walks_.end());
     remove_unused_(vacated);
     save_report_(replacements);
     save_to_disk(options_.prefix + ".msfix.gfa", true, false, true, command_line);
@@ -188,29 +182,28 @@ void GfaMsFix::run(const std::string& command_line) {
 
 
 // ================================================= Regions =================================================
-// read -a and -l
+// Reads the co-assembly table (-a) and the msreads regions (-r)
 void GfaMsFix::load_regions_() {
     log_stream() << "Loading msreads regions ...\n\n";
 
     // ------------------------------------------ 1. Co-assembly Table (-a) ------------------------------------------
-    // Such as: assemblies[2] = {"region2/asm.hap1.gfa", "region2/asm.hap2.gfa"}
-    std::unordered_map<uint32_t, std::vector<std::string>> assemblies;  // region -> ctg1 and ctg2 GFA
+    std::unordered_map<uint32_t, std::vector<std::string>> assemblies;
     read_table(options_.asm_file, {"region", "ctg1", "ctg2"}, [&](const auto& field) {
         assemblies[static_cast<uint32_t>(to_number(field("region"), "region", options_.asm_file))] = {field("ctg1"), field("ctg2")};
     });
 
-    // ------------------------------------------ 2. msreads Regions Table (-l) ------------------------------------------
+    // ------------------------------------------ 2. msreads Regions Table (-r) ------------------------------------------
     {
         Layout layout(std::move(static_cast<GfaGraph&>(*this)), options_);
         const std::string& path = options_.regions_file;
-        const auto parse_point = [&](const std::string& point) {  // "contig:bp+" -> contig, bp
+        const auto parse_point = [&](const std::string& point) {
             const size_t colon = point.rfind(':');
             return std::make_pair(point.substr(0, colon), static_cast<uint64_t>(to_number(point.substr(colon + 1, point.size() - colon - 2), "left/right", path)));
         };
         const std::vector<std::string> columns = {"region", "component", "layout_beg", "layout_end", "left_anchor", "right_anchor", "complete", "sample", "hap", "type", "left", "right"};
         read_table(path, columns, [&](const auto& field) {
             const uint32_t id = static_cast<uint32_t>(to_number(field("region"), "region", path));
-            if (regions_.empty() || regions_.back().id != id) {  // rows of one region are consecutive
+            if (regions_.empty() || regions_.back().id != id) {
                 Region& region = regions_.emplace_back();
                 region.id = id;
                 region.component = static_cast<uint32_t>(to_number(field("component"), "component", path));
@@ -226,7 +219,7 @@ void GfaMsFix::load_regions_() {
                 };
                 region.left_anchor = anchor(field("left_anchor"));
                 region.right_anchor = anchor(field("right_anchor"));
-                std::istringstream complete(field("complete"));  // "3C;3Q", or "."
+                std::istringstream complete(field("complete"));
                 for (std::string sample; std::getline(complete, sample, ';');) {
                     if (sample != ".") region.complete.push_back(sample);
                 }
@@ -252,7 +245,6 @@ void GfaMsFix::load_regions_() {
     // ------------------------------------------ 3. Add Co-assembled Contigs to the Graph ------------------------------------------
     for (size_t i = 0; i < paths_.size(); ++i) path_of_[paths_[i].name] = i;
 
-    // The co-assembled contigs take node names of their own, so the graph must hold none yet
     if (std::any_of(paths_.begin(), paths_.end(), [](const GfaPath& path) { return is_coassembly_name(path.name); })) {
         error_stream() << "The graph holds co-assembled contigs already; give the graph msreads used\n";
         std::exit(1);
@@ -277,7 +269,7 @@ void GfaMsFix::load_regions_() {
 // The contigs of the co-assembly of a region: nodes coasm<region>_<name>, P lines coasm<region>.h<hap>tg<number>l
 void GfaMsFix::add_coassembly_(Region& region, const std::vector<std::string>& gfas) {
     const std::string sample = coassembly_sample(region.id);
-    std::unordered_set<std::string> names;  // node names taken
+    std::unordered_set<std::string> names;
     std::string line;
     for (uint8_t hap = 1; hap <= gfas.size(); ++hap) {
         const std::string source = haplotype_sn(sample, hap);
@@ -288,11 +280,11 @@ void GfaMsFix::add_coassembly_(Region& region, const std::vector<std::string>& g
             if (line.compare(0, 2, "S\t") != 0) continue;
             std::vector<std::string> fields = split_fields(line);
             if (fields.size() < 3) continue;
-            const std::string base = sample + '_' + fields[1];  // S line, such as: coasm2_h1tg000001l
+            const std::string base = sample + '_' + fields[1];
             std::string node = base;
             for (size_t copy = 2; !names.insert(node).second; ++copy) node = base + '_' + std::to_string(copy);
             const NodeId segment = add_node_(node, fields[2], {sn});
-            const std::string contig = sample + '.' + numbered_contig_name(hap, "tg", ++number);  // P line, such as: coasm2.h1tg000001l
+            const std::string contig = sample + '.' + numbered_contig_name(hap, "tg", ++number);
             path_of_[contig] = paths_.size();
             paths_.push_back({contig, {segment.forward()}, source});
             region.coassembled.push_back(contig);
@@ -305,15 +297,12 @@ void GfaMsFix::place_coassemblies_() {
     if (std::all_of(regions_.begin(), regions_.end(), [](const Region& region) { return region.coassembled.empty(); })) return;
     log_stream() << "Collapsing co-assembled contigs into the graph ...\n\n";
 
-    // The collapse rewrites the P lines without their haplotype; it is kept for the SN tags
     std::unordered_map<std::string, std::string> sample_of;
     for (const GfaPath& path : paths_) sample_of.emplace(path.name, path.sample);
-    build_component_index(false);  // the co-assembled nodes come last and unlinked: the components of the regions keep their ids
+    build_component_index(false);
 
     // ------------------------------------------------ Windows Align ------------------------------------------------
-    // A co-assembly aligns to the backbone from anchor to anchor of its region, where its reads came from, and --ali_flank out;
-    // an open side, or an anchor off the backbone, keeps the region end on the layout
-    std::unordered_map<NodeId, int64_t> anchor_layout_bp;  // anchor node -> bp of its backbone before it, INT64_MIN off the backbone
+    std::unordered_map<NodeId, int64_t> anchor_layout_bp;
     for (const Region& region : regions_) {
         for (const Vertex anchor : {region.left_anchor, region.right_anchor}) {
             if (anchor != Vertex::none()) anchor_layout_bp.emplace(anchor.node(), INT64_MIN);
@@ -321,7 +310,7 @@ void GfaMsFix::place_coassemblies_() {
     }
     for (const GfaPath& path : paths_) {
         if (!is_global_component_path(path.name)) continue;
-        int64_t layout_bp = 0;  // of the backbone before the segment
+        int64_t layout_bp = 0;
         for (Vertex vertex : path.vertices) {
             const auto found = anchor_layout_bp.find(vertex.node());
             if (found != anchor_layout_bp.end()) found->second = layout_bp;
@@ -329,8 +318,8 @@ void GfaMsFix::place_coassemblies_() {
         }
     }
     const auto backbone_layout_bp = [&](Vertex anchor) { return anchor == Vertex::none() ? INT64_MIN : anchor_layout_bp.at(anchor.node()); };
-    std::unordered_map<std::string, uint32_t> components;  // co-assembled contig -> the component of its region
-    Windows windows;  // co-assembled contig -> its window to be aligned
+    std::unordered_map<std::string, uint32_t> components;
+    Windows windows;
     for (const Region& region : regions_) {
         const int64_t left_layout_bp = backbone_layout_bp(region.left_anchor), right_layout_bp = backbone_layout_bp(region.right_anchor);
         const int64_t layout_begin = left_layout_bp == INT64_MIN ? region.layout_begin : left_layout_bp;
@@ -425,49 +414,251 @@ void GfaMsFix::place_coassemblies_() {
 
 
 // ================================================= Replace =================================================
-// Each low-confidence stretch takes the walk of a complete haplotype, else of a co-assembled contig, between the nearest nodes they share around it (open side: to the source end)
-void GfaMsFix::replace_lowconf_(const Region& region, std::vector<Replacement>& replacements) {
+// The walk of a source over a row's stretch, between the nearest nodes they share around it (open side: to the source end); status no_span without one
+GfaMsFix::Replacement GfaMsFix::find_walk_(const Region& region, const Row& row, const Source& source, NodeIndexes& index_on_sources) {
     const bool open_left = region.left_anchor == Vertex::none(), open_right = region.right_anchor == Vertex::none();
-    struct Source {
-        const std::string* contig;
-        bool against;  // it runs against the layout
-        std::pair<size_t, size_t> span;  // the vertices it shares nodes with: a complete haplotype from anchor to anchor
+    const LayoutWalk& own = layout_walk_(row.contigs.front(), row.reverse.front());
+    const auto [first, last] = anchor_span_(row, 0);
+    const size_t begin = std::clamp(holding(own.path_bp, row.begin_path_bp), first, last - 1), end = std::clamp(holding(own.path_bp, row.end_path_bp - 1), begin, last - 1);  // the stretch
+    const std::vector<Vertex>& source_walk = layout_walk_(*source.contig, source.against).vertices;
+    std::unordered_map<NodeId, size_t>& index_on_source = index_on_sources[*source.contig];
+    if (index_on_source.empty()) {
+        for (size_t k = source.span.first; k < std::min(source.span.second, source_walk.size()); ++k) index_on_source.emplace(source_walk[k].node(), k);
+    }
+    const auto shared = [&](size_t k) {
+        const auto found = index_on_source.find(own.vertices[k].node());
+        return found != index_on_source.end() && (!source.row || source_walk[found->second] == own.vertices[k]);
+    };
+    Replacement none{.region = &region, .row = &row, .status = "no_span"};
+    size_t from = begin;
+    while (from > first && !shared(from)) --from;
+    const bool shared_before = shared(from);
+    if (!shared_before && !open_left) return none;
+    size_t to = shared_before ? std::max(end, from + 1) : end;
+    while (to < last && !shared(to)) ++to;
+    const bool shared_after = to < last;
+    if (!shared_after && (!open_right || !shared_before)) return none;
+    if (!shared_after) to = last - 1;
+
+    // ------------------------------------------------ The source along the contig ------------------------------------------------
+    const Vertex pivot = own.vertices[shared_before ? from : to];
+    const bool forward = source_walk[index_on_source.at(pivot.node())] == pivot;
+    const size_t n = source_walk.size();
+    const auto along = [&](size_t k) { return forward ? source_walk[k] : source_walk[n - 1 - k].flip(); };
+    const auto index_along = [&](size_t k) { return forward ? index_on_source.at(own.vertices[k].node()) : n - 1 - index_on_source.at(own.vertices[k].node()); };
+    const size_t h = shared_before ? index_along(from) : 0, t = shared_after ? index_along(to) : n - 1;
+    if (h > t || (shared_before && along(h) != own.vertices[from]) || (shared_after && along(t) != own.vertices[to])) return none;
+    std::vector<Vertex> walk;
+    uint64_t walk_bp = 0;
+    walk.reserve(t - h + 1);
+    for (size_t k = h; k <= t; ++k) {
+        walk.push_back(along(k));
+        walk_bp += nodes_[walk.back().node()].length;
+    }
+    const uint64_t shared_bp = (shared_before ? nodes_[own.vertices[from].node()].length : 0) + (shared_after ? nodes_[own.vertices[to].node()].length : 0);  // the shared nodes stay
+    if ((!shared_before && walk_bp - shared_bp < own.path_bp[to]) || (!shared_after && walk_bp - shared_bp < own.path_bp.back() - own.path_bp[from + 1])) return none;  // it falls short of the contig
+    const bool same = std::equal(walk.begin(), walk.end(), own.vertices.begin() + from, own.vertices.begin() + to + 1);
+    return Replacement{.region = &region, .row = &row, .status = same ? "unchanged" : "replaced", .source = *source.contig, .walk = std::move(walk), .from = from, .to = to,
+                       .old_bp = own.path_bp[to + 1] - own.path_bp[from] - shared_bp, .new_bp = walk_bp - shared_bp};
+}
+
+// The layout walk of a contig with the replacements of a list put in by position; the later of two overlapping ones is marked overlap and left out
+std::vector<Vertex> GfaMsFix::patch_walk_(const std::string& contig, bool against, std::vector<Replacement*>& list) {
+    std::sort(list.begin(), list.end(), [](const Replacement* a, const Replacement* b) { return std::tie(a->from, b->to) < std::tie(b->from, a->to); });  // the longest first from one vertex
+    const std::vector<Vertex>& vertices = layout_walk_(contig, against).vertices;
+    std::vector<Vertex> walk;
+    size_t next = 0;
+    for (Replacement* replacement : list) {
+        const bool shares_anchor = replacement->from + 1 == next;
+        if (replacement->from + 1 < next || (shares_anchor && walk.back() != vertices[replacement->from])) {
+            replacement->status = "overlap";
+            continue;
+        }
+        if (shares_anchor) walk.pop_back();
+        else walk.insert(walk.end(), vertices.begin() + next, vertices.begin() + replacement->from);
+        walk.insert(walk.end(), replacement->walk.begin(), replacement->walk.end());
+        next = replacement->to + 1;
+    }
+    walk.insert(walk.end(), vertices.begin() + next, vertices.end());
+    return walk;
+}
+
+// Plans each low-confidence stretch: the walk of the paired haplotype of the best-scoring complete sample the genotype rule allows, else of a co-assembled contig; a sample the rule allows no donor keeps them all (status genotype)
+void GfaMsFix::plan_replacements_(const Region& region, std::vector<Replacement>& replacements) {
+    NodeIndexes index_on_sources;
+    const bool anchored = region.left_anchor != Vertex::none() && region.right_anchor != Vertex::none();
+    const auto find_room = [&](const Row& row) {
+        const LayoutWalk& walk = layout_walk_(row.contigs.front(), row.reverse.front());
+        const auto [first, last] = anchor_span_(row, 0);
+        return std::pair{walk.path_bp[first], walk.path_bp.back() - walk.path_bp[last]};
+    };
+    const auto find_window = [&](const Row& row, uint64_t before, uint64_t after) {
+        const LayoutWalk& walk = layout_walk_(row.contigs.front(), row.reverse.front());
+        const auto [first, last] = anchor_span_(row, 0);
+        const uint64_t from = walk.path_bp[first] - before, to = walk.path_bp[last] + after;
+        Window window;
+        for (size_t k = holding(walk.path_bp, from); k < walk.vertices.size() && walk.path_bp[k] < to; ++k) {
+            window[walk.vertices[k]] = std::min(walk.path_bp[k + 1], to) - std::max(walk.path_bp[k], from);
+        }
+        return window;
     };
     std::vector<Source> complete_sources, coasm_sources;
     for (const Row& row : region.rows) {
-        if (row.contigs.size() == 1 && std::count(region.complete.begin(), region.complete.end(), row.sample)) complete_sources.push_back({&row.contigs.front(), row.reverse.front(), anchor_span_(row, 0)});
+        if (row.contigs.size() != 1 || !std::count(region.complete.begin(), region.complete.end(), row.sample)) continue;
+        complete_sources.push_back({&row.contigs.front(), row.reverse.front(), anchor_span_(row, 0), &row});
     }
     for (const std::string& contig : region.coassembled) {
-        if (kept_.count(contig)) coasm_sources.push_back({&contig, false, {0, SIZE_MAX}});
+        if (kept_.count(contig)) coasm_sources.push_back({&contig, false, {0, SIZE_MAX}, nullptr});
     }
-    std::unordered_map<std::string, std::unordered_map<NodeId, size_t>> index_on_sources;  // source -> node -> its index on the source
-    const size_t first_replacement = replacements.size();  // the stretches of this region come from here on
 
+    // ------------------------------------------------ Stretches ------------------------------------------------
+    // A stretch with a gap is left to gapfill (gap), one on several contigs has no anchor (no_anchor), the others no walk yet (no_span)
+    std::unordered_map<const Row*, size_t> stretch_of;
     for (const Row& row : region.rows) {
         if (row.type.find("lowconf") == std::string::npos) continue;
-        Replacement& r = replacements.emplace_back(Replacement{.region = &region, .row = &row, .status = row.type == "lowconf" ? "no_span" : "gap"});
-        if (r.status == "gap") continue;  // a gap lies there too: left to gapfill
-        if (row.contigs.size() != 1) {
-            r.status = "no_anchor";
-            continue;
+        stretch_of[&row] = replacements.size();
+        replacements.push_back({.region = &region, .row = &row, .status = row.type != "lowconf" ? "gap" : row.contigs.size() != 1 ? "no_anchor" : "no_span"});
+    }
+    const auto mark_conflicting_walks = [&](std::vector<Replacement>& planned) {
+        std::map<std::string, bool> contigs;
+        for (const Replacement& replacement : planned) contigs.emplace(replacement.row->contigs.front(), replacement.row->reverse.front());
+        for (const auto& [contig, against] : contigs) {
+            std::vector<Replacement*> earlier;
+            for (Replacement& other : replacements) {
+                if (other.status == "replaced" && other.row->contigs.front() == contig) earlier.push_back(&other);
+            }
+            std::vector<Replacement*> list = earlier;
+            for (Replacement& replacement : planned) {
+                if (replacement.status == "replaced" && replacement.row->contigs.front() == contig) list.push_back(&replacement);
+            }
+            const bool loops = !visits_once(patch_walk_(contig, against, list));
+            bool displaced = false;
+            for (Replacement* other : earlier) {
+                displaced = displaced || other->status == "overlap";
+                other->status = "replaced";
+            }
+            for (Replacement& replacement : planned) {
+                if ((loops || displaced) && replacement.status == "replaced" && replacement.row->contigs.front() == contig) replacement.status = displaced ? "overlap" : "loop";
+            }
         }
+    };
+
+    // ------------------------------------------------ Genotypes ------------------------------------------------
+    // A sample's genotype: the bp between the anchors of each of its haplotypes, both off a haploid chromosome, each on one contig without a gap
+    const auto measure_interior = [&](const Row& row) {
+        const LayoutWalk& walk = layout_walk_(row.contigs.front(), row.reverse.front());
+        const auto [first, last] = anchor_span_(row, 0);
+        return walk.path_bp[last - 1] - walk.path_bp[first + 1];
+    };
+    std::map<std::string, std::map<uint8_t, uint64_t>> genotypes;
+    if (anchored) {
+        std::unordered_set<std::string> unknown;
+        for (const Row& row : region.rows) {
+            if (row.contigs.size() == 1 && row.type.find("gap") == std::string::npos) genotypes[row.sample][row.hap] = measure_interior(row);
+            else unknown.insert(row.sample);
+        }
+        std::erase_if(genotypes, [&](const auto& item) { return unknown.count(item.first) || (!region.haploid && item.second.size() < 2); });
+    }
+    const auto match_lengths = [&](uint64_t a, uint64_t b) { return std::max(a, b) - std::min(a, b) <= std::max<double>(options_.genotype_tol_bp, options_.genotype_tol_frac * std::max(a, b)); };
+    const auto has_genotype = [&](const std::string& sample, const std::vector<uint64_t>& bp) {
+        return std::any_of(genotypes.begin(), genotypes.end(), [&](const auto& item) {
+            const auto& [other_sample, haps] = item;
+            std::vector<uint64_t> other;
+            for (const auto& [hap, length] : haps) other.push_back(length);
+            if (other_sample == sample || other.size() != bp.size()) return false;
+            return bp.size() == 1 ? match_lengths(bp[0], other[0]) : (match_lengths(bp[0], other[0]) && match_lengths(bp[1], other[1])) || (match_lengths(bp[0], other[1]) && match_lengths(bp[1], other[0]));
+        });
+    };
+    const auto allows_replacement = [&](const std::string& sample, const std::vector<Replacement>& planned) {
+        std::map<uint8_t, std::pair<uint64_t, int64_t>> changes;
+        for (const Replacement& replacement : planned) {
+            if (replacement.status != "replaced") continue;
+            auto& [bp, added] = changes.try_emplace(replacement.row->hap, measure_interior(*replacement.row), 0).first->second;
+            added += static_cast<int64_t>(replacement.new_bp) - static_cast<int64_t>(replacement.old_bp);
+        }
+        if (std::all_of(changes.begin(), changes.end(), [&](const auto& item) { const auto& [bp, added] = item.second; return match_lengths(bp, bp + added); })) return true;
+        if (!genotypes.count(sample)) return false;
+        std::vector<uint64_t> before, after;
+        for (const auto& [hap, bp] : genotypes.at(sample)) {
+            before.push_back(bp);
+            after.push_back(bp + (changes.count(hap) ? changes.at(hap).second : 0));
+        }
+        return !has_genotype(sample, before) && has_genotype(sample, after);
+    };
+
+    // ------------------------------------------------ Donors ------------------------------------------------
+    const auto score_donor = [&](const Row* target, const Source& donor) {
+        if (!target) return int64_t{0};
+        const auto [target_before, target_after] = find_room(*target);
+        const auto [donor_before, donor_after] = find_room(*donor.row);
+        const uint64_t before = std::min({options_.pair_flank, target_before, donor_before}), after = std::min({options_.pair_flank, target_after, donor_after});
+        const Window target_window = find_window(*target, before, after);
+        int64_t shared_bp = 0, donor_bp = 0;
+        for (const auto& [vertex, length] : find_window(*donor.row, before, after)) {
+            donor_bp += length;
+            const auto found = target_window.find(vertex);
+            if (found != target_window.end()) shared_bp += std::min(length, found->second);
+        }
+        return 2 * shared_bp - donor_bp;
+    };
+    std::map<std::string, std::array<const Source*, 2>> donors;
+    for (const Source& source : complete_sources) donors[source.row->sample][source.row->hap - 1] = &source;
+    for (auto& [sample, haps] : donors) {
+        if (region.haploid && !haps[0]) haps[0] = haps[1];
+        if (region.haploid && !haps[1]) haps[1] = haps[0];
+    }
+    std::unordered_set<std::string> decided;
+    for (const Row& row : region.rows) {
+        if (row.type != "lowconf" || row.contigs.size() != 1 || donors.empty() || !decided.insert(row.sample).second) continue;
+        std::array<const Row*, 2> targets{};
+        for (const Row& other : region.rows) {
+            if (other.sample != row.sample || targets[other.hap - 1] || other.contigs.size() != 1 || other.type.find("gap") != std::string::npos) continue;
+            targets[other.hap - 1] = &other;
+        }
+        std::vector<std::pair<int64_t, std::array<const Source*, 2>>> ranked;
+        for (const auto& [sample, haps] : donors) {
+            const int64_t straight = score_donor(targets[0], *haps[0]) + score_donor(targets[1], *haps[1]);
+            const int64_t swapped = score_donor(targets[0], *haps[1]) + score_donor(targets[1], *haps[0]);
+            ranked.emplace_back(std::max(straight, swapped), swapped > straight ? std::array{haps[1], haps[0]} : haps);
+        }
+        std::stable_sort(ranked.begin(), ranked.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+        bool filled = false;
+        for (const auto& [score, pair] : ranked) {
+            std::vector<Replacement> planned;
+            for (const Row& other : region.rows) {
+                if (other.sample == row.sample && other.type == "lowconf" && other.contigs.size() == 1) planned.push_back(find_walk_(region, other, *pair[other.hap - 1], index_on_sources));
+            }
+            mark_conflicting_walks(planned);
+            if (anchored && !allows_replacement(row.sample, planned)) continue;
+            for (Replacement& replacement : planned) replacements[stretch_of.at(replacement.row)] = std::move(replacement);
+            filled = true;
+            break;
+        }
+        for (const Row& other : region.rows) {
+            if (!filled && other.sample == row.sample && other.type == "lowconf" && other.contigs.size() == 1) replacements[stretch_of.at(&other)].status = "genotype";
+        }
+    }
+
+    // ------------------------------------------------ Co-assembled contigs ------------------------------------------------
+    for (const Row& row : region.rows) {
+        if (coasm_sources.empty() || !stretch_of.count(&row) || replacements[stretch_of.at(&row)].status != "no_span") continue;
         const LayoutWalk& own = layout_walk_(row.contigs.front(), row.reverse.front());
-        const auto [first, last] = anchor_span_(row, 0);  // from the left anchor to the right one
+        const auto [first, last] = anchor_span_(row, 0);
         const size_t begin = std::clamp(holding(own.path_bp, row.begin_path_bp), first, last - 1), end = std::clamp(holding(own.path_bp, row.end_path_bp - 1), begin, last - 1);  // the stretch
 
         // ------------------------------------------------ The other haplotype ------------------------------------------------
-        // Its nodes as they will stand: a low-confidence mate that comes second avoids this walk instead
-        std::unordered_set<NodeId> own_nodes, mate_nodes;  // nodes in the region of the haplotype, and of the other one of its sample
+        std::unordered_set<NodeId> own_nodes, mate_nodes;
         for (size_t k = first; k < last; ++k) own_nodes.insert(own.vertices[k].node());
-        const Row* mate = nullptr;  // a row of the other haplotype; a low-confidence one has a row per stretch
-        std::vector<const Replacement*> moved;  // its stretches that have a walk now
-        bool mate_later = false;  // a stretch of it comes later
+        const Row* mate = nullptr;
+        std::vector<const Replacement*> moved;
+        bool mate_later = false;
         for (const Row& other : region.rows) {
             if (other.sample != row.sample || other.hap == row.hap) continue;
             mate = &other;
-            const auto done = std::find_if(replacements.begin() + first_replacement, replacements.end(), [&](const Replacement& replacement) { return replacement.row == &other; });
-            if (done == replacements.end()) mate_later = mate_later || other.type == "lowconf";
-            else if (!done->walk.empty()) moved.push_back(&*done);
+            if (!stretch_of.count(&other)) continue;
+            const Replacement& done = replacements[stretch_of.at(&other)];
+            if (done.status == "no_span" && &other > &row) mate_later = true;
+            else if (done.status == "replaced") moved.push_back(&done);
         }
         if (mate && !mate_later) {
             for (size_t c = 0; c < mate->contigs.size(); ++c) {
@@ -483,111 +674,48 @@ void GfaMsFix::replace_lowconf_(const Region& region, std::vector<Replacement>& 
         }
 
         // ------------------------------------------------ Walks ------------------------------------------------
+        std::vector<Replacement> planned(1, replacements[stretch_of.at(&row)]);
         uint64_t best_mate_bp = 0, best_kept_bp = 0;
-        for (const std::vector<Source>* sources : {&complete_sources, &coasm_sources}) {
-            if (!r.walk.empty()) break;
-            for (const Source& source : *sources) {
-                const std::vector<Vertex>& source_walk = layout_walk_(*source.contig, source.against).vertices;
-                std::unordered_map<NodeId, size_t>& index_on_source = index_on_sources[*source.contig];
-                if (index_on_source.empty()) {
-                    for (size_t k = source.span.first; k < std::min(source.span.second, source_walk.size()); ++k) index_on_source.emplace(source_walk[k].node(), k);
-                }
-                const auto shared = [&](size_t k) {  // a complete haplotype runs along the layout: only a node it walks the same way
-                    const auto found = index_on_source.find(own.vertices[k].node());
-                    return found != index_on_source.end() && (sources != &complete_sources || source_walk[found->second] == own.vertices[k]);
-                };
-                size_t from = begin;  // the nearest shared node at or before the start of the stretch
-                while (from > first && !shared(from)) --from;
-                const bool shared_before = shared(from);  // else the walk starts at the start of the source (an open left side)
-                if (!shared_before && !open_left) continue;
-                size_t to = shared_before ? std::max(end, from + 1) : end;  // and at or after its end
-                while (to < last && !shared(to)) ++to;
-                const bool shared_after = to < last;  // else the walk ends at the end of the source (an open right side)
-                if (!shared_after && (!open_right || !shared_before)) continue;
-                if (!shared_after) to = last - 1;
-
-                // The source along the contig, the way a shared node runs on both
-                const Vertex pivot = own.vertices[shared_before ? from : to];
-                const bool forward = source_walk[index_on_source.at(pivot.node())] == pivot;
-                const size_t n = source_walk.size();
-                const auto along = [&](size_t k) { return forward ? source_walk[k] : source_walk[n - 1 - k].flip(); };
-                const auto index_along = [&](size_t k) { return forward ? index_on_source.at(own.vertices[k].node()) : n - 1 - index_on_source.at(own.vertices[k].node()); };
-                const size_t h = shared_before ? index_along(from) : 0, t = shared_after ? index_along(to) : n - 1;
-                if (h > t || (shared_before && along(h) != own.vertices[from]) || (shared_after && along(t) != own.vertices[to])) continue;
-                std::vector<Vertex> walk;  // from own[from] (or the start of the source) to own[to] (or its end)
-                uint64_t walk_bp = 0;
-                walk.reserve(t - h + 1);
-                for (size_t k = h; k <= t; ++k) {
-                    walk.push_back(along(k));
-                    walk_bp += nodes_[walk.back().node()].length;
-                }
-                const uint64_t shared_bp = (shared_before ? nodes_[own.vertices[from].node()].length : 0) + (shared_after ? nodes_[own.vertices[to].node()].length : 0);  // the shared nodes stay
-                if ((!shared_before && walk_bp - shared_bp < own.path_bp[to]) || (!shared_after && walk_bp - shared_bp < own.path_bp.back() - own.path_bp[from + 1])) continue;  // it falls short of the contig
-
-                std::unordered_set<NodeId> walk_nodes;
-                uint64_t mate_bp = 0, kept_bp = 0;  // bp it brings in of the other haplotype; bp of the stretch it keeps
-                for (Vertex vertex : walk) {
-                    const NodeId node = vertex.node();
-                    if (walk_nodes.insert(node).second && !own_nodes.count(node) && mate_nodes.count(node)) mate_bp += nodes_[node].length;
-                }
-                for (size_t k = begin; k <= end; ++k) kept_bp += walk_nodes.count(own.vertices[k].node()) ? nodes_[own.vertices[k].node()].length : 0;
-                if (!r.walk.empty() && (mate_bp > best_mate_bp || (mate_bp == best_mate_bp && kept_bp <= best_kept_bp))) continue;
-                best_mate_bp = mate_bp;
-                best_kept_bp = kept_bp;
-                r.source = *source.contig;
-                r.from = from;
-                r.to = to;
-                r.old_bp = own.path_bp[to + 1] - own.path_bp[from] - shared_bp;
-                r.new_bp = walk_bp - shared_bp;
-                r.walk = std::move(walk);
+        for (const Source& source : coasm_sources) {
+            Replacement replacement = find_walk_(region, row, source, index_on_sources);
+            if (replacement.walk.empty()) continue;
+            std::unordered_set<NodeId> walk_nodes;
+            uint64_t mate_bp = 0, kept_bp = 0;
+            for (Vertex vertex : replacement.walk) {
+                const NodeId node = vertex.node();
+                if (walk_nodes.insert(node).second && !own_nodes.count(node) && mate_nodes.count(node)) mate_bp += nodes_[node].length;
             }
+            for (size_t k = begin; k <= end; ++k) kept_bp += walk_nodes.count(own.vertices[k].node()) ? nodes_[own.vertices[k].node()].length : 0;
+            if (!planned.front().walk.empty() && (mate_bp > best_mate_bp || (mate_bp == best_mate_bp && kept_bp <= best_kept_bp))) continue;
+            best_mate_bp = mate_bp;
+            best_kept_bp = kept_bp;
+            planned.front() = std::move(replacement);
         }
-        if (r.walk.empty()) continue;
-        r.status = std::equal(r.walk.begin(), r.walk.end(), own.vertices.begin() + r.from, own.vertices.begin() + r.to + 1) ? "unchanged" : "replaced";
+        mark_conflicting_walks(planned);
+        replacements[stretch_of.at(&row)] = std::move(planned.front());
     }
 }
 
 
 // ================================================= Patch =================================================
-// Rebuilds the contig P lines from the replacements and retags the nodes they touch; returns the walks the edits vacated
 std::vector<std::vector<Vertex>> GfaMsFix::apply_replacements_(std::vector<Replacement>& replacements) {
-    std::unordered_map<std::string, std::vector<Replacement*>> stretches;  // contig -> its stretches replaced
+    std::unordered_map<std::string, std::vector<Replacement*>> stretches;
     for (Replacement& replacement : replacements) {
         if (replacement.status == "replaced") stretches[replacement.row->contigs.front()].push_back(&replacement);
     }
-    std::vector<std::vector<Vertex>> vacated;  // the stretches replaced and the co-assembled contigs dropped
-    std::vector<uint8_t> touched(nodes_.size(), 0);  // vacated, walked by a replacement, or co-assembled
-    std::unordered_map<std::string, std::vector<Vertex>> rebuilt;  // contig -> its new P line
-    std::unordered_map<std::string, std::vector<PathEdit>> bp_edits;  // contig -> the edits of its P line, in bp, by position
+    std::vector<std::vector<Vertex>> vacated;
+    std::vector<uint8_t> touched(nodes_.size(), 0);
+    std::unordered_map<std::string, std::vector<Vertex>> rebuilt;
+    std::unordered_map<std::string, std::vector<PathEdit>> bp_edits;
 
     // ------------------------------------------------ Rebuild the contigs ------------------------------------------------
     for (auto& [contig, list] : stretches) {
-        std::sort(list.begin(), list.end(), [](const Replacement* a, const Replacement* b) { return std::tie(a->from, b->to) < std::tie(b->from, a->to); });  // the longest first from one vertex
         const bool against = list.front()->row->reverse.front();
         const LayoutWalk& own = layout_walk_(contig, against);
         const std::vector<Vertex>& vertices = own.vertices;
-        std::vector<Vertex> walk;
-        std::vector<Replacement*> taken;
-        size_t next = 0;  // the index of the next vertex the contig keeps
-        for (Replacement* replacement : list) {
-            const bool shares_anchor = replacement->from + 1 == next;  // it starts at the node the stretch before it ends at
-            if (replacement->from + 1 < next || (shares_anchor && walk.back() != vertices[replacement->from])) {
-                replacement->status = "overlap";  // it starts before the stretch before it ends, or that stretch runs on to the end of its source
-                continue;
-            }
-            if (shares_anchor) walk.pop_back();
-            else walk.insert(walk.end(), vertices.begin() + next, vertices.begin() + replacement->from);
-            walk.insert(walk.end(), replacement->walk.begin(), replacement->walk.end());
-            next = replacement->to + 1;
-            taken.push_back(replacement);
-        }
-        walk.insert(walk.end(), vertices.begin() + next, vertices.end());
-        if (!visits_once(walk)) {  // a replacement goes over a node the contig keeps elsewhere
-            for (Replacement* replacement : taken) replacement->status = "loop";
-            continue;
-        }
+        std::vector<Vertex> walk = patch_walk_(contig, against, list);
         const uint64_t length = own.path_bp.back();
-        for (const Replacement* replacement : taken) {
+        for (const Replacement* replacement : list) {
             vacated.emplace_back(vertices.begin() + replacement->from, vertices.begin() + replacement->to + 1);
             for (Vertex vertex : vacated.back()) touched[vertex.node()] = 1;
             for (Vertex vertex : replacement->walk) touched[vertex.node()] = 1;
@@ -613,7 +741,6 @@ std::vector<std::vector<Vertex>> GfaMsFix::apply_replacements_(std::vector<Repla
     }
 
     // ------------------------------------------------ SN tags ------------------------------------------------
-    // The touched nodes carry the haplotypes (and the co-assemblies) whose P lines walk them
     std::unordered_set<uint32_t> haplotypes;
     for (const GfaPath& path : paths_) {
         if (!is_component_path(path.name) && !path.sample.empty()) haplotypes.insert(SN_id_or_add_(path.sample));
@@ -628,7 +755,7 @@ std::vector<std::vector<Vertex>> GfaMsFix::apply_replacements_(std::vector<Repla
     path_of_.clear();
     layout_walks_.clear();
 
-    std::vector<std::pair<const GfaPath*, uint32_t>> contigs;  // contig P line -> SN id of its haplotype
+    std::vector<std::pair<const GfaPath*, uint32_t>> contigs;
     for (const GfaPath& path : paths_) {
         if (!is_component_path(path.name) && !path.sample.empty()) contigs.emplace_back(&path, SN_id_or_add_(path.sample));
     }
@@ -649,12 +776,12 @@ std::vector<std::vector<Vertex>> GfaMsFix::apply_replacements_(std::vector<Repla
 // Removes the nodes and links of the vacated walks that no contig P line walks any more
 void GfaMsFix::remove_unused_(const std::vector<std::vector<Vertex>>& vacated) {
     log_stream() << "Removing the nodes and links no haplotype walks any more ...\n";
-    std::vector<uint8_t> on_vacated(nodes_.size(), 0);  // node -> on a vacated walk
+    std::vector<uint8_t> on_vacated(nodes_.size(), 0);
     for (const std::vector<Vertex>& walk : vacated) {
         for (Vertex vertex : walk) on_vacated[vertex.node()] = 1;
     }
-    std::vector<uint8_t> walked(nodes_.size(), 0);  // node -> a contig P line walks it
-    std::unordered_set<uint64_t> walked_links;  // links at those nodes that a contig P line walks
+    std::vector<uint8_t> walked(nodes_.size(), 0);
+    std::unordered_set<uint64_t> walked_links;
     for (const GfaPath& path : paths_) {
         if (is_component_path(path.name)) continue;
         for (size_t i = 0; i < path.vertices.size(); ++i) {
@@ -665,7 +792,7 @@ void GfaMsFix::remove_unused_(const std::vector<std::vector<Vertex>>& vacated) {
         }
     }
     std::vector<uint8_t> unused_nodes(nodes_.size(), 0);
-    std::unordered_set<uint64_t> unused_links;  // on the vacated walks only: links no P line ever walked (VCF alleles) stay
+    std::unordered_set<uint64_t> unused_links;
     for (const std::vector<Vertex>& walk : vacated) {
         for (size_t i = 0; i < walk.size(); ++i) {
             const NodeId node = walk[i].node();
@@ -675,32 +802,23 @@ void GfaMsFix::remove_unused_(const std::vector<std::vector<Vertex>>& vacated) {
     }
     const auto unused_link = [&](Vertex from, Vertex to) { return unused_links.count(link_key(from, to)) > 0; };
 
-    size_t sample_backbones = 0;
     std::erase_if(paths_, [&](const GfaPath& path) {
         if (!is_component_path(path.name)) return false;
         bool through = false;
         for (size_t i = 0; i < path.vertices.size() && !through; ++i) {
             through = unused_nodes[path.vertices[i].node()] || (i > 0 && unused_link(path.vertices[i - 1], path.vertices[i]));
         }
-        sample_backbones += through && !is_global_component_path(path.name);
         return through;
     });
 
-    size_t links = 0, removed = 0;
     for (GfaArc& arc : arcs_) {
-        if (arc.deleted || !unused_link(arc.source, arc.target)) continue;
-        arc.deleted = true;  // both strands of the link are unused, so add_complement_arcs_() cannot bring it back
-        links += !arc.complement;
+        if (!arc.deleted && unused_link(arc.source, arc.target)) arc.deleted = true;  // both strands of the link are unused, so add_complement_arcs_() cannot bring it back
     }
     for (uint32_t node = 0; node < nodes_.size(); ++node) {
-        if (!unused_nodes[node]) continue;
-        delete_node_(NodeId(node));
-        ++removed;
+        if (unused_nodes[node]) delete_node_(NodeId(node));
     }
     rebuild_after_edits_();
-    log_stream() << "  - Nodes removed: " << removed << '\n';
-    log_stream() << "  - Links removed: " << links << '\n';
-    log_stream() << "  - Sample component paths dropped (they walked these nodes or links): " << sample_backbones << "\n\n";
+    std::cerr << '\n';
     rebuild_component_paths();
 }
 

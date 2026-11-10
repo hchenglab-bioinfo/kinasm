@@ -15,7 +15,7 @@
  *                                           MISASSEMBLY READS START
  * ================================================================================================================= */
 // Extracts, for every sample, the reads of low-confidence regions of the final collapsed graph.
-//   1.    Regions: Gap and low-confidence windows between the contigs of one haplotype, once each haploid chromosome split over two haplotypes is moved onto one (--haploid_overlap) and each contig on the wrong haplotype onto the other (--misplaced_overlap); no low-confidence window is kept where a gap lies.
+//   1.    Regions: Gap and low-confidence windows (low-support nodes, and the bp other haplotypes have across low-support links) between the contigs of one haplotype, once each haploid chromosome split over two haplotypes is moved onto one (--haploid_overlap) and each contig on the wrong haplotype onto the other (--misplaced_overlap); no low-confidence window is kept where a gap lies.
 //   2. Anchors: On each side of a region, the nearest node shared by all haplotypes of the component that its own contig walks, else the nearest on the layout; a sample is complete when each of its haplotypes walks both on one contig that msfix can walk over every stretch, and a region with none reaches --flank bp further out for its reads.
 //   3.   Reads: All of the reads which are located in the gap/low-confidence region, for the regions no sample is complete in.
 class GfaMsReads : public GfaGapfill {
@@ -134,6 +134,8 @@ private:
     // gap/low-confidence regions
     std::unordered_map<uint32_t, std::vector<uint32_t>> component_haps_;  // component_haps_[7] = [A.hap1, A.hap2, B.hap1, B.hap2]
     std::vector<uint8_t> support_;  // node -> haplotypes walking through it, support_[0] = 4
+    std::vector<uint8_t> link_support_;  // link -> haplotypes walking it either way, link_support_[arc.link_id] = 3
+    std::unordered_map<uint32_t, std::vector<std::vector<uint32_t>>> haplotype_contigs_;  // component -> the contigs of each haplotype of component_haps_
     std::unordered_map<uint32_t, std::vector<SharedNode>> shared_nodes_;  // component -> its shared nodes, by layout_begin
     std::vector<uint32_t> shared_index_;  // node -> its index in shared_nodes_ of its component, UINT32_MAX when it is not placed (not shared, or no contig places it)
 
@@ -151,10 +153,12 @@ private:
     // ================================================= Regions =================================================
     void find_regions_();  // Find gap/low-confidence regions
     void index_support_();
+    uint32_t find_link_(Vertex from, Vertex to) const;
     uint32_t compute_min_haps_(uint32_t component) const;
     Anchor nearest_anchor_(const Fragment& fragment, int64_t i, bool leftward, const Anchor& beyond) const;
     void add_region_(const Fragment& left, uint64_t begin_path_bp, const Fragment& right, uint64_t end_path_bp, Cause cause, const Anchor& near_left, const Anchor& near_right);
     void add_gap_(const Fragment& left, const Fragment& right);
+    uint64_t count_skipped_bp_(const Fragment& fragment, uint32_t i, uint32_t min_haps) const;
     void add_lowconf_(uint32_t contig);
     void merge_regions_();
     void anchor_regions_();
