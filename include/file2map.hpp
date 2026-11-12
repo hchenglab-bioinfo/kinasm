@@ -4,15 +4,13 @@
 #include <string_view>
 #include <vector>
 #include <algorithm>
-#include <ostream>
 #include <cstring>
-#include <fstream>
-#include <iostream>
 
 #include "CommandOptions.hpp"
 #include "kpaf.hpp"
 #include "gfa_parser.hpp"
 #include "logger.hpp"
+#include "save.hpp"
 
 namespace mapconv {
 
@@ -36,18 +34,17 @@ static inline bool has_suffix(const std::string& s, const char* suf) {
     return s.size() >= n && s.compare(s.size()-n, n, suf) == 0;
 }
 
-static inline void write_one_map(std::ostream& out, const std::string& unitig, uint32_t ub, uint32_t ue, const std::string& read,   uint32_t rb, uint32_t re, char strand)
+static inline void write_one_map(SAVE& out, const std::string& unitig, uint32_t ub, uint32_t ue, const std::string& read,   uint32_t rb, uint32_t re, char strand)
 {
-    out << unitig << ":" << ub << "-" << ue << "+\t" << read   << ":" << rb << "-" << re << strand << "\n";
+    out.save(unitig + ":" + std::to_string(ub) + "-" + std::to_string(ue) + "+\t" + read + ":" + std::to_string(rb) + "-" + std::to_string(re) + strand + "\n");
 }
 
 // ---------- GFA2map ----------
-static inline void gfa_to_map(std::vector<std::string> gfaFiles, uint32_t threads, std::ostream& out) {
-    log_stream() << "Converting GFA alignments to map format ..." << "\n";
+static inline void gfa_to_map(std::vector<std::string> gfaFiles, uint32_t threads, SAVE& out) {
+    stage_stream() << "Converting GFA alignments to map format ..." << "\n";
     for (const auto& gfaFile : gfaFiles) {
         log_stream() << "  - Input GFA: " << gfaFile << "\n";
     }
-    std::cerr << '\n';
 
     GfaGraph g;
     g.set_threads(threads);
@@ -75,7 +72,7 @@ static inline void gfa_to_map(std::vector<std::string> gfaFiles, uint32_t thread
 }
 
 // ---------- PAF2map ----------
-static inline void paf_emit_match_blocks(const paf::Record& p, std::ostream& out) {
+static inline void paf_emit_match_blocks(const paf::Record& p, SAVE& out) {
     char cg_ty = 0; std::string_view cg_sv;
     const bool has_cg = paf::find_tag(p, "cg", cg_ty, cg_sv) && cg_ty=='Z' && !cg_sv.empty();
 
@@ -145,8 +142,8 @@ static inline bool keep_paf_record(const paf::Record& r, bool primary_only, uint
     return v[0]=='P';
 }
 
-static inline void paf_to_map(const std::vector<std::string>& pafFiles, std::ostream& out, bool primary_only, uint32_t min_ali_len, int min_mapq) {
-    log_stream() << "Converting PAF alignments to map format ..." << "\n";
+static inline void paf_to_map(const std::vector<std::string>& pafFiles, SAVE& out, bool primary_only, uint32_t min_ali_len, int min_mapq) {
+    stage_stream() << "Converting PAF alignments to map format ..." << "\n";
     for (const auto& pafFile : pafFiles) {
         log_stream() << "  - Input PAF: " << pafFile << "\n";
         paf::Reader rd(pafFile);
@@ -157,7 +154,6 @@ static inline void paf_to_map(const std::vector<std::string>& pafFiles, std::ost
             paf_emit_match_blocks(r, out);
         }
     }
-    std::cerr << '\n';
 }
 
 static inline void file_to_map_auto(const File2mapOpts& params) {
@@ -166,17 +162,7 @@ static inline void file_to_map_auto(const File2mapOpts& params) {
         std::exit(1);
     }
     
-    std::ostream* out = &std::cout;
-    std::ofstream fout;
-
-    if (!params.output_file.empty() && params.output_file != "-") {
-        fout.open(params.output_file);
-        if (!fout) {
-            error_stream() << params.output_file << ": No such file or directory\n";
-            std::exit(1);
-        }
-        out = &fout;
-    }
+    SAVE out(params.output_file == "-" ? "" : params.output_file, params.threads);
 
     std::vector<std::string> gfa_files;
     std::vector<std::string> paf_files;
@@ -190,12 +176,12 @@ static inline void file_to_map_auto(const File2mapOpts& params) {
     }
 
     if (!gfa_files.empty()) {
-        gfa_to_map(gfa_files, params.threads, *out);
+        gfa_to_map(gfa_files, params.threads, out);
     }
 
     if (!paf_files.empty()) {
         paf_to_map(
-            paf_files, *out, params.paf_primary_only,
+            paf_files, out, params.paf_primary_only,
             params.min_ali_len, params.min_mapq
         );
     }

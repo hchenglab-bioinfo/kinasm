@@ -11,6 +11,7 @@
 #include <deque>
 #include <map>
 #include <memory>
+#include <span>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -82,7 +83,7 @@ private:
 class GfaGapfill : public GfaGraph {
 public:
     struct VcfOutput {
-        std::string prefix;                                          // <prefix>.bubbles.vcf, and <prefix>.mosaic.gfa with --mosaic_freq
+        std::string prefix;                                          // <prefix>.bubbles.vcf.gz, and <prefix>.mosaic.gfa.gz with --mosaic_freq
         std::vector<GfaBubble::ReferencePath> reference_paths;       // contigs that give its positions
         std::unordered_map<std::string, std::string> child_parents;  // with --trio: child haplotype -> its parent, for the denovo MT
     };
@@ -368,14 +369,28 @@ protected:
     // ================================================= Select the primary chains =================================================
     PrimarySelection select_primary_chains_() const;
     std::pair<uint8_t, uint8_t> label_component_sexchr_(const ChainRefs& pair, const std::unordered_map<const Chain*, uint64_t>& chain_lengths) const;
-    ChainRefs place_small_primary_chains_(std::map<uint32_t, ChainRefs>& components, const std::unordered_map<const Chain*, uint64_t>& chain_lengths) const;
+    ChainRefs place_small_primary_chains_(std::map<uint32_t, ChainRefs>& components, const std::unordered_map<const Chain*, uint64_t>& chain_lengths, const std::unordered_map<uint32_t, uint8_t>& component_sexchr) const;
 
     // ================================================= Join the primary's phase blocks =================================================
-    struct PhasePair;
+    // A hap1 and a hap2 chain of the primary and their anchors: nodes the sample walks twice in the component, once on each chain, in one direction and order
+    struct PhasePair {
+        std::array<const Chain*, 2> chains;
+        std::vector<std::array<uint32_t, 2>> anchors;  // vertex index of each anchor on hap1 and hap2
+        std::vector<std::array<uint64_t, 2>> ends;     // chain bp at the end of each anchor node on hap1 and hap2
+        std::array<uint64_t, 2> lengths;
+
+        // The vertices of a haplotype's chain between anchors k and k + 1
+        std::span<const Vertex> side(uint8_t hap, uint32_t k) const {
+            const std::vector<Vertex>& walk = chains[hap]->vertices;
+            return {walk.data() + anchors[k][hap] + 1, walk.data() + anchors[k + 1][hap]};
+        }
+    };
     struct PhaseSite;
     struct PhaseSites;
     struct PhaseSwap;
-    void join_primary_phase_blocks_(std::map<uint32_t, ChainRefs>& components, std::unordered_map<const Chain*, uint64_t>& chain_lengths, std::deque<Chain>& rebuilt_chains) const;
+    void join_primary_phase_blocks_(std::map<uint32_t, ChainRefs>& components, std::unordered_map<const Chain*, uint64_t>& chain_lengths, const std::unordered_map<uint32_t, uint8_t>& component_sexchr, std::deque<Chain>& rebuilt_chains) const;
+    std::vector<PhasePair> pair_chains_(const ChainRefs& chains, const std::unordered_map<NodeId, uint32_t>& occurrences) const;
+    bool span_locus_(const std::vector<PhasePair>& pairs, const Chain* holder, uint8_t holder_hap, uint64_t begin, uint64_t end) const;
     PhaseSites find_phase_sites_(const ChainRefs& chains, const std::vector<const Chain*>& all_chains) const;
     std::vector<std::array<uint32_t, 2>> count_utg_votes_(const std::vector<uint32_t>& voters, const PhaseSites& phase_sites) const;
     void choose_swap_points_(const std::vector<std::array<uint32_t, 2>>& votes, PhaseSites& phase_sites) const;

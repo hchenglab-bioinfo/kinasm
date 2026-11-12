@@ -95,7 +95,7 @@ size_t GfaGapfill::build_fills_(
     std::vector<Candidate>& candidates,
     std::vector<size_t>& selected
 ) const {
-    log_stream() << "Building the chosen gap fills ...\n";
+    stage_stream() << "Building the chosen gap fills ...\n";
 
     // ------------------------------------------------ Stable sample order ------------------------------------------------
     std::sort(selected.begin(), selected.end(), [&](size_t a_id, size_t b_id) {
@@ -189,7 +189,6 @@ size_t GfaGapfill::build_fills_(
         );
     }
 
-    std::cerr << '\n';
     return selected.size() - built;
 }
 

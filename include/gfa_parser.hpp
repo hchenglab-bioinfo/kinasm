@@ -39,6 +39,7 @@ public:
     void save_to_disk(const std::string& filename, bool write_paths, bool write_align, bool write_seq, const std::string& command_line = "") const;
     void set_forbid_overlap(bool forbid) { forbid_overlap_ = forbid; }
     void set_threads(uint32_t threads)   { threads_ = threads; }
+    uint32_t threads() const             { return threads_; }
 
     // ======== Nodes ========
     size_t node_count() const   { return nodes_.size(); }
@@ -120,7 +121,7 @@ protected:
     std::unordered_map<std::string, NodeId> original_name_to_id_;
     bool track_original_names_{false};
     uint64_t total_node_length_{0};
-    uint32_t threads_{1};                                       // threads that parse the lines when loading
+    uint32_t threads_{1};                                       // threads that read and parse the input lines and compress the .gz outputs
 
     std::vector<std::string> sample_id_to_name_;                // sample id -> sample name (S line SN tags and -n/--name)
     std::unordered_map<std::string, uint32_t> sample_name_to_id_;
@@ -142,7 +143,7 @@ private:
     struct MissingNode;
     using ParsedLine = std::variant<std::monostate, NodeRecord, LinkRecord, GfaPath, GfaAlignment, MissingNode>;
 
-    static bool input_node_names_need_namespace_(const std::vector<std::string>& filenames, const std::vector<uint32_t>& duplicate_groups);
+    bool input_node_names_need_namespace_(const std::vector<std::string>& filenames, const std::vector<uint32_t>& duplicate_groups) const;
     void load_gfa_file_(const std::string& filename, const gfa_name_check::FileRenamePlan& plan, const std::string& sample_name, bool read_links);
     std::vector<ParsedLine> parse_batch_(const LineBatch& batch, const gfa_name_check::FileRenamePlan& plan) const;
     ParsedLine parse_s_line_(std::string_view line) const;

@@ -119,7 +119,7 @@ struct MsReadsOpts {
     std::string gfa_file;  // final contig-mode collapse GFA
     std::string config_file;  // collapse input table; only the sample and utg columns are used
     CollapseConfig input;
-    std::vector<std::string> map_files;  // every .map written by collapse, including the <prefix>.<sample>.reads.map files
+    std::vector<std::string> map_files;  // every .map.gz written by collapse, including the <prefix>.<sample>.reads.map.gz files
     std::string prefix = "out";
 
     // interval detection
@@ -144,7 +144,7 @@ struct MsReadsOpts {
     double misplaced_overlap = 0.9;  // a contig the other contigs of its haplotype overlap by this fraction moves into a gap of the other haplotype that leaves as much of it free; give msfix the same value
     uint32_t threads = 1;
 
-    static bool is_reads_map(const std::string& path) { return path.ends_with(".reads.map"); }
+    static bool is_reads_map(const std::string& path) { return path.ends_with(".reads.map.gz") || path.ends_with(".reads.map"); }
 };
 
 struct MsFixOpts {

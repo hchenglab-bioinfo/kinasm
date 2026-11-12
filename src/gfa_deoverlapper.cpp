@@ -53,7 +53,7 @@ static inline std::pair<uint32_t,uint32_t> w_overlap_pos_(uint32_t Lseg, uint32_
 
 // ------------------------------------------------ GFA deoverlapper ------------------------------------------------
 void GfaDeoverlapper::prune_overlaps_() {
-    log_stream() << "Checking that links between the same two nodes agree on overlap length ...\n";
+    stage_stream() << "Checking that links between the same two nodes agree on overlap length ...\n";
 
     struct ComplementaryOverlapInfo {
         uint32_t forward_len{0};
@@ -122,7 +122,7 @@ void GfaDeoverlapper::prune_overlaps_() {
     {
         std::vector<std::pair<uint64_t, ComplementaryOverlapInfo> > mismatches(comp_overlap_map.begin(), comp_overlap_map.end());
         std::sort(mismatches.begin(), mismatches.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
-        log_stream() << "  - Node pairs whose links disagree on overlap length: " << mismatches.size() << " (shorter-overlap links removed)\n\n";
+        log_stream() << "  - Node pairs whose links disagree on overlap length: " << mismatches.size() << " (shorter-overlap links removed)\n";
     }
 }
 
@@ -668,7 +668,7 @@ void GfaDeoverlapper::initialize_cuts_() {
 
 
 void GfaDeoverlapper::overlaps_align_() {
-    log_stream() << "Aligning the overlaps of linked nodes ...\n";
+    stage_stream() << "Aligning the overlaps of linked nodes ...\n";
 
     using namespace wfa;  // WFAlignerGapAffine
 
@@ -761,7 +761,7 @@ void GfaDeoverlapper::overlaps_align_() {
 
     pool.stop();
 
-    log_stream() << "  - Alignments: " << bubble_aligns_.size() << "\n" << "\n";
+    log_stream() << "  - Alignments: " << bubble_aligns_.size() << "\n";
 }
 
 void GfaDeoverlapper::dedup_aligns_(size_t begin)
@@ -785,7 +785,7 @@ void GfaDeoverlapper::dedup_aligns_(size_t begin)
         kept.emplace_back(std::move(bubble_aligns_[i]));
     }
 
-    log_stream() << "Removing duplicate alignments ..." << "\n";
+    stage_stream() << "Removing duplicate alignments ..." << "\n";
     log_stream() << "  - Alignments: " << n_aln << "\n";
     log_stream() << "  - Link overlap alignments (not checked): " << begin << "\n";
 
@@ -892,11 +892,11 @@ void GfaDeoverlapper::dedup_aligns_(size_t begin)
 
     log_stream() << "  - Alignments removed (overlap a kept one on both nodes): " << rejected_alignments << "\n";
     log_stream() << "  - Bubbles, path sets or contigs left with no alignment: " << rejected_batches << "\n";
-    log_stream() << "  - Alignments kept: " << bubble_aligns_.size() << "\n\n";
+    log_stream() << "  - Alignments kept: " << bubble_aligns_.size() << "\n";
 }
 
 std::vector<std::vector<size_t>> GfaDeoverlapper::build_align_groups_() const {
-    log_stream() << "Grouping nodes joined by alignments ...\n";
+    stage_stream() << "Grouping nodes joined by alignments ...\n";
 
     const uint32_t nseg = static_cast<uint32_t>(cuts_.size());
 
@@ -951,7 +951,7 @@ std::vector<std::vector<size_t>> GfaDeoverlapper::build_align_groups_() const {
         }
     }
 
-    log_stream() << "  - Groups of aligned nodes: " << groups.size() << "\n" << "\n";
+    log_stream() << "  - Groups of aligned nodes: " << groups.size() << "\n";
 
     return groups;
 }
@@ -1370,11 +1370,11 @@ std::pair<uint64_t, uint64_t> GfaDeoverlapper::build_propagate_prune_cuts_run_(c
 }
 
 void GfaDeoverlapper::build_propagate_prune_cuts_(const std::vector<std::vector<size_t>>& groups) {
-    log_stream() << "Placing cut points where nodes are split so aligned sequence can be shared ...\n";
+    stage_stream() << "Placing cut points where nodes are split so aligned sequence can be shared ...\n";
 
     if (bubble_aligns_.empty()) {
         normalize_all_cuts_();
-        log_stream() << "  - Cut point updates from alignments: 0\n\n";
+        log_stream() << "  - Cut point updates from alignments: 0\n";
         return;
     }
 
@@ -1408,18 +1408,18 @@ void GfaDeoverlapper::build_propagate_prune_cuts_(const std::vector<std::vector<
     normalize_all_cuts_();
 
     log_stream() << "  - Cut point updates from alignments: " << total_changed << "\n";
-    log_stream() << "  - Cut points dropped between many short pieces (--abnormal_cut): " << total_removed << "\n\n";
+    log_stream() << "  - Cut points dropped between many short pieces (--abnormal_cut): " << total_removed << "\n";
 }
 
 
 void GfaDeoverlapper::print_cuts_(const std::vector<Cuts>& cuts) {
-    log_stream() << "Segment cuts:\n";
+    debug_stream() << "Segment cuts:\n";
     for (size_t i = 0; i < cuts.size(); ++i) {
         const auto& cut = cuts[i];
         std::string log = "  - " + cut.name + ": ";
         for (const auto& pos : cut.v) log += std::to_string(pos) + " ";
         log += "\n";
-        log_stream() << log;
+        debug_stream() << log;
     }
 }
 
@@ -1848,20 +1848,20 @@ void GfaDeoverlapper::record_rulemap_(
         }
 
         if (DEBUG_ENABLED) {
-            std::cerr << "Processing edge " << v_name << "(" << v_seg_id << ",rev=" << v_is_rev << ") <-> " << w_name << "(" << w_seg_id << ",rev=" << w_is_rev << ")\n"
-                    << "  - Trunk segment overlap window: [" << trunk_vec.front() << " .. " << trunk_vec.back() << "]\n"
-                    << "  - Leaf  segment overlap window: [" << leaf_vec.front()  << " .. " << leaf_vec.back()  << "]\n"
-                    << "  - Current trunk position: beg=" << trunk_beg << " end=" << trunk_end << "\n"
-                    << "  - Current trunk offsets: beg=" << trunk_beg_off << " end=" << trunk_end_off << "\n"
-                    << "  - Mapped leaf idx range: " << leaf_beg_idx << " .. " << leaf_end_idx << "\n";
+            debug_stream() << "Processing edge " << v_name << "(" << v_seg_id << ",rev=" << v_is_rev << ") <-> " << w_name << "(" << w_seg_id << ",rev=" << w_is_rev << ")\n";
+            debug_stream() << "  - Trunk segment overlap window: [" << trunk_vec.front() << " .. " << trunk_vec.back() << "]\n";
+            debug_stream() << "  - Leaf  segment overlap window: [" << leaf_vec.front()  << " .. " << leaf_vec.back()  << "]\n";
+            debug_stream() << "  - Current trunk position: beg=" << trunk_beg << " end=" << trunk_end << "\n";
+            debug_stream() << "  - Current trunk offsets: beg=" << trunk_beg_off << " end=" << trunk_end_off << "\n";
+            debug_stream() << "  - Mapped leaf idx range: " << leaf_beg_idx << " .. " << leaf_end_idx << "\n";
 
-            std::cerr << "  - trunk_vec (" << trunk_name << "): ";
-            for (auto p : trunk_vec) std::cerr << p << " ";
-            std::cerr << "\n";
+            std::ostream& out = debug_stream() << "  - trunk_vec (" << trunk_name << "): ";
+            for (auto p : trunk_vec) out << p << " ";
+            out << "\n";
 
-            std::cerr << "  - leaf_offsets: ";
-            for (auto off : leaf_offsets) std::cerr << off << " ";
-            std::cerr << "\n";
+            debug_stream() << "  - leaf_offsets: ";
+            for (auto off : leaf_offsets) out << off << " ";
+            out << "\n";
         }
 
         std::vector<SegReplace::Seg> leaf_segs;
@@ -1940,20 +1940,20 @@ void GfaDeoverlapper::record_rulemap_(
              */
             if (has_conflicting_pair_rule_(index, exist_segs, leaf_segs)) {
                 if (DEBUG_ENABLED) {
-                    std::cerr << "  - Skip conflicting propagated rule:\n";
-                    std::cerr << "    - trunk: " << SegReplace::Interval::format(trunk_u128) << "\n";
+                    debug_stream() << "  - Skip conflicting propagated rule:\n";
+                    debug_stream() << "    - trunk: " << SegReplace::Interval::format(trunk_u128) << "\n";
 
-                    std::cerr << "    - exist segs: ";
+                    std::ostream& out = debug_stream() << "    - exist segs: ";
                     for (const auto& seg : exist_segs) {
-                        std::cerr << SegReplace::Interval::format(seg) << " ";
+                        out << SegReplace::Interval::format(seg) << " ";
                     }
-                    std::cerr << "\n";
+                    out << "\n";
 
-                    std::cerr << "    - leaf segs : ";
+                    debug_stream() << "    - leaf segs : ";
                     for (const auto& seg : leaf_segs) {
-                        std::cerr << SegReplace::Interval::format(seg) << " ";
+                        out << SegReplace::Interval::format(seg) << " ";
                     }
-                    std::cerr << "\n";
+                    out << "\n";
                 }
                 continue;
             }
@@ -2086,49 +2086,50 @@ void GfaDeoverlapper::record_rulemap_(
             std::vector<int32_t> new_leaf_offsets  = build_offsets(new_cuts_leaf,  leaf_beg,  leaf_end,  leaf_is_rev1);
 
             if (DEBUG_ENABLED && (exist_diff == 1 || leaf_diff == 1)) {  // debug 2025-10-10
-                std::cerr << "Skip: insufficient cut points in overlap window.\n";
-                std::cerr << "  - Trunk: " << trunk_name << " (seg=" << exist_seg_id
-                          << ", rev=" << exist_is_rev << ") window=[" << exist_beg << "," << exist_end
-                          << "] #cuts=" << exist_diff << "\n   - cuts: ";
-                for (auto c : cut_in_overlap_exist) std::cerr << c << " ";
-                std::cerr << "\n";
+                debug_stream() << "Skip: insufficient cut points in overlap window.\n";
+                debug_stream() << "  - Trunk: " << trunk_name << " (seg=" << exist_seg_id
+                               << ", rev=" << exist_is_rev << ") window=[" << exist_beg << "," << exist_end
+                               << "] #cuts=" << exist_diff << "\n";
+                std::ostream& out = debug_stream() << "   - cuts: ";
+                for (auto c : cut_in_overlap_exist) out << c << " ";
+                out << "\n";
 
-                std::cerr << "  - Leaf : " << leaf_name  << " (seg=" << leaf_seg_id
-                          << ", rev=" << leaf_is_rev1 << ") window=[" << leaf_beg << "," << leaf_end
-                          << "] #cuts=" << leaf_diff << "\n   - cuts: ";
-                for (auto c : cut_in_overlap_leaf)  std::cerr << c << " ";
-                std::cerr << "\n";
+                debug_stream() << "  - Leaf : " << leaf_name  << " (seg=" << leaf_seg_id
+                               << ", rev=" << leaf_is_rev1 << ") window=[" << leaf_beg << "," << leaf_end
+                               << "] #cuts=" << leaf_diff << "\n";
+                debug_stream() << "   - cuts: ";
+                for (auto c : cut_in_overlap_leaf)  out << c << " ";
+                out << "\n";
                 continue;
             }
 
             if (DEBUG_ENABLED && (exist_diff > 2 || leaf_diff > 2)) {
-                std::string log_tmp = "  - exist segs: ";
-                for (auto& seg : exist_segs) log_tmp += SegReplace::Interval::format(seg) + " ";
-                log_tmp += "\n";
-                log_tmp += "  - leaf_segs: ";
-                for (auto& seg : leaf_segs) log_tmp += SegReplace::Interval::format(seg) + " ";
-                log_tmp += "\n";
-                std::cerr << log_tmp;
+                std::ostream& out = debug_stream() << "  - exist segs: ";
+                for (auto& seg : exist_segs) out << SegReplace::Interval::format(seg) << " ";
+                out << "\n";
+                debug_stream() << "  - leaf_segs: ";
+                for (auto& seg : leaf_segs) out << SegReplace::Interval::format(seg) << " ";
+                out << "\n";
 
-                std::cerr << "  - Existing segment cuts(" << exist_seg_id << "-" << exist_diff << "): ";
-                for (auto cut : cut_in_overlap_exist) std::cerr << cut << " ";
-                std::cerr << "\n";
-                std::cerr << "  - Leaf segment cuts(" << leaf_seg_id << "-" << leaf_diff << "): ";
-                for (auto cut : cut_in_overlap_leaf) std::cerr << cut << " ";
-                std::cerr << "\n";
+                debug_stream() << "  - Existing segment cuts(" << exist_seg_id << "-" << exist_diff << "): ";
+                for (auto cut : cut_in_overlap_exist) out << cut << " ";
+                out << "\n";
+                debug_stream() << "  - Leaf segment cuts(" << leaf_seg_id << "-" << leaf_diff << "): ";
+                for (auto cut : cut_in_overlap_leaf) out << cut << " ";
+                out << "\n";
 
-                std::cerr << "     - exist original: ";
-                for (const auto& cut : cut_in_overlap_exist) std::cerr << cut << " ";
-                std::cerr << "\n";
-                std::cerr << "     -      exist new: ";
-                for (const auto& cut : new_cuts_exist) std::cerr << cut << " ";
-                std::cerr << "\n";
-                std::cerr << "     -  leaf original: ";
-                for (const auto& cut : cut_in_overlap_leaf) std::cerr << cut << " ";
-                std::cerr << "\n";
-                std::cerr << "     -       leaf new: ";
-                for (const auto& cut : new_cuts_leaf) std::cerr << cut << " ";
-                std::cerr << "\n";
+                debug_stream() << "     - exist original: ";
+                for (const auto& cut : cut_in_overlap_exist) out << cut << " ";
+                out << "\n";
+                debug_stream() << "     -      exist new: ";
+                for (const auto& cut : new_cuts_exist) out << cut << " ";
+                out << "\n";
+                debug_stream() << "     -  leaf original: ";
+                for (const auto& cut : cut_in_overlap_leaf) out << cut << " ";
+                out << "\n";
+                debug_stream() << "     -       leaf new: ";
+                for (const auto& cut : new_cuts_leaf) out << cut << " ";
+                out << "\n";
             }
 
             // SegReplace::Seg exist_u128 = SegReplace::Interval::pack(exist_seg_id, exist_beg, exist_end, exist_is_rev);
@@ -2161,11 +2162,11 @@ void GfaDeoverlapper::record_rulemap_(
         }
 
         if (DEBUG_ENABLED) {
-            std::cerr << "  - Rule added: " << SegReplace::Interval::format(trunk_u128) << " -> ";
+            std::ostream& out = debug_stream() << "  - Rule added: " << SegReplace::Interval::format(trunk_u128) << " -> ";
             for (const auto& leaf_seg_u : leaf_segs) {
-                std::cerr << SegReplace::Interval::format(leaf_seg_u) << " ";
+                out << SegReplace::Interval::format(leaf_seg_u) << " ";
             }
-            std::cerr << "\n";
+            out << "\n";
         }
     }
 }
@@ -2279,11 +2280,11 @@ SegReplace::RuleMap GfaDeoverlapper::build_rulemap_run_(
 
 
 void GfaDeoverlapper::build_rulemap_(const std::vector<std::vector<size_t>>& groups) {
-    log_stream() << "Listing aligned intervals to merge ...\n";
+    stage_stream() << "Listing aligned intervals to merge ...\n";
 
     rulemap_.clear();
     if (bubble_aligns_.empty()) {
-        log_stream() << "  - Intervals to merge: 0\n\n";
+        log_stream() << "  - Intervals to merge: 0\n";
         return;
     }
 
@@ -2308,12 +2309,13 @@ void GfaDeoverlapper::build_rulemap_(const std::vector<std::vector<size_t>>& gro
 
     normalize_all_cuts_();
 
-    log_stream() << "  - Intervals to merge: " << rulemap_.size() << "\n\n";
+    log_stream() << "  - Intervals to merge: " << rulemap_.size() << "\n";
 }
 
+// Pass the merges on to further aligned sequences; the alignments and rules are released once the expander holds them
 SegReplace::Expander GfaDeoverlapper::build_SegReplace_()
 {
-    log_stream() << "Passing merges on to further aligned sequences (--min_trans_len) ...\n";
+    stage_stream() << "Passing merges on to further aligned sequences (--min_trans_len) ...\n";
 
     SegReplace::Expander ex(rulemap_, node_names(), params_.min_trans_len);
     ex.build_index();
@@ -2324,11 +2326,13 @@ SegReplace::Expander GfaDeoverlapper::build_SegReplace_()
     const size_t removed_nonmonotonic = ex.filter_nonmonotonic_index();
 
     log_stream() << "  - Merges dropped (would reorder or flip sequence): " << removed_nonmonotonic << "\n";
-    log_stream() << "  - Merges kept: " << ex.index_view().size() << "\n\n";
+    log_stream() << "  - Merges kept: " << ex.index_view().size() << "\n";
 
     if (DEBUG_ENABLED) ex.print_index();
     if (DEBUG_ENABLED) rulemap_verify_(ex.index_view());
 
+    std::vector<BubbleAlignment>().swap(bubble_aligns_);
+    rulemap_.clear();
     return ex;
 }
 
@@ -2345,36 +2349,28 @@ NodeId GfaDeoverlapper::materialized_segment_(SegReplace::Seg interval) const {
     return node_id(name);
 }
 
+// Rewrite every path through the merges, each path by one worker; paths left empty are dropped in order
 void GfaDeoverlapper::rewrite_paths_(const SegReplace::Expander& expander) {
-    std::vector<GfaPath> rewritten;
-    rewritten.reserve(paths_.size());
-
-    for (const GfaPath& source : paths_) {
+    ThreadPool pool(alignment_options_.align.threads);
+    pool.parallel_for(paths_.size(), [&](size_t p) {
+        GfaPath& source = paths_[p];
         GfaPath path;
-        path.name = source.name;
+        path.name = std::move(source.name);
         path.trimmed_bp = source.trimmed_bp;
         path.trimmed_end_bp = source.trimmed_end_bp;
-        path.contig = source.contig;
-        path.contig_edits = source.contig_edits;
-        path.utg_blocks = source.utg_blocks;
+        path.contig = std::move(source.contig);
+        path.contig_edits = std::move(source.contig_edits);
+        path.utg_blocks = std::move(source.utg_blocks);
         for (Vertex vertex : source.vertices) {
             const NodeId sid = vertex.node();
             if (sid >= nodes_.size()) continue;
-
-            std::vector<uint32_t> boundaries;
-            if (sid < cuts_.size() && cuts_[sid].v.size() >= 2) boundaries = cuts_[sid].v;
-            else boundaries = {0, nodes_[sid].length};
-
-            SegReplace::Expansion pieces;
-            pieces.reserve(boundaries.size() - 1);
-            for (size_t i = 1; i < boundaries.size(); ++i) {
-                pieces.push_back(SegReplace::Interval::pack(
-                    sid, boundaries[i - 1], boundaries[i], vertex.is_reverse()
-                ));
-            }
-            if (vertex.is_reverse()) std::reverse(pieces.begin(), pieces.end());
-
-            for (SegReplace::Seg piece : pieces) {
+            const uint32_t whole[2]{0, nodes_[sid].length};
+            const bool cut = sid < cuts_.size() && cuts_[sid].v.size() >= 2;
+            const uint32_t* boundaries = cut ? cuts_[sid].v.data() : whole;
+            const size_t n_pieces = (cut ? cuts_[sid].v.size() : 2) - 1;
+            for (size_t k = 0; k < n_pieces; ++k) {
+                const size_t i = vertex.is_reverse() ? n_pieces - 1 - k : k;
+                const SegReplace::Seg piece = SegReplace::Interval::pack(sid, boundaries[i], boundaries[i + 1], vertex.is_reverse());
                 for (SegReplace::Seg interval : expander.query(piece)) {
                     const NodeId mapped = materialized_segment_(interval);
                     if (node_deleted(mapped)) {
@@ -2387,9 +2383,9 @@ void GfaDeoverlapper::rewrite_paths_(const SegReplace::Expander& expander) {
                 }
             }
         }
-        if (!path.vertices.empty()) rewritten.push_back(std::move(path));
-    }
-    paths_ = std::move(rewritten);
+        source = std::move(path);
+    });
+    std::erase_if(paths_, [](const GfaPath& path) { return path.vertices.empty(); });
 }
 
 void GfaDeoverlapper::rulemap_verify_(const SegReplace::RuleMap& idx) const {
@@ -2626,7 +2622,7 @@ GfaDeoverlapExpandRewirer::GfaDeoverlapExpandRewirer(
 ) : graph_(graph), expander_(expander) {}
 
 void GfaDeoverlapExpandRewirer::run() {
-    log_stream() << "Splitting nodes at cut points and merging aligned intervals ...\n";
+    stage_stream() << "Splitting nodes at cut points and merging aligned intervals ...\n";
 
     seen_edges_.reserve(graph_.arcs_.size() * 2 + 1);
     seen_edges_.max_load_factor(0.7f);
@@ -2642,7 +2638,7 @@ void GfaDeoverlapExpandRewirer::run() {
 
     log_stream() << "  - Merges undone (would use the same sequence twice nearby): " << reverted_piece_count_ << "\n";
     log_stream() << "  - Nodes added: " << new_node_count_ << "\n";
-    log_stream() << "  - Links added: " << new_edge_count_ << "\n" << "\n";
+    log_stream() << "  - Links added: " << new_edge_count_ << "\n";
 }
 
 void GfaDeoverlapExpandRewirer::build_active_degree_() {
@@ -2887,8 +2883,6 @@ void GfaDeoverlapExpandRewirer::rewire_existing_edges_() {
         );
 
         emit_chain_edges_(target_overlap_chain);
-
-        if (DEBUG_ENABLED) debug_stream() << "\n";
     }
 }
 
@@ -3172,7 +3166,7 @@ void GfaDeoverlapper::expand_and_rewire_edges_(
 }
 
 void GfaDeoverlapper::remove_unused_nodes_() {
-    log_stream() << "Removing nodes left without links ...\n";
+    stage_stream() << "Removing nodes left without links ...\n";
 
     std::vector<bool> used(nodes_.size(), false);
 
@@ -3198,13 +3192,13 @@ void GfaDeoverlapper::remove_unused_nodes_() {
 
     rebuild_after_edits_();
 
-    log_stream() << "  - Nodes removed: " << removed_num << "\n" << "\n";
+    log_stream() << "  - Nodes removed: " << removed_num << "\n";
 }
 
 
 // Main process
 void GfaDeoverlapper::deoverlap(const std::string& prefix) {
-    log_stream() << "Removing the overlaps between linked nodes ...\n\n";
+    stage_stream() << "Removing the overlaps between linked nodes ...\n";
     
     prune_overlaps_();
     initialize_cuts_();
@@ -3217,7 +3211,7 @@ void GfaDeoverlapper::deoverlap(const std::string& prefix) {
     build_rulemap_(align_groups);
 
     SegReplace::Expander ex = build_SegReplace_();
-    ex.save_map(prefix + ".deoverlap.map");
+    ex.save_map(prefix + ".deoverlap.map.gz", threads_);
     expand_and_rewire_edges_(ex);
     remove_unused_nodes_();
 }

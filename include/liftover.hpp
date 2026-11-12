@@ -48,8 +48,9 @@ int bed_reader(
 );
 
 int map_reader(
-    const std::vector<std::string>& map_files, 
-    coordmap::CoordMap& M
+    const std::vector<std::string>& map_files,
+    coordmap::CoordMap& M,
+    uint32_t threads
 );
 
 int paf_reader(

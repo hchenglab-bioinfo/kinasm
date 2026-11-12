@@ -200,7 +200,7 @@ CtgRepeatNormalizer::PathAnnotation CtgRepeatNormalizer::annotate_path_(size_t p
 }
 
 void CtgRepeatNormalizer::annotate_paths_() {
-    log_stream() << "Finding tandem repeats in contigs ...\n";
+    stage_stream() << "Finding tandem repeats in contigs ...\n";
     annotations_.assign(graph_.paths_.size(), PathAnnotation{});
 
     std::vector<size_t> path_ids;
@@ -218,7 +218,7 @@ void CtgRepeatNormalizer::annotate_paths_() {
         path_ids.push_back(path_id);
     }
     if (path_ids.empty()) {
-        log_stream() << "  - Contigs scanned: 0\n\n";
+        log_stream() << "  - Contigs scanned: 0\n";
         return;
     }
 
@@ -242,7 +242,7 @@ void CtgRepeatNormalizer::annotate_paths_() {
     const size_t annotated = std::count_if(path_ids.begin(), path_ids.end(), [this](size_t path_id) {
         return annotations_[path_id].valid;
     });
-    log_stream() << "  - Contigs scanned: " << annotated << "\n\n";
+    log_stream() << "  - Contigs scanned: " << annotated << "\n";
 }
 
 void CtgRepeatNormalizer::index_bubble_starts_(const std::vector<GfaBubble::Bubble>& bubbles) {
@@ -526,7 +526,7 @@ bool CtgRepeatNormalizer::build_candidate_(
 }
 
 size_t CtgRepeatNormalizer::apply_candidates_(std::vector<Candidate> candidates) {
-    log_stream() << "Collapsing the selected bubbles ...\n";
+    stage_stream() << "Collapsing the selected bubbles ...\n";
     std::sort(candidates.begin(), candidates.end(), [](const Candidate& a, const Candidate& b) {
         if (a.length != b.length) return a.length < b.length;
         return a.edits.size() < b.edits.size();
@@ -570,7 +570,7 @@ size_t CtgRepeatNormalizer::apply_candidates_(std::vector<Candidate> candidates)
         accepted.push_back(std::move(candidate));
     }
     if (accepted.empty()) {
-        log_stream() << "  - Bubbles collapsed: 0\n\n";
+        log_stream() << "  - Bubbles collapsed: 0\n";
         return 0;
     }
 
@@ -644,7 +644,7 @@ size_t CtgRepeatNormalizer::apply_candidates_(std::vector<Candidate> candidates)
     for (NodeId sid : removed_nodes) graph_.delete_node_(sid);
     log_stream() << "  - Bubbles collapsed: " << accepted.size() << '\n';
     log_stream() << "  - Alternative branch nodes removed: " << removed_nodes.size() << '\n';
-    log_stream() << "  - Alternative branch links removed (both strands counted): " << removed_arcs << "\n\n";
+    log_stream() << "  - Alternative branch links removed (both strands counted): " << removed_arcs << "\n";
 
     graph_.rebuild_after_edits_();
     graph_.merge_linear_chains();
@@ -654,7 +654,7 @@ size_t CtgRepeatNormalizer::apply_candidates_(std::vector<Candidate> candidates)
 
 size_t CtgRepeatNormalizer::run() {
     if (min_repeat_len_ == 0 || max_repeat_period_ == 0 || graph_.paths_.empty()) {
-        log_stream() << "  - Skipped: repeat detection is off or there are no contig paths (P lines)\n\n";
+        log_stream() << "  - Skipped: repeat detection is off or there are no contig paths (P lines)\n";
         return 0;
     }
 
@@ -667,15 +667,12 @@ size_t CtgRepeatNormalizer::run() {
     GfaBubble::GfaBubbleFinder finder(graph_, bubble_options_);
     finder.find_bubbles();
     const std::vector<GfaBubble::Bubble>& bubbles = finder.get_bubbles();
-    if (bubbles.empty()) {
-        log_stream() << "  - Bubbles collapsed: 0\n\n";
-        return 0;
-    }
+    if (bubbles.empty()) return 0;
 
     annotate_paths_();
     index_bubble_starts_(bubbles);
 
-    log_stream() << "Selecting bubbles fully covered by tandem repeats ...\n";
+    stage_stream() << "Selecting bubbles fully covered by tandem repeats ...\n";
     const std::vector<uint8_t> shared = find_repeat_sharing_bubbles_(bubbles);
     std::vector<Candidate> candidates;
     candidates.reserve(bubbles.size());
@@ -687,7 +684,7 @@ size_t CtgRepeatNormalizer::run() {
     }
     progress.finish();
 
-    log_stream() << "  - Bubbles alone in a tandem repeat: " << candidates.size() << "\n\n";
+    log_stream() << "  - Bubbles alone in a tandem repeat: " << candidates.size() << "\n";
     return apply_candidates_(std::move(candidates));
 }
 
@@ -695,6 +692,6 @@ size_t GfaCtgCollapser::normalize_repeat_paths(
     const CollapseOpts& options,
     BubbleOpts bubble_options
 ) {
-    log_stream() << "Collapsing bubbles caused by tandem repeats in contigs ...\n\n";
+    stage_stream() << "Collapsing bubbles caused by tandem repeats in contigs ...\n";
     return CtgRepeatNormalizer(*this, options, std::move(bubble_options)).run();
 }

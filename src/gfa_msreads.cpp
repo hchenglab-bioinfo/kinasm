@@ -79,7 +79,7 @@ void GfaMsReads::run() {
     tables.unitigs.save("region\tsample\thap\tunitig\tlength\n");
     tables.reads.save("region\tsample\tread\tsource\n");
     if (needed.empty()) {
-        warning_stream() << (regions_.empty() ? "  ! No gaps or low-confidence regions found; no reads collected\n\n" : "  ! No region needs a co-assembly; no reads collected\n\n");
+        warning_stream() << (regions_.empty() ? "  ! No gaps or low-confidence regions found; no reads collected\n" : "  ! No region needs a co-assembly; no reads collected\n");
         return;
     }
 
@@ -89,7 +89,7 @@ void GfaMsReads::run() {
     for (const std::string& path : options_.map_files) {
         (MsReadsOpts::is_reads_map(path) ? read_maps : collapse_maps).push_back(path);
     }
-    maps_.load(collapse_maps);
+    maps_.load(collapse_maps, options_.threads);
     load_reads_from_ctg_(read_maps);
 
     // ------------------------------------------ 5. Collect Reads, One Sample at a Time ------------------------------------------
@@ -130,40 +130,39 @@ void GfaMsReads::run() {
         }
         pool.stop();
 
-        log_stream() << "  - Reads collected, summed over regions: " << collected << source_labels[used] << "\n\n";
+        log_stream() << "  - Reads collected, summed over regions: " << collected << source_labels[used] << "\n";
         total_reads += collected;
     }
 
     // ------------------------------------------ 6. Summary ------------------------------------------
-    log_stream() << "msreads summary:\n";
+    stage_stream() << "msreads summary:\n";
     log_stream() << "  - Regions: " << regions_.size() << " (" << needed.size() << " need a co-assembly)\n";
     log_stream() << "  - Reads collected, summed over regions: " << total_reads << '\n';
-    log_stream() << "  - Outputs: " << options_.prefix << ".msreads.{regions,samples,unitigs,reads}.tsv\n\n";
+    log_stream() << "  - Outputs: " << options_.prefix << ".msreads.{regions,samples,unitigs,reads}.tsv\n";
 }
 
 
 // ================================================= Regions =================================================
 void GfaMsReads::find_regions_() {
-    log_stream() << "Finding gaps and low-confidence regions on the collapsed graph ...\n\n";
+    stage_stream() << "Finding gaps and low-confidence regions on the collapsed graph ...\n";
 
     // ------------------------------------------ 1. Prepare Layout Information ------------------------------------------
     build_fragments_();  // Build the list of fragments, functions from GfaGapfill
-    build_graph_order_();  // Build the order of the graph, functions from GfaGapfill
-    move_misplaced_contigs_();  // Move the misplaced contigs onto their haplotype, functions from GfaGapfill
     samples_ = options_.input.sampleNames;
-    for (uint32_t i = 0; i < fragments_.size(); ++i) fragment_of_.emplace(paths_[fragments_[i].path_id].name, i);
-
     std::unordered_set<std::string> present;
     for (const Fragment& fragment : fragments_) present.insert(fragment.sample);
     for (const std::string& name : samples_) {
         if (!present.count(name)) warning_stream() << "  ! Sample " << name << " has no contigs in the graph\n";
     }
+    build_graph_order_();  // Build the order of the graph, functions from GfaGapfill
+    move_misplaced_contigs_();  // Move the misplaced contigs onto their haplotype, functions from GfaGapfill
+    for (uint32_t i = 0; i < fragments_.size(); ++i) fragment_of_.emplace(paths_[fragments_[i].path_id].name, i);
 
     // ------------------------------------------ 2. Index Support ------------------------------------------
     index_support_();  // support_, link_support_ and the shared nodes on the layout
 
     // ------------------------------------------ 3. Scan Layout for Gaps and Low-Confidence Windows ------------------------------------------
-    log_stream() << "Listing the gaps and low-confidence regions of each haplotype ...\n";
+    stage_stream() << "Listing the gaps and low-confidence regions of each haplotype ...\n";
     const Fragment* last[3] = {};  // contig of each haplotype reaching furthest along the layout
     size_t gaps = 0;
     for (size_t i = 0; i < fragments_.size(); ++i) {
@@ -194,7 +193,7 @@ void GfaMsReads::find_regions_() {
         return region.causes.begin()->second == LOWCONF && found != gap_spans.end() &&
                std::any_of(found->second.begin(), found->second.end(), [&](const auto& gap) { return gap.first <= region.layout_end && region.layout_begin <= gap.second; });
     });
-    log_stream() << "  - Low-confidence regions away from gaps: " << regions_.size() - gaps << "\n\n";
+    log_stream() << "  - Low-confidence regions away from gaps: " << regions_.size() - gaps << "\n";
 
     // ------------------------------------------ 5. Merge Regions ------------------------------------------
     merge_regions_();
@@ -202,20 +201,19 @@ void GfaMsReads::find_regions_() {
     // ------------------------------------------ 6. Find Complete Samples and the Anchors of the Reads ------------------------------------------
     // A region a sample crosses whole keeps its nearest anchors; the others reach --flank out and join the regions they cross
     place_haplotypes_();
-    log_stream() << "Widening the regions without a complete sample by --flank on each side ...\n";
+    stage_stream() << "Widening the regions without a complete sample by --flank on each side ...\n";
     for (size_t count = 0; count != regions_.size();) {  // a joined region reaches --flank again from its new ends
         count = regions_.size();
         anchor_regions_();
         place_haplotypes_();
     }
-    std::cerr << '\n';
     const size_t complete = std::count_if(regions_.begin(), regions_.end(), [](const Region& region) { return !region.complete.empty(); });
     const size_t anchored = std::count_if(regions_.begin(), regions_.end(), [](const Region& region) { return !region.reads_left.open() && !region.reads_right.open(); });
-    log_stream() << "Summarizing the regions ...\n";
+    stage_stream() << "Summarizing the regions ...\n";
     log_stream() << "  - Regions: " << regions_.size() << '\n';
     log_stream() << "  - With a complete sample, no reads needed: " << complete << '\n';
     log_stream() << "  - Needing reads for a co-assembly: " << regions_.size() - complete << '\n';
-    log_stream() << "  - Anchored on both sides by sequence all haplotypes share: " << anchored << "\n\n";
+    log_stream() << "  - Anchored on both sides by sequence all haplotypes share: " << anchored << "\n";
 }
 
 // Haplotype support of every node and link, and the shared nodes placed on the layout: by the backbones, else by the longest contigs
@@ -700,7 +698,7 @@ const std::string& GfaMsReads::find_path_name_(const std::string& contig) const 
 
 // Load reads from reads.map
 void GfaMsReads::load_reads_from_ctg_(const std::vector<std::string>& paths) {
-    log_stream() << "Loading reads on contigs ...\n";
+    stage_stream() << "Loading reads on contigs ...\n";
     std::unordered_map<std::string, size_t> sample_index;
     for (size_t i = 0; i < samples_.size(); ++i) sample_index.emplace(samples_[i], i);
     contig_rows_.assign(samples_.size(), {});
@@ -711,7 +709,7 @@ void GfaMsReads::load_reads_from_ctg_(const std::vector<std::string>& paths) {
     uint8_t hap = 0;
     for (const std::string& path : paths) {
         size_t rows = 0;
-        GzChunkReader reader(path);
+        GzChunkReader reader(path, options_.threads);
         for (uint64_t line_no = 1; reader.readLine(line); ++line_no) {
             if (line.empty()) continue;
             const std::string_view text(line);
@@ -732,7 +730,6 @@ void GfaMsReads::load_reads_from_ctg_(const std::vector<std::string>& paths) {
         }
         log_stream() << "  - " << path << ": " << rows << " read placements\n";
     }
-    std::cerr << '\n';
 }
 
 // Load reads from the unitig graph (A-lines).
@@ -779,7 +776,7 @@ void GfaMsReads::load_reads_from_utg_(size_t index, Sample& sample) {
     }
     ContigRows().swap(contig_rows_[index]);
 
-    log_stream() << "Collecting reads of sample " << samples_[index] << " (" << index + 1 << '/' << samples_.size() << ") ...\n";
+    stage_stream() << "Collecting reads of sample " << samples_[index] << " (" << index + 1 << '/' << samples_.size() << ") ...\n";
     log_stream() << "  - Reads on unitigs: " << sample.read_names.size() << '\n';
     log_stream() << "  - Read placements on contigs: " << placements << " (" << sample.contig_reads.size() << " contigs)\n";
 }

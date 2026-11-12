@@ -105,9 +105,10 @@ int bed_reader(
 
 int map_reader(
     const std::vector<std::string>& map_files,
-    coordmap::CoordMap& M
+    coordmap::CoordMap& M,
+    uint32_t threads
 ) {
-    M.load(map_files);
+    M.load(map_files, threads);
     return 0;
 }
 
@@ -232,7 +233,7 @@ std::vector<std::string> liftover(const LiftoverOpts& opt)
     std::unordered_map<std::string, std::vector<uint32_t>> paf_ends;
     std::unordered_map<std::string, std::vector<uint32_t>> paf_idx_ends;
 
-    map_reader(opt.mapFiles, M);
+    map_reader(opt.mapFiles, M, opt.threads);
 
     // Check mode: needs no BED or PAF
     if (opt.check) {
@@ -242,7 +243,7 @@ std::vector<std::string> liftover(const LiftoverOpts& opt)
     bed_reader(opt.bedFile, beds);
     paf_reader(opt.pafFile, opt.min_mapq, opt.min_ali_len, pafs, paf_ends, paf_idx_ends);
 
-    log_stream() << "Lifting over BED intervals ..." << "\n";
+    stage_stream() << "Lifting over BED intervals ..." << "\n";
 
     // Compile regex once (thread-safe for const usage)
     std::shared_ptr<const std::regex> rxp;
@@ -314,7 +315,7 @@ std::vector<std::string> liftover(const LiftoverOpts& opt)
 
     pool.stop();
 
-    log_stream() << "  - BED intervals: " << blocks.size() << "\n" << "\n";
+    log_stream() << "  - BED intervals: " << blocks.size() << "\n";
 
     return blocks;
 }
@@ -847,7 +848,7 @@ std::vector<LIFTresult> dedup_keep_best_gap(
 
 void save_liftover_results(const std::string out_file, const std::vector<std::string>& blocks)
 {
-    std::ostream* out = &std::cout;
+    std::ostream* out = &output_stream();
     std::ofstream fout;
 
     if (!out_file.empty() && out_file != "-") {
@@ -915,7 +916,7 @@ void check_map(const coordmap::CoordMap& M, const LiftoverOpts& opt) {
     }
 
     CheckStats st;
-    log_stream() << "Checking lifted sequences in " << opt.check_win << " bp windows every " << opt.check_step << " bp ...\n";
+    stage_stream() << "Checking lifted sequences in " << opt.check_win << " bp windows every " << opt.check_step << " bp ...\n";
 
     for (const auto& ctg : db.names) {
         const std::string* src_seq = db.get(ctg);
@@ -995,7 +996,7 @@ void check_map(const coordmap::CoordMap& M, const LiftoverOpts& opt) {
     log_stream() << "  - Identical bases: " << st.equal_bases << "\n";
     log_stream() << "  - Different bases: " << st.diff_bases << "\n";
     log_stream() << "  - Lifted ranges with a different length: " << st.len_mismatch << "\n";
-    log_stream() << "  - Lifted ranges outside the reference: " << st.bounds_error << "\n\n";
+    log_stream() << "  - Lifted ranges outside the reference: " << st.bounds_error << "\n";
 
     return;
 }

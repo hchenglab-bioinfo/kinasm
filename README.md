@@ -10,7 +10,7 @@ The main pipeline:
 4. `msfix` brings these co-assemblies into the graph.
 5. `gapfill` fills the contig gaps and writes the final haplotypes.
 
-For a family with trio-binned children, run `collapse` with `--repeat_mask 0,0,0`, skip `msreads` and `msfix`, and run `gapfill --trio PAT,MAT --full_phase CHILD` on `out.iter3.collapse.gfa`, with the sample names of the input table.
+For a family with trio-binned children, run `collapse` with `--repeat_mask 0,0,0`, skip `msreads` and `msfix`, and run `gapfill --trio PAT,MAT --full_phase CHILD` on `out.iter3.collapse.gfa.gz`, with the sample names of the input table.
 
 `collapse` also writes coordinate maps between the input contigs and the merged graph. Use them with `liftover` to move BED intervals, or with `mapq_boost` to fix the MAPQ of reads aligned to a diploid genome.
 
@@ -32,7 +32,11 @@ To complete subcommands with <kbd>Tab</kbd>, add these lines to `~/.bashrc`, wit
 
 ```bash
 export PATH="/path/to/liftasm/build:$PATH"
-source /path/to/liftasm/completion/liftasm.bash
+_liftasm_completion_file="/path/to/liftasm/completion/liftasm.bash"
+if [[ -f "$_liftasm_completion_file" ]]; then
+    source "$_liftasm_completion_file"
+fi
+unset _liftasm_completion_file
 ```
 
 ## Quick start
@@ -53,12 +57,12 @@ heart     heart.p_utg.gfa      heart.hap1.p_ctg.gfa         heart.hap2.p_ctg.gfa
 liftasm collapse -t 16 -i samples.ctg.tsv
 ```
 
-The merged graph is `out.iter3.collapse.gfa`, from the last of three rounds. The `out.*.collapse.map` files link it to the input contigs, and `out.<sample>.reads.map` to the reads. `collapse` can need about 5 GB of memory per thread.
+The merged graph is `out.iter3.collapse.gfa.gz`, from the last of three rounds. The `out.*.collapse.map.gz` files link it to the input contigs, and `out.<sample>.reads.map.gz` to the reads. `collapse` can need about 5 GB of memory per thread.
 
 ### 2. Find the regions to re-assemble
 
 ```bash
-liftasm msreads -t 16 -g out.iter3.collapse.gfa -i samples.ctg.tsv -m out.*.map
+liftasm msreads -t 16 -g out.iter3.collapse.gfa.gz -i samples.ctg.tsv -m out.*.map.gz
 ```
 
 `out.msreads.regions.tsv` lists the regions. `out.msreads.reads.tsv` lists the reads of each region that needs re-assembly, from all samples (columns `region`, `sample`, `read`). A region where some sample already has a complete copy needs no reads. If no region is found, still run `msfix` (step 4) with a `coasm.tsv` that has only its header line.
@@ -80,21 +84,21 @@ done
 ### 4. Patch the graph
 
 ```bash
-liftasm msfix -t 16 -g out.iter3.collapse.gfa -r out.msreads.regions.tsv -a coasm.tsv
+liftasm msfix -t 16 -g out.iter3.collapse.gfa.gz -r out.msreads.regions.tsv -a coasm.tsv
 ```
 
-`msfix` replaces low-confidence stretches, where it can, with the haplotype of a complete sample, or else with a co-assembled contig, and writes the patched graph `out.msfix.gfa`. If you changed `--min_contig`, `--haploid_overlap`, `--haploid_dup` or `--misplaced_overlap` in `msreads`, give `msfix` the same values, and `gapfill` the same `--min_contig`.
+`msfix` replaces low-confidence stretches, where it can, with the haplotype of a complete sample, or else with a co-assembled contig, and writes the patched graph `out.msfix.gfa.gz`. If you changed `--min_contig`, `--haploid_overlap`, `--haploid_dup` or `--misplaced_overlap` in `msreads`, give `msfix` the same values, and `gapfill` the same `--min_contig`.
 
 ### 5. Fill the gaps
 
 ```bash
-liftasm gapfill -t 16 -g out.msfix.gfa
+liftasm gapfill -t 16 -g out.msfix.gfa.gz
 ```
 
 The main outputs:
 
-- `out.<sample>.hap1.gapfill.gfa` and `hap2`: the gap-filled haplotypes of each sample.
-- `out.primary.hap1.gapfill.gfa` and `hap2`: one assembly that takes, for each chromosome, the haplotypes of the best sample. Their variants are in `out.primary.hap1.gapfill.bubbles.vcf` and `hap2`.
+- `out.<sample>.hap1.gapfill.gfa.gz` and `hap2`: the gap-filled haplotypes of each sample.
+- `out.primary.hap1.gapfill.gfa.gz` and `hap2`: one assembly that takes, for each chromosome, the haplotypes of the best sample. Their variants are in `out.primary.hap1.gapfill.bubbles.vcf.gz` and `hap2`.
 - `out.gapfill.tsv` and `out.gapfill.html`: which gaps were filled, and how.
 
 ## The input table
@@ -118,10 +122,10 @@ Collapse the family with `--repeat_mask 0,0,0`, then run `gapfill` directly, wit
 
 ```bash
 liftasm collapse -t 16 -i family.tsv --repeat_mask 0,0,0
-liftasm gapfill -t 16 -g out.iter3.collapse.gfa --trio PAT,MAT --full_phase CHILD
+liftasm gapfill -t 16 -g out.iter3.collapse.gfa.gz --trio PAT,MAT --full_phase CHILD
 ```
 
-With `--trio`, `gapfill` writes no `out.primary.*` files, and the variants are in `out.CHILD.hap1.gapfill.bubbles.vcf` and `hap2`. With two or more children, there is no VCF unless `--vcf_sample` names a sample.
+With `--trio`, `gapfill` writes no `out.primary.*` files, and the variants are in `out.CHILD.hap1.gapfill.bubbles.vcf.gz` and `hap2`. With two or more children, there is no VCF unless `--vcf_sample` names a sample.
 
 ### Collapse `p_utg` graphs only
 
@@ -146,7 +150,7 @@ liftasm deoverlap -t 16 -g blood.p_utg.gfa -n blood
 `liftover` moves BED intervals through one or more `.map` files, for example between the input contigs and the merged graph:
 
 ```bash
-liftasm liftover -t 8 -m out.*.collapse.map -b regions.bed -o regions.lifted.bed
+liftasm liftover -t 8 -m out.*.collapse.map.gz -b regions.bed -o regions.lifted.bed
 ```
 
 ### Fix MAPQ with `mapq_boost`

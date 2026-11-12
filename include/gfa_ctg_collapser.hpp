@@ -161,7 +161,7 @@ private:
         bool reverse{false};
     };
     void collect_read_placements_(const std::string& utg_file, const std::string& name_prefix, std::vector<ReadPlacement>& rows, std::unordered_map<std::string, uint64_t>& utg_lengths) const;
-    static void save_read_map_(std::vector<ReadPlacement> rows, const std::string& file);
+    static void save_read_map_(std::vector<ReadPlacement> rows, const std::string& file, uint32_t threads);
     std::unordered_map<std::string, std::vector<UtgBlock>> build_utg_blocks_(const std::vector<ReadPlacement>& rows, const std::unordered_map<std::string, uint64_t>& utg_lengths, size_t prefix_size) const;  // in gfa_origin.cpp
     
     std::vector<Anchor> collect_unique_shared_anchors_() const;

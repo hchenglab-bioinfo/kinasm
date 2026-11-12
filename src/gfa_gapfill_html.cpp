@@ -622,7 +622,7 @@ void gapfill_html::save(
     uint64_t scaffold_n,
     double phase_prob
 ) {
-    log_stream() << "Writing the gap-filling report to " << file << " ...\n\n";
+    stage_stream() << "Writing the gap-filling report to " << file << " ...\n";
 
     SAVE out(file);
     out.save(PAGE_HEAD);

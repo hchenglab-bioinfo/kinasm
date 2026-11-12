@@ -6,7 +6,6 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <sstream>
-#include <fstream>
 #include <algorithm>
 #include <optional>
 #include <limits>
@@ -16,6 +15,7 @@
 #include <utility>
 
 #include "logger.hpp"
+#include "GZ_chunk_reader.hpp"
 
 namespace coordmap {
 
@@ -112,7 +112,7 @@ struct TransparentStringEq {
 
 class CoordMap {
 public:
-    bool load(const std::vector<std::string>& paths) {
+    bool load(const std::vector<std::string>& paths, uint32_t threads) {
         clear();
 
         if (paths.empty()) {
@@ -123,20 +123,17 @@ public:
         std::vector<Record> tmp;
         tmp.reserve(1u << 20);
 
+        stage_stream() << "Loading homology mappings ...\n";
         for (const auto& path : paths) {
-            log_stream() << "Loading homology mappings from " << path << " ...\n";
+            log_stream() << "  - " << path << "\n";
 
-            std::ifstream in(path);
-            if (!in) {
-                error_stream() << path << ": No such file or directory" << std::endl;
-                std::exit(1);
-            }
+            GzChunkReader in(path, threads);
 
             std::string line;
             line.reserve(512);
             uint32_t n_line = 0;
 
-            while (std::getline(in, line)) {
+            while (in.readLine(line)) {
                 ++n_line;
                 trim(line);
                 if (line.empty() || line[0] == '#') continue;
@@ -167,14 +164,13 @@ public:
 
                 fuse_to_records(As, Bs, tmp);
             }
-            in.close();
         }
 
         recs_ = std::move(tmp);
         normalize_records(recs_);
         build_bin_index();
 
-        log_stream() << "  - Mapped interval pairs: " << num_records() << "\n" << "\n";
+        log_stream() << "  - Mapped interval pairs: " << num_records() << "\n";
 
         return true;
     }

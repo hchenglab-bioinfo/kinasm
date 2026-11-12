@@ -62,8 +62,6 @@ void GfaWalkerLogger::greedy_round(
     uint64_t dfs_states
 ) const {
     if (!enabled_) return;
-
-    debug_stream() << "\n";
     debug_stream() << indent(1) << "round " << round << "\n";
     debug_stream() << indent(2) << "path_count   : " << path_count << "\n";
     debug_stream() << indent(2) << "covered      : " << covered_count << "\n";
@@ -143,8 +141,6 @@ void GfaWalkerLogger::greedy_discard(const std::vector<Vertex>& p, const std::st
 
 void GfaWalkerLogger::greedy_summary(size_t path_count, size_t covered_count, uint64_t dfs_states, uint32_t rounds) const {
     if (!enabled_) return;
-
-    debug_stream() << "\n";
     debug_stream() << "  Greedy enumeration finished\n";
     debug_stream() << indent(2) << "total paths : " << path_count << "\n";
     debug_stream() << indent(2) << "covered     : " << covered_count << "\n";

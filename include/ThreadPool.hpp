@@ -6,7 +6,7 @@
 #include <exception>
 #include <functional>
 #include <atomic>
-#include <iostream>
+#include "logger.hpp"
 #include <type_traits>
 #include <utility>
 #include <stdexcept>
@@ -17,13 +17,6 @@
 
 class ThreadPool {
 public:
-    /*-------------------------------------------------------------------
-     * Constructor
-     * - n_threads: number of worker threads. If 0, it becomes 1.
-     * - queue_capacity:
-     *     * If 0 (default), capacity is set to 2 * n_threads.
-     *     * If > 0, use the provided capacity.
-     *------------------------------------------------------------------*/
     explicit ThreadPool(size_t n_threads = std::thread::hardware_concurrency(), size_t queue_capacity = 0)
         : tasks_(compute_capacity_(n_threads, queue_capacity))
     {
@@ -43,13 +36,6 @@ public:
     ThreadPool& operator=(const ThreadPool&) = delete;
     ThreadPool& operator=(ThreadPool&&)      = delete;
 
-    /*-------------------------------------------------------------------
-     * submit(F&& f, Args&&... args)
-     * - Enqueue a callable; returns std::future<R> where
-     *   R = std::invoke_result_t<F, Args...>.
-     * - If the queue is full, this call blocks until a slot becomes
-     *   available or stop() is called (which triggers shutdown).
-     *------------------------------------------------------------------*/
     template<class F, class... Args>
     auto submit(F&& f, Args&&... args)
         -> std::future<std::invoke_result_t<F,Args...>>
@@ -64,14 +50,11 @@ public:
         );
         std::future<R> fut = task->get_future();
 
-        // This push blocks if the internal queue is full.
         tasks_.push([task]{ (*task)(); });
 
         return fut;
     }
 
-    // Workers fetch the next index when they finish, so one slow task cannot
-    // prevent the remaining threads from continuing with later work.
     template<class F>
     void parallel_for(size_t count, F&& function) {
         if (count == 0) return;
@@ -102,10 +85,6 @@ public:
         if (error) std::rethrow_exception(error);
     }
 
-    /*-------------------------------------------------------------------
-     * stop()
-     * - Explicit shutdown; idempotent.
-     *------------------------------------------------------------------*/
     void stop() {
         bool expected = false;
         if (!stopped_.compare_exchange_strong(expected, true)) {
@@ -117,20 +96,11 @@ public:
         }
     }
 
-    /*-------------------------------------------------------------------
-     * Introspection helpers
-     *------------------------------------------------------------------*/
     size_t get_pending()    const { return tasks_.size(); }
     size_t thread_count()   const { return n_threads_; }
     size_t queue_capacity() const { return tasks_.capacity(); }
 
 private:
-    /*-------------------------------------------------------------------
-     * compute_capacity_(n_threads, user_cap)
-     * - Ensures a valid thread count, then returns capacity:
-     *     * if user_cap == 0 -> 2 * n_threads (default)
-     *     * else -> user_cap
-     *------------------------------------------------------------------*/
     static size_t compute_capacity_(size_t& n_threads, size_t user_cap) {
         if (n_threads == 0) n_threads = 1;
         if (user_cap == 0) {
@@ -140,11 +110,6 @@ private:
         return user_cap;
     }
 
-    /*-------------------------------------------------------------------
-     * worker_loop_()
-     * - Workers repeatedly pop tasks; when the queue is shutdown and
-     *   empty, pop() returns std::nullopt and the worker exits.
-     *------------------------------------------------------------------*/
     void worker_loop_( ) {
         while (true) {
             auto opt = tasks_.pop();
@@ -152,9 +117,9 @@ private:
             try {
                 (*opt)();
             } catch (const std::exception& e) {
-                std::cerr << "[ThreadPool] Uncaught exception: " << e.what() << '\n';
+                error_stream() << "Uncaught exception: " << e.what() << '\n';
             } catch (...) {
-                std::cerr << "[ThreadPool] Unknown exception\n";
+                error_stream() << "Unknown exception\n";
             }
         }
     }

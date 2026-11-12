@@ -339,7 +339,7 @@ void GfaCtgCollapser::initialize_backbones_() {
 }
 
 std::vector<GfaCtgCollapser::Anchor> GfaCtgCollapser::collect_unique_shared_anchors_() const {
-    log_stream() << "Finding reads shared by hap1 and hap2 contigs ...\n";
+    stage_stream() << "Finding reads shared by hap1 and hap2 contigs ...\n";
 
     std::unordered_map<std::string, ReadOccurrence> reads;
     reads.reserve(alignments_.size() * 2 + 1);
@@ -383,13 +383,13 @@ std::vector<GfaCtgCollapser::Anchor> GfaCtgCollapser::collect_unique_shared_anch
         });
     }
 
-    log_stream() << "  - Reads placed once on each haplotype: " << anchors.size() << "\n\n";
+    log_stream() << "  - Reads placed once on each haplotype: " << anchors.size() << "\n";
 
     return anchors;
 }
 
 std::vector<GfaCtgCollapser::AnchorBlock> GfaCtgCollapser::build_anchor_blocks_(std::vector<Anchor> anchors) const {
-    log_stream() << "Chaining shared reads that keep the same order on both contigs ...\n";
+    stage_stream() << "Chaining shared reads that keep the same order on both contigs ...\n";
 
     std::sort(anchors.begin(), anchors.end(), [](const Anchor& a, const Anchor& b) {
         return std::tie(a.a_sid, a.b_sid, a.reverse, a.a_beg, a.b_beg) < std::tie(b.a_sid, b.b_sid, b.reverse, b.a_beg, b.b_beg);
@@ -453,7 +453,7 @@ std::vector<GfaCtgCollapser::AnchorBlock> GfaCtgCollapser::build_anchor_blocks_(
         group_beg = group_end;
     }
 
-    log_stream() << "  - Shared-read blocks (overlapping reads merged): " << blocks.size() << "\n\n";
+    log_stream() << "  - Shared-read blocks (overlapping reads merged): " << blocks.size() << "\n";
     CtgCollapseDebugger::blocks(*this, blocks, "monotonic-merged");
 
     return blocks;
@@ -463,7 +463,7 @@ std::vector<GfaCtgCollapser::AnchorBlock> GfaCtgCollapser::select_nonconflicting
     std::vector<AnchorBlock> blocks,
     uint32_t ctg_short
 ) const {
-    log_stream() << "Pairing contigs with the other-haplotype contigs they share the most reads with (a contig up to --ctg_short keeps one partner) ...\n";
+    stage_stream() << "Pairing contigs with the other-haplotype contigs they share the most reads with (a contig up to --ctg_short keeps one partner) ...\n";
 
     struct PairScore {
         uint64_t anchors{0};
@@ -577,7 +577,7 @@ std::vector<GfaCtgCollapser::AnchorBlock> GfaCtgCollapser::select_nonconflicting
         return std::tie(a.a_sid, a.a_beg, a.b_sid, a.b_beg) < std::tie(b.a_sid, b.a_beg, b.b_sid, b.b_beg);
     });
 
-    log_stream() << "  - Non-overlapping blocks kept: " << kept.size() << "\n\n";
+    log_stream() << "  - Non-overlapping blocks kept: " << kept.size() << "\n";
     CtgCollapseDebugger::blocks(*this, kept, "selected");
 
     return kept;
@@ -622,8 +622,8 @@ std::vector<GfaCtgCollapser::AnchorBlock> GfaCtgCollapser::filter_spanning_block
         return remove;
     }), blocks.end());
 
-    log_stream() << "Keeping blocks of contig pairs whose shared reads cover enough of either contig (--ctg_anchor_cov) ...\n";
-    log_stream() << "  - Blocks kept: " << blocks.size() << "\n\n";
+    stage_stream() << "Keeping blocks of contig pairs whose shared reads cover enough of either contig (--ctg_anchor_cov) ...\n";
+    log_stream() << "  - Blocks kept: " << blocks.size() << "\n";
     return blocks;
 }
 
@@ -702,10 +702,10 @@ void GfaCtgCollapser::align_missed_stretches_(
     if (reference_count == aligned_paths.size()) return;
 
     const std::string haps[2] = {"hap1", "hap2"};
-    log_stream() << "Aligning what shared reads miss on " << haps[1 - reference_hap] << " to " << haps[reference_hap] << " ...\n";
+    stage_stream() << "Aligning what shared reads miss on " << haps[1 - reference_hap] << " to " << haps[reference_hap] << " ...\n";
     log_stream() << "  - Contigs with no shared-read partner: " << aligned_paths.size() - reference_count - stretches << "\n";
     log_stream() << "  - Divergent contig stretches (--ctg_side): " << stretches << "\n";
-    log_stream() << "  - Contigs of " << haps[reference_hap] << " to align to: " << reference_count << "\n\n";
+    log_stream() << "  - Contigs of " << haps[reference_hap] << " to align to: " << reference_count << "\n";
     std::vector<BubbleAlignment> alignments = align_queries_(
         aligned_paths, {haps[0], haps[1]}, prefix, ctg_short, false, nullptr, ContigTarget::away_from, reference_hap
     );
@@ -750,8 +750,8 @@ void GfaCtgCollapser::align_missed_stretches_(
         std::make_move_iterator(alignments.end())
     );
 
-    log_stream() << "Keeping alignments that span enough of a contig or stretch (--ctg_cov) ...\n";
-    log_stream() << "  - Alignments kept: " << alignments.size() << "\n\n";
+    stage_stream() << "Keeping alignments that span enough of a contig or stretch (--ctg_cov) ...\n";
+    log_stream() << "  - Alignments kept: " << alignments.size() << "\n";
     return;
 }
 
@@ -759,10 +759,10 @@ std::vector<GfaCtgCollapser::AnchorBlock> GfaCtgCollapser::build_alignment_regio
     const std::vector<AnchorBlock>& anchors,
     bool anchor_only
 ) const {
-    log_stream() << "Preparing hap1/hap2 regions to align ...\n";
+    stage_stream() << "Preparing hap1/hap2 regions to align ...\n";
 
     if (anchor_only || anchors.empty()) {
-        log_stream() << "  - Regions to align: " << anchors.size() << "\n\n";
+        log_stream() << "  - Regions to align: " << anchors.size() << "\n";
         CtgCollapseDebugger::blocks(*this, anchors, "alignment-regions");
         return anchors;
     }
@@ -846,7 +846,7 @@ std::vector<GfaCtgCollapser::AnchorBlock> GfaCtgCollapser::build_alignment_regio
         return std::tie(a.a_sid, a.a_beg, a.b_sid, a.b_beg) < std::tie(b.a_sid, b.a_beg, b.b_sid, b.b_beg);
     });
 
-    log_stream() << "  - Regions to align: " << regions.size() << "\n\n";
+    log_stream() << "  - Regions to align: " << regions.size() << "\n";
     CtgCollapseDebugger::blocks(*this, regions, "alignment-regions");
 
     return regions;
@@ -875,7 +875,7 @@ std::vector<GfaCtgCollapser::BubbleAlignment> GfaCtgCollapser::align_block_(cons
 }
 
 void GfaCtgCollapser::align_regions_(const std::vector<AnchorBlock>& regions) {
-    log_stream() << "Aligning hap1/hap2 regions ...\n";
+    stage_stream() << "Aligning hap1/hap2 regions ...\n";
     ThreadPool pool(alignment_options_.align.threads);
     std::vector<std::future<std::vector<BubbleAlignment>>> futures;
     futures.reserve(regions.size());
@@ -895,9 +895,10 @@ void GfaCtgCollapser::align_regions_(const std::vector<AnchorBlock>& regions) {
     progress.finish();
     pool.stop();
     log_stream() << "  - Regions aligned: " << regions.size() << "\n";
-    log_stream() << "  - Alignments: " << bubble_aligns_.size() << "\n\n";
+    log_stream() << "  - Alignments: " << bubble_aligns_.size() << "\n";
 }
 
+// Build one longest path per component, the largest components first, kept in component order
 std::vector<GfaPath> GfaCtgCollapser::build_component_paths_(
     const std::vector<size_t>& path_ids,
     const std::string& name_prefix,
@@ -919,36 +920,47 @@ std::vector<GfaPath> GfaCtgCollapser::build_component_paths_(
         if (!std::all_of(item.second.begin(), item.second.end(), bridge)) std::erase_if(item.second, bridge);
     }
 
-    std::vector<GfaPath> component_paths;
-    component_paths.reserve(groups.size());
-    uint64_t removed = 0;
-    for (const auto& item : groups) {
-        const uint32_t component = item.first;
-        const std::vector<size_t>& members = item.second;
+    std::vector<std::pair<uint32_t, std::vector<size_t>>> items(std::make_move_iterator(groups.begin()), std::make_move_iterator(groups.end()));
+    std::vector<uint64_t> steps(items.size(), 0);
+    for (size_t i = 0; i < items.size(); ++i) {
+        for (size_t path_idx : items[i].second) steps[i] += paths_[path_idx].vertices.size();
+    }
+    std::vector<size_t> order(items.size());
+    std::iota(order.begin(), order.end(), 0);
+    std::sort(order.begin(), order.end(), [&](size_t a, size_t b) { return steps[a] != steps[b] ? steps[a] > steps[b] : a < b; });
 
+    std::vector<GfaPath> longest(items.size());
+    std::vector<uint64_t> cycle_edges(items.size(), 0);
+    ThreadPool pool(alignment_options_.align.threads);
+    pool.parallel_for(order.size(), [&](size_t k) {
+        const size_t i = order[k];
         CtgPathGraph graph;
-        for (size_t path_idx : members) {
+        for (size_t path_idx : items[i].second) {
             const GfaPath& path = paths_[path_idx];
             for (Vertex vertex : path.vertices) {
                 graph.try_emplace(vertex);
                 graph.try_emplace(vertex.flip());
             }
-            for (size_t i = 1; i < path.vertices.size(); ++i) {
-                const Vertex from = path.vertices[i - 1];
-                const Vertex to = path.vertices[i];
+            for (size_t j = 1; j < path.vertices.size(); ++j) {
+                const Vertex from = path.vertices[j - 1];
+                const Vertex to = path.vertices[j];
                 add_path_edge(graph, from, to);
                 add_path_edge(graph, to.flip(), from.flip());
             }
         }
+        longest[i] = longest_component_path(graph, nodes_, cycle_edges[i]);
+    });
 
-        uint64_t component_cycle_edges = 0;
-        GfaPath path = longest_component_path(graph, nodes_, component_cycle_edges);
-        if (path.vertices.empty()) continue;
-        removed += component_cycle_edges;
-        path.name = name_prefix + "component" + std::to_string(component);
-        component_paths.push_back(std::move(path));
+    std::vector<GfaPath> component_paths;
+    component_paths.reserve(items.size());
+    uint64_t removed = 0;
+    for (size_t i = 0; i < items.size(); ++i) {
+        if (longest[i].vertices.empty()) continue;
+        removed += cycle_edges[i];
+        longest[i].name = name_prefix + "component" + std::to_string(items[i].first);
+        component_paths.push_back(std::move(longest[i]));
     }
-    if (component_count) *component_count = groups.size();
+    if (component_count) *component_count = items.size();
     if (removed_cycle_edges) *removed_cycle_edges = removed;
     return component_paths;
 }
@@ -957,7 +969,7 @@ void GfaCtgCollapser::append_component_paths_() {
     if (paths_.empty()) return;
 
     build_component_index(false);
-    log_stream() << "Building a component path for each component ...\n";
+    stage_stream() << "Building a component path for each component ...\n";
 
     std::vector<size_t> path_ids(paths_.size());
     for (size_t i = 0; i < path_ids.size(); ++i) path_ids[i] = i;
@@ -970,7 +982,7 @@ void GfaCtgCollapser::append_component_paths_() {
 
     log_stream() << "  - Components with contigs: " << component_count << "\n";
     log_stream() << "  - Links ignored to break loops: " << removed_cycle_edges << "\n";
-    log_stream() << "  - Component paths added: " << component_paths.size() << "\n\n";
+    log_stream() << "  - Component paths added: " << component_paths.size() << "\n";
 
     paths_.insert(paths_.end(), std::make_move_iterator(component_paths.begin()), std::make_move_iterator(component_paths.end()));
 }
@@ -990,7 +1002,7 @@ void GfaCtgCollapser::rebuild_component_paths() {
 
     paths_ = std::move(kept_paths);
     build_component_index(false);
-    log_stream() << "Rebuilding the component path of each component across samples ...\n";
+    stage_stream() << "Rebuilding the component path of each component across samples ...\n";
 
     std::vector<size_t> all_paths(paths_.size());
     for (size_t i = 0; i < all_paths.size(); ++i) all_paths[i] = i;
@@ -999,7 +1011,7 @@ void GfaCtgCollapser::rebuild_component_paths() {
     paths_.insert(paths_.end(), std::make_move_iterator(global.begin()), std::make_move_iterator(global.end()));
 
     log_stream() << "  - Sample component paths kept: " << sample_component_paths << "\n";
-    log_stream() << "  - Component paths across samples: " << global_count << "\n\n";
+    log_stream() << "  - Component paths across samples: " << global_count << "\n";
 }
 
 // Trim the ends of contigs under --ctg_min_len that no other contig walks; the bp cut go to the P line (TB, TE tags)
@@ -1038,9 +1050,9 @@ void GfaCtgCollapser::trim_unshared_ends() {
     for (GfaPath& path : paths_) std::erase_if(path.vertices, [&](Vertex vertex) { return nodes_[vertex.node()].deleted; });
     std::erase_if(paths_, [](const GfaPath& path) { return path.vertices.empty(); });
 
-    log_stream() << "Trimming the ends no other contig walks from contigs under " << format_size_arg_(collapser_params_.ctg_min_len) << " (--ctg_min_len; --keep_ends keeps them) ...\n";
+    stage_stream() << "Trimming the ends no other contig walks from contigs under " << format_size_arg_(collapser_params_.ctg_min_len) << " (--ctg_min_len; --keep_ends keeps them) ...\n";
     log_stream() << "  - Contigs trimmed: " << trimmed << "\n";
-    log_stream() << "  - Sequence removed: " << std::fixed << std::setprecision(2) << static_cast<double>(removed_bp) / 1'000'000.0 << " Mb\n\n";
+    log_stream() << "  - Sequence removed: " << std::fixed << std::setprecision(2) << static_cast<double>(removed_bp) / 1'000'000.0 << " Mb\n";
     rebuild_component_paths();
 }
 
@@ -1397,7 +1409,7 @@ void GfaCtgCollapser::merge_haplotypes(
     uint32_t ctg_short,
     bool anchor_only
 ) {
-    log_stream() << "Collapsing hap1 and hap2 contigs with shared reads ...\n\n";
+    stage_stream() << "Collapsing hap1 and hap2 contigs with shared reads ...\n";
 
     bubble_aligns_.clear();
     cuts_.clear();
@@ -1437,7 +1449,7 @@ void GfaCtgCollapser::merge_haplotypes(
         backbone_paths.push_back(std::move(path));
     }
     GfaPathCycleGuard(*this).filter_rules(backbone_paths, expander);
-    expander.save_map(prefix + ".collapse.map");
+    expander.save_map(prefix + ".collapse.map.gz", threads_);
     expand_and_rewire_edges_(expander);
     if (!alt_nodes_.empty()) connect_alt_nodes_(expander);
     rebuild_backbone_paths_(expander);
@@ -1447,8 +1459,8 @@ void GfaCtgCollapser::merge_haplotypes(
     if (!alt_nodes_.empty()) rename_alt_nodes_(sample_names_.front() + ".");  // <sample>.A<n>, as every segment of a sample
 
     if (!vcf_files.empty()) {
-        log_stream() << "Summarizing the haplotype collapse ...\n";
-        log_stream() << "  - VCF alleles added: " << variant_stats.alleles << "\n\n";
+        stage_stream() << "Summarizing the haplotype collapse ...\n";
+        log_stream() << "  - VCF alleles added: " << variant_stats.alleles << "\n";
     }
 }
 
@@ -1466,7 +1478,7 @@ void GfaCtgCollapser::collect_read_placements_(
         });
     }
 
-    GzChunkReader reader(utg_file);
+    GzChunkReader reader(utg_file, threads_);
     std::string line;
     uint64_t line_no = 0;
     while (reader.readLine(line)) {
@@ -1493,13 +1505,13 @@ void GfaCtgCollapser::collect_read_placements_(
     }
 }
 
-void GfaCtgCollapser::save_read_map_(std::vector<ReadPlacement> rows, const std::string& file) {
-    log_stream() << "Writing read placements on contigs and unitigs to " << std::filesystem::path(file).filename().string() << " ...\n";
-    log_stream() << "  - Read placements: " << rows.size() << "\n\n";
+void GfaCtgCollapser::save_read_map_(std::vector<ReadPlacement> rows, const std::string& file, uint32_t threads) {
+    stage_stream() << "Writing read placements on contigs and unitigs to " << std::filesystem::path(file).filename().string() << " ...\n";
+    log_stream() << "  - Read placements: " << rows.size() << "\n";
     std::sort(rows.begin(), rows.end(), [](const ReadPlacement& a, const ReadPlacement& b) {
         return std::tie(a.node, a.node_beg, a.read, a.read_beg) < std::tie(b.node, b.node_beg, b.read, b.read_beg);
     });
-    SAVE out(file);
+    SAVE out(file, threads);
     for (const ReadPlacement& row : rows) {
         const uint32_t length = row.read_end > row.read_beg ? row.read_end - row.read_beg : 0;
         out.save(
@@ -1509,7 +1521,7 @@ void GfaCtgCollapser::save_read_map_(std::vector<ReadPlacement> rows, const std:
     }
 }
 
-constexpr const char* STEP_FILES[] = {".reads.map", ".paf", ".all.paf", ".collapse.map", ".bubbles.noseq.gfa", ".collapse.noseq.gfa", ".collapse.gfa"};
+constexpr const char* STEP_FILES[] = {".reads.map.gz", ".paf.gz", ".all.paf.gz", ".collapse.map.gz", ".bubbles.noseq.gfa.gz", ".collapse.noseq.gfa.gz", ".collapse.gfa.gz"};
 
 // <prefix>.tmp/<name>.*
 std::string GfaCtgCollapser::start_step(const std::string& prefix) {
@@ -1528,9 +1540,9 @@ void GfaCtgCollapser::finish_step(const std::string& prefix) {
     std::filesystem::remove(prefix + ".tmp");
 }
 
-// A finished step: its .collapse.gfa exists and is not older than the file of the step before it, so a step an older run left behind a redone one is redone too
+// A finished step: its .collapse.gfa.gz exists and is not older than the file of the step before it, so a step an older run left behind a redone one is redone too
 bool GfaCtgCollapser::step_done(const std::string& prefix, const std::string& previous_file) {
-    const std::string file = prefix + ".collapse.gfa";
+    const std::string file = prefix + ".collapse.gfa.gz";
     return std::filesystem::exists(file) && (previous_file.empty() || std::filesystem::last_write_time(file) >= std::filesystem::last_write_time(previous_file));
 }
 
@@ -1561,7 +1573,7 @@ std::vector<std::string> GfaCtgCollapser::build_ctg_graph(const CollapseOpts& op
             unique_name = base_name + "_" + std::to_string(suffix);
         }
         if (unique_name != base_name) {
-            warning_stream() << "  ! Sample name " << base_name << " is used more than once; renamed to " << unique_name << "\n\n";
+            warning_stream() << "  ! Sample name " << base_name << " is used more than once; renamed to " << unique_name << "\n";
         }
 
         const std::string sample_prefix = options.prefix + "." + unique_name;
@@ -1569,15 +1581,14 @@ std::vector<std::string> GfaCtgCollapser::build_ctg_graph(const CollapseOpts& op
             ? std::vector<std::string>{}
             : std::vector<std::string>{vcf_files[i]};
         const std::string previous = outputs.empty() ? std::string() : outputs.back();
-        outputs.push_back(sample_prefix + ".collapse.gfa");
+        outputs.push_back(sample_prefix + ".collapse.gfa.gz");
         output_names.push_back(unique_name);
 
-        log_stream() << "Processing sample " << (i + 1) << '/' << hap1_files.size() << " (" << unique_name << ") ...\n";
+        stage_stream() << "Processing sample " << (i + 1) << '/' << hap1_files.size() << " (" << unique_name << ") ...\n";
         if (options.resume && step_done(sample_prefix, previous)) {
-            log_stream() << "  - Reused from an earlier run (--resume): " << outputs.back() << "\n\n";
+            log_stream() << "  - Reused from an earlier run (--resume): " << outputs.back() << "\n";
             continue;
         }
-        std::cerr << '\n';
 
         const std::string tmp_prefix = start_step(sample_prefix);
         GfaCtgCollapser sample(*this);
@@ -1589,7 +1600,7 @@ std::vector<std::string> GfaCtgCollapser::build_ctg_graph(const CollapseOpts& op
         std::unordered_map<std::string, uint64_t> utg_lengths;
         sample.collect_read_placements_(utg_files[i], unique_name + ".", read_placements, utg_lengths);
         std::unordered_map<std::string, std::vector<UtgBlock>> utg_blocks = sample.build_utg_blocks_(read_placements, utg_lengths, unique_name.size() + 1);
-        save_read_map_(std::move(read_placements), tmp_prefix + ".reads.map");
+        save_read_map_(std::move(read_placements), tmp_prefix + ".reads.map.gz", threads_);
 
         sample.merge_haplotypes(
             sample_vcf, tmp_prefix, options.ctg_anchor_cov,
@@ -1600,19 +1611,18 @@ std::vector<std::string> GfaCtgCollapser::build_ctg_graph(const CollapseOpts& op
             if (found != utg_blocks.end()) path.utg_blocks = std::move(found->second);
         }
         if (hap1_files.size() == 1) sample.drop_unmerged_contigs_();
-        sample.save_to_disk(tmp_prefix + ".collapse.gfa", true, false, true, options.command_line);
-        sample.save_to_disk(tmp_prefix + ".collapse.noseq.gfa", true, false, false, options.command_line);
+        sample.save_to_disk(tmp_prefix + ".collapse.gfa.gz", true, false, true, options.command_line);
+        sample.save_to_disk(tmp_prefix + ".collapse.noseq.gfa.gz", true, false, false, options.command_line);
         finish_step(sample_prefix);
     }
     if (outputs.size() == 1) return outputs;
 
     // ------ Merge the samples ------
     const std::string merged_prefix = options.prefix + ".iter0";
-    log_stream() << "Collapsing the samples into one graph ...\n";
+    stage_stream() << "Collapsing the samples into one graph ...\n";
     if (options.resume && step_done(merged_prefix, outputs.back())) {
-        log_stream() << "  - Reused from an earlier run (--resume): " << merged_prefix << ".collapse.gfa\n\n";
+        log_stream() << "  - Reused from an earlier run (--resume): " << merged_prefix << ".collapse.gfa.gz\n";
     } else {
-        std::cerr << '\n';
         GfaCtgCollapser combined(*this);
         combined.merge_samples_(
             outputs, output_names, start_step(merged_prefix),
@@ -1620,7 +1630,7 @@ std::vector<std::string> GfaCtgCollapser::build_ctg_graph(const CollapseOpts& op
         );
         finish_step(merged_prefix);
     }
-    return {merged_prefix + ".collapse.gfa"};
+    return {merged_prefix + ".collapse.gfa.gz"};
 }
 
 // The colinear hits of each query on each reference strand; a short path needs min_cov of it covered by its longest hit, or its colinear hits if both are short or colinear_cover
@@ -2034,8 +2044,8 @@ std::vector<GfaCtgCollapser::BubbleAlignment> GfaCtgCollapser::align_queries_(
     map_options.max_mid_occ = alignment_options_.chain.max_mid_occ;
     map_options.mid_occ = 0;
 
-    SAVE paf(prefix + ".paf");
-    SAVE paf_all(prefix + ".all.paf");
+    SAVE paf(prefix + ".paf.gz", threads_);
+    SAVE paf_all(prefix + ".all.paf.gz", threads_);
     const auto save_hit = [&](SAVE& out, uint32_t qid, const PathHit& hit) {
         const AlignedPath& query = aligned_paths[qid];
         const AlignedPath& ref = aligned_paths[hit.rid];
@@ -2142,7 +2152,7 @@ std::vector<GfaCtgCollapser::BubbleAlignment> GfaCtgCollapser::align_queries_(
     };
 
     // ------ References and queries ------
-    log_stream() << (query_targets ? "Aligning contigs to the component paths ...\n" : "Aligning to the reference with the longest components ...\n");
+    stage_stream() << (query_targets ? "Aligning contigs to the component paths ...\n" : "Aligning to the reference with the longest components ...\n");
     std::vector<const AlignedPath*> references;
     std::vector<const AlignedPath*> queries;
     uint32_t max_sample = 0;
@@ -2174,7 +2184,7 @@ std::vector<GfaCtgCollapser::BubbleAlignment> GfaCtgCollapser::align_queries_(
     }
     if (references.empty() || queries.empty()) {
         log_stream() << "  - Alignments kept: 0\n";
-        log_stream() << "  - Alignments after splitting at node borders: 0\n\n";
+        log_stream() << "  - Alignments after splitting at node borders: 0\n";
         return {};
     }
 
@@ -2254,7 +2264,7 @@ std::vector<GfaCtgCollapser::BubbleAlignment> GfaCtgCollapser::align_queries_(
             save_hit(paf, qid, hit);
         }
     }
-    log_stream() << "  - Alignments after splitting at node borders: " << alignments.size() << "\n\n";
+    log_stream() << "  - Alignments after splitting at node borders: " << alignments.size() << "\n";
     return alignments;
 }
 
@@ -2266,7 +2276,7 @@ void GfaCtgCollapser::apply_path_alignments_(const std::string& prefix) {
     build_rulemap_(groups);
     SegReplace::Expander expander = build_SegReplace_();
     GfaPathCycleGuard(*this).filter_rules(paths_, expander);
-    expander.save_map(prefix + ".collapse.map");
+    expander.save_map(prefix + ".collapse.map.gz", threads_);
     expand_and_rewire_edges_(expander);
     rewrite_paths_(expander);
     remove_unused_nodes_();
@@ -2288,8 +2298,10 @@ std::unordered_set<std::string> GfaCtgCollapser::place_contigs(
     }
     if (!have_component_paths) rebuild_component_paths();
 
-    const std::vector<AlignedPath> aligned_paths = build_aligned_paths_({}, &components, windows);
-    bubble_aligns_ = align_queries_(aligned_paths, {}, prefix, 0, false, &components, direction);
+    {
+        const std::vector<AlignedPath> aligned_paths = build_aligned_paths_({}, &components, windows);
+        bubble_aligns_ = align_queries_(aligned_paths, {}, prefix, 0, false, &components, direction);
+    }
 
     // Existing component paths were mapping references; rebuild them from rewritten sample paths.
     paths_.erase(
@@ -2315,8 +2327,8 @@ std::unordered_set<std::string> GfaCtgCollapser::place_contigs(
         if (!components.contains(path.name)) continue;
         if (std::any_of(path.vertices.begin(), path.vertices.end(), [&](Vertex vertex) { return walked[vertex.node()]; })) placed.insert(path.name);
     }
-    log_stream() << "Summarizing the placement ...\n";
-    log_stream() << "  - Contigs placed: " << placed.size() << " of " << components.size() << "\n\n";
+    stage_stream() << "Summarizing the placement ...\n";
+    log_stream() << "  - Contigs placed: " << placed.size() << " of " << components.size() << "\n";
     return placed;
 }
 
@@ -2329,23 +2341,25 @@ void GfaCtgCollapser::merge_samples_(
 ) {
     load_from_GFA(files);
     build_component_index(false);  // side stretches go with the backbones of their components
-    const std::vector<AlignedPath> aligned_paths = build_aligned_paths_(sample_names);
-    const size_t stretches = std::count_if(aligned_paths.begin(), aligned_paths.end(), [](const AlignedPath& aligned) { return aligned.owner != UINT32_MAX; });
-    log_stream() << "Collecting the component paths of the samples ...\n";
-    log_stream() << "  - Samples: " << sample_names.size() << "\n";
-    log_stream() << "  - Component paths: " << aligned_paths.size() - stretches << '\n';
-    log_stream() << "  - Divergent contig stretches (--ctg_side): " << stretches << "\n\n";
-    bubble_aligns_ = align_queries_(aligned_paths, sample_names, prefix, ctg_short, true);  // across samples a short contig adds up its colinear hits
+    {
+        const std::vector<AlignedPath> aligned_paths = build_aligned_paths_(sample_names);
+        const size_t stretches = std::count_if(aligned_paths.begin(), aligned_paths.end(), [](const AlignedPath& aligned) { return aligned.owner != UINT32_MAX; });
+        stage_stream() << "Collecting the component paths of the samples ...\n";
+        log_stream() << "  - Samples: " << sample_names.size() << "\n";
+        log_stream() << "  - Component paths: " << aligned_paths.size() - stretches << '\n';
+        log_stream() << "  - Divergent contig stretches (--ctg_side): " << stretches << "\n";
+        bubble_aligns_ = align_queries_(aligned_paths, sample_names, prefix, ctg_short, true);  // across samples a short contig adds up its colinear hits
+    }
 
     if (bubble_aligns_.empty()) {
-        warning_stream() << "  ! No alignments between the samples; the sample graphs are written together without collapsing\n\n";
+        warning_stream() << "  ! No alignments between the samples; the sample graphs are written together without collapsing\n";
         append_component_paths_();
     } else {
         apply_path_alignments_(prefix);
     }
     drop_unmerged_contigs_();
-    save_to_disk(prefix + ".collapse.gfa", true, false, true, command_line);
-    save_to_disk(prefix + ".collapse.noseq.gfa", true, false, false, command_line);
+    save_to_disk(prefix + ".collapse.gfa.gz", true, false, true, command_line);
+    save_to_disk(prefix + ".collapse.noseq.gfa.gz", true, false, false, command_line);
 }
 
 // Drop the contigs shorter than --ctg_min_len that merged with no other contig, once the samples are merged
@@ -2375,10 +2389,10 @@ void GfaCtgCollapser::drop_unmerged_contigs_() {
     rebuild_after_edits_();
     std::erase_if(paths_, [&](const GfaPath& path) { return nodes_[path.vertices.front().node()].deleted; });
 
-    log_stream() << "Dropping contigs under " << format_size_arg_(ctg_min_len) << " that merged with no other contig (--ctg_min_len) ...\n";
+    stage_stream() << "Dropping contigs under " << format_size_arg_(ctg_min_len) << " that merged with no other contig (--ctg_min_len) ...\n";
     log_stream() << "  - Short contigs merged and kept: " << short_contigs - dropped.size() << "\n";
     log_stream() << "  - Contigs dropped: " << dropped.size() << "\n";
-    log_stream() << "  - Sequence dropped: " << std::fixed << std::setprecision(2) << static_cast<double>(dropped_bp) / 1'000'000.0 << " Mb\n\n";
+    log_stream() << "  - Sequence dropped: " << std::fixed << std::setprecision(2) << static_cast<double>(dropped_bp) / 1'000'000.0 << " Mb\n";
 }
 
 
@@ -2395,7 +2409,6 @@ void CtgCollapseDebugger::inputs(
     for (size_t i = 0; i < hap1_files.size(); ++i) {
         debug_stream() << "  - sample=" << sample_names[i] << " c1=" << hap1_files[i] << " c2=" << hap2_files[i] << '\n';
     }
-    debug_stream() << "\n";
 }
 
 void CtgCollapseDebugger::anchor_decision(
@@ -2424,7 +2437,6 @@ void CtgCollapseDebugger::blocks(
                        << " orientation=" << (block.reverse ? "reverse" : "forward")
                        << " anchors=" << block.anchors << '\n';
     }
-    debug_stream() << "\n";
 }
 
 void CtgCollapseDebugger::pair_score(
@@ -2481,7 +2493,6 @@ void CtgCollapseDebugger::print_paths(const GfaCtgCollapser& collapser) {
         }
         debug_stream() << out.str() << '\n';
     }
-    debug_stream() << "\n";
 }
 /* ================================================================================================================
  *                                       CTG COLLAPSE DEBUG END

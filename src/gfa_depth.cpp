@@ -107,7 +107,7 @@ void GfaDepth::write_kmer_depth_bed_(
     const std::vector<uint32_t>& pos_freq,
     const std::vector<float>&    seg_avg_depth
 ) {
-    SAVE saver(out_file, 10 * 1024 * 1024);  // 10MB buffer
+    SAVE saver(out_file);
     std::string line; line.reserve(1 * 1024 * 1024);
 
     // Header: average depth section
@@ -152,7 +152,7 @@ bool GfaDepth::count_from_kmer(
     const mmidx::MinimizerIndex& GIndex,
     const std::string& out_file
 ) {
-    log_stream() << "Computing node depth from read k-mers ..." << "\n";
+    stage_stream() << "Computing node depth from read k-mers ..." << "\n";
 
     if (GIndex.size() == 0) {
         error_stream() << "k-mer index is empty. Please check the input GFA file for correctness.\n";
@@ -319,7 +319,7 @@ void GfaDepth::write_gaf_depth_bed_(
     const std::vector<uint8_t>& coverage
 ) {
     const size_t n = nodes_.size();
-    SAVE saver(out_file, 10 * 1024 * 1024);
+    SAVE saver(out_file);
     std::string line; line.reserve(256);
 
     // header like k-mer version
@@ -371,7 +371,7 @@ void GfaDepth::write_gaf_depth_bed_(
 
 bool GfaDepth::count_from_gaf(const std::string& gaf_path, const std::string& out_file)
 {
-    log_stream() << "Computing node depth from GAF alignments ..." << "\n";
+    stage_stream() << "Computing node depth from GAF alignments ..." << "\n";
 
     // Build segment offsets
     const size_t n = nodes_.size();
@@ -436,7 +436,7 @@ void GfaDepth::write_A_depth_bed_(
     const std::vector<uint32_t>& depth
 ) {
     const size_t n = nodes_.size();
-    SAVE saver(out_file, 10 * 1024 * 1024);
+    SAVE saver(out_file);
     std::string line; line.reserve(256);
 
     saver.save("## liftasm depth (from GFA A-lines)\n");
@@ -486,7 +486,7 @@ void GfaDepth::write_A_depth_bed_(
 
 bool GfaDepth::count_from_A(const std::string& out_file)
 {
-    log_stream() << "Computing node depth from GFA A-lines ..." << "\n\n";
+    stage_stream() << "Computing node depth from GFA A-lines ..." << "\n";
 
     // Segment offsets
     std::vector<uint64_t> seg_offsets;

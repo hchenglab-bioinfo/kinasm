@@ -1,20 +1,20 @@
 #include "../include/save.hpp"
+#include "../include/logger.hpp"
+
+#include <htslib/bgzf.h>
 
 /*------------------------------------------------------------*/
 /*                       constructor                         */
 /*------------------------------------------------------------*/
-SAVE::SAVE(const std::string& outFileName, size_t cacheSize)
-    : outputFileName_(outFileName), cache_size_(cacheSize) {
-    is_gzip_ = (outputFileName_.find(".gz") != std::string::npos ||
-                outputFileName_.find(".GZ") != std::string::npos);
-
-    if (is_gzip_) {
-        gzFile fp = gzopen(outputFileName_.c_str(), "wb");
-        if (!fp) {
+SAVE::SAVE(const std::string& outFileName, uint32_t threads)
+    : outputFileName_(outFileName) {
+    if (outputFileName_.ends_with(".gz")) {
+        bgzfO_ = bgzf_open(outputFileName_.c_str(), "w");
+        if (!bgzfO_) {
             error_stream() << outputFileName_ << ": No such file or directory\n";
             std::exit(1);
         }
-        gzfpO_.reset(fp);
+        if (threads > 1) bgzf_mt(bgzfO_, static_cast<int>(threads), 0);
     } else if (!outputFileName_.empty()) {
         fpO.open(outputFileName_, std::ios::out);
         if (!fpO) {
@@ -30,7 +30,11 @@ SAVE::SAVE(const std::string& outFileName, size_t cacheSize)
 /*                         destructor                         */
 /*------------------------------------------------------------*/
 SAVE::~SAVE() {
-    flush();                                // write remaining bytes
+    flush();
+    if (bgzfO_ && bgzf_close(bgzfO_) < 0) {
+        error_stream() << outputFileName_ << ": write error\n";
+        std::exit(1);
+    }
 }
 
 /*------------------------------------------------------------*/
@@ -39,13 +43,15 @@ SAVE::~SAVE() {
 void SAVE::flush() {
     if (buffer_.empty()) return;
 
-    if (is_gzip_) {
-        gzwrite(gzfpO_.get(), buffer_.c_str(),
-                static_cast<unsigned int>(buffer_.size()));
+    if (bgzfO_) {
+        if (bgzf_write(bgzfO_, buffer_.data(), buffer_.size()) < 0) {
+            error_stream() << outputFileName_ << ": write error\n";
+            std::exit(1);
+        }
     } else if (!outputFileName_.empty()) {
         fpO.write(buffer_.data(), static_cast<std::streamsize>(buffer_.size()));
     } else {
-        std::cout.write(buffer_.data(), static_cast<std::streamsize>(buffer_.size()));
+        output_stream().write(buffer_.data(), static_cast<std::streamsize>(buffer_.size()));
     }
     buffer_.clear();
 }

@@ -165,7 +165,7 @@ Expansion Expander::expand_(Seg s) {
     }
 
     if (in_stack_.count(s)) {
-        std::cerr << "Cycle detected at " << Interval::format(s, names_) << "\n";
+        error_stream() << "Cycle detected at " << Interval::format(s, names_) << "\n";
         std::exit(1);
     }
 
@@ -332,25 +332,26 @@ uint64_t Expander::filter_nonmonotonic_index() {
     return bad_keys.size();
 }
 
-bool Expander::save_map(const std::string& path) {
-    if (memo_.empty()) return false;
+void Expander::save_map(const std::string& path, uint32_t threads) {
+    if (memo_.empty()) return;
 
-    std::ofstream ofs(path, std::ios::out | std::ios::binary);
-    if (!ofs) return false;
+    SAVE out(path, threads);
 
-    std::vector<std::pair<Seg, Expansion>> items(memo_.begin(), memo_.end());
+    std::vector<const RuleMap::value_type*> items;
+    items.reserve(memo_.size());
+    for (const auto& kv : memo_) items.push_back(&kv);
 
-    auto seg_less = [](const auto& a, const auto& b) {
+    auto seg_less = [](const auto* a, const auto* b) {
         return std::tuple<uint64_t, uint32_t, uint32_t, bool>(
-                    Interval::seg_id(a.first),
-                    Interval::beg(a.first),
-                    Interval::end(a.first),
-                    Interval::is_reverse(a.first)) <
+                    Interval::seg_id(a->first),
+                    Interval::beg(a->first),
+                    Interval::end(a->first),
+                    Interval::is_reverse(a->first)) <
                std::tuple<uint64_t, uint32_t, uint32_t, bool>(
-                    Interval::seg_id(b.first),
-                    Interval::beg(b.first),
-                    Interval::end(b.first),
-                    Interval::is_reverse(b.first));
+                    Interval::seg_id(b->first),
+                    Interval::beg(b->first),
+                    Interval::end(b->first),
+                    Interval::is_reverse(b->first));
     };
     std::sort(items.begin(), items.end(), seg_less);
 
@@ -359,9 +360,9 @@ bool Expander::save_map(const std::string& path) {
     Seg prev_s = 0;
     Seg prev_t = 0;
 
-    for (const auto& kv : items) {
-        const Seg        s   = kv.first;
-        const Expansion& exp = kv.second;
+    for (const auto* kv : items) {
+        const Seg        s   = kv->first;
+        const Expansion& exp = kv->second;
 
         const uint64_t sid = Interval::seg_id(s);
         const uint32_t sb  = Interval::beg(s);
@@ -406,7 +407,7 @@ bool Expander::save_map(const std::string& path) {
                     continue;
                 }
 
-                ofs << Interval::format(s_sub, names_) << '\t' << Interval::format(t_sub, names_) << '\n';
+                out.save(Interval::format(s_sub, names_) + '\t' + Interval::format(t_sub, names_) + '\n');
 
                 has_prev = true;
                 prev_s = s_sub;
@@ -416,9 +417,6 @@ bool Expander::save_map(const std::string& path) {
             used += take;
         }
     }
-
-    ofs.flush();
-    return static_cast<bool>(ofs);
 }
 
 } // namespace SegReplace

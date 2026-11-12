@@ -347,7 +347,7 @@ void GfaAugmenter::run_augment_pipeline_(const std::string& prefix) {
     build_rulemap_(groups);
 
     SegReplace::Expander expander = build_SegReplace_();
-    expander.save_map(prefix + ".augment.map");
+    expander.save_map(prefix + ".augment.map.gz", threads_);
     expand_and_rewire_edges_(expander);
     annotate_ref_nodes_(expander);
     connect_alt_nodes_(expander);
@@ -358,7 +358,7 @@ GfaAugmenter::Stats GfaAugmenter::augment(
     const std::string& file,
     const std::string& prefix
 ) {
-    log_stream() << "Adding VCF ALT alleles to the graph ...\n\n";
+    stage_stream() << "Adding VCF ALT alleles to the graph ...\n";
 
     Stats stats = read_vcfs_({file}, VcfSampleMode::Genotype);
     if (stats.records == 0) return stats;
@@ -371,10 +371,10 @@ GfaAugmenter::Stats GfaAugmenter::augment(
     run_augment_pipeline_(prefix);
     rename_alt_nodes_();
 
-    log_stream() << "Summarizing the added alleles ...\n";
+    stage_stream() << "Summarizing the added alleles ...\n";
     log_stream() << "  - ALT alleles added: " << stats.alleles << '\n';
     log_stream() << "  - VCF records used: " << stats.records << '\n';
-    log_stream() << "  - Nodes with ALT alleles: " << stats.split_segments << "\n\n";
+    log_stream() << "  - Nodes with ALT alleles: " << stats.split_segments << "\n";
 
     return stats;
 }

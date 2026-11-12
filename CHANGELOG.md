@@ -2,6 +2,18 @@
 
 Main work of this branch (v0.1.3 to v0.2): `collapse` gains CTG mode, which collapses the hap1/hap2 contigs of every sample into one graph. `msreads` then extracts the reads of the low-confidence and gap regions, the user co-assembles them, `msfix` brings the co-assemblies into the graph, and `gapfill` fills the contig gaps.
 
+## v0.2-r51 (male primary haplotypes and small-component placement by locus) (2026-11-11)
+
+### Changed
+
+- The GFA, `.map`, PAF and VCF files that liftasm names are written gzip-compressed (BGZF, with the `-t` threads), e.g. `out.iter3.collapse.gfa.gz`, `out.<sample>.reads.map.gz` and `out.primary.hap1.gapfill.bubbles.vcf.gz`, and the next commands read them; a file named with `-o` is written as named.
+
+### Fixed
+
+- `gapfill` primary: a male's chrX goes on hap1 and chrY on hap2, and the other components are balanced over the two haplotypes without them.
+- `gapfill` primary: a small component counts as already on a haplotype when a near copy is there or one contig there holds half of it, and on the other haplotype only when that haplotype's contig of the same component spans that place or holds half of it too.
+- `gapfill` primary: a male's chrX or chrY piece is a copy when its alignments together cover `--dedup_sim` of it; small pieces are compared with each placed piece in turn and left out only when those cover `--dedup_sim` of them.
+
 ## v0.2-r50 (allele-aware fills, trio unitig fills and scaffold view) (2026-11-10)
 
 ### Added

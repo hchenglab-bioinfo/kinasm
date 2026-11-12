@@ -166,7 +166,7 @@ bool sample_ids_intersect(const std::vector<uint32_t>& a, const std::vector<uint
 bool GfaGraph::input_node_names_need_namespace_(
     const std::vector<std::string>& filenames,
     const std::vector<uint32_t>& duplicate_groups
-) {
+) const {
     const bool grouped = !duplicate_groups.empty();
     std::unordered_map<std::string, uint32_t> first_file;
     std::unordered_set<std::string> grouped_names;
@@ -174,7 +174,7 @@ bool GfaGraph::input_node_names_need_namespace_(
 
     for (uint32_t file_id = 0; file_id < filenames.size(); ++file_id) {
         std::unordered_set<std::string> local_names;
-        GzChunkReader reader(filenames[file_id]);
+        GzChunkReader reader(filenames[file_id], threads_);
         std::string line;
         while (reader.readLine(line)) {
             if (line.empty() || line[0] != 'S') continue;
@@ -229,7 +229,7 @@ void GfaGraph::load_from_GFA(
 
     const bool namespace_all = filenames.size() > 1 && input_node_names_need_namespace_(filenames, duplicate_groups);
     if (namespace_all) {
-        warning_stream() << "  ! The same node names appear in several input " << (duplicate_groups.empty() ? "files" : "samples") << "; adding the sample name in front of every node name\n\n";
+        warning_stream() << "  ! The same node names appear in several input " << (duplicate_groups.empty() ? "files" : "samples") << "; adding the sample name in front of every node name\n";
     }
 
     // ------ Pass 1: register the node names of each file, and count the links ------
@@ -257,7 +257,7 @@ void GfaGraph::load_from_GFA(
 
         gfa_name_check::FileRenamePlan plan(/*max_log_examples=*/5, namespace_all ? namespace_name + "." : "", NodeId(node_total));
 
-        GzChunkReader zr(filename);
+        GzChunkReader zr(filename, threads_);
         std::string line;
         while (zr.readLine(line)) {
             if (line.empty()) continue;
@@ -342,7 +342,7 @@ struct GfaGraph::MissingNode {
 
 // Read one GFA file: workers parse batches of lines (queued with their text size), the main thread adds them in file order
 void GfaGraph::load_gfa_file_(const std::string& filename, const gfa_name_check::FileRenamePlan& plan, const std::string& sample_name, bool read_links) {
-    log_stream() << "Loading genome graph from " << filename << (sample_name.empty() ? std::string() : " (sample " + sample_name + ")") << " ...\n\n";
+    stage_stream() << "Loading genome graph from " << filename << (sample_name.empty() ? std::string() : " (sample " + sample_name + ")") << " ...\n";
 
     static constexpr size_t batch_bytes = 4u << 20;
     ThreadPool pool(threads_);
@@ -365,7 +365,7 @@ void GfaGraph::load_gfa_file_(const std::string& filename, const gfa_name_check:
     };
 
     // ------ Read the lines into batches of about 4 MB ------
-    GzChunkReader zr(filename);
+    GzChunkReader zr(filename, threads_);
     std::string line;
     uint64_t line_no = 0;
     while (zr.readLine(line)) {
@@ -791,7 +791,7 @@ void GfaGraph::print_graph_stats_() const {
     const double mean_degree = vertex_count() ? static_cast<double>(arcs_.size()) / vertex_count() : 0.0;
 
     const int label_width = 27, value_width = 12;
-    log_stream() << "Summarizing the graph ...\n";
+    stage_stream() << "Summarizing the graph ...\n";
     log_stream() << "  - " << std::left << std::setw(label_width) << "Nodes (S lines):" << std::right << std::setw(value_width) << node_count() << '\n';
     log_stream() << "  - " << std::left << std::setw(label_width) << "Links (L lines):" << std::right << std::setw(value_width) << count_links() << '\n';
     log_stream() << "  - " << std::left << std::setw(label_width) << "Paths (P lines):" << std::right << std::setw(value_width) << paths_.size() << '\n';
@@ -800,7 +800,7 @@ void GfaGraph::print_graph_stats_() const {
     log_stream() << "  - " << std::left << std::setw(label_width) << "Mean node length (bp):" << std::right << std::setw(value_width) << static_cast<uint64_t>(mean_length + 0.5) << '\n';
     log_stream() << "  - " << std::left << std::setw(label_width) << "Most links on one node end:" << std::right << std::setw(value_width) << max_degree << '\n';
     log_stream() << "  - " << std::left << std::setw(label_width) << "Mean links per node end:" << std::right << std::setw(value_width)
-                 << std::fixed << std::setprecision(3) << mean_degree << '\n' << "\n";
+                 << std::fixed << std::setprecision(3) << mean_degree << '\n';
 }
 
 
@@ -1021,7 +1021,7 @@ uint32_t GfaGraph::get_arc_ow(Vertex from, Vertex to) const {
 
 // Connected components of the nodes (union-find over the arcs)
 void GfaGraph::build_component_index(bool skip_complement) {
-    log_stream() << "Finding connected components ...\n";
+    stage_stream() << "Finding connected components ...\n";
 
     std::vector<uint32_t>().swap(node_components_);
     std::vector<uint32_t>().swap(component_sizes_);
@@ -1074,7 +1074,7 @@ void GfaGraph::build_component_index(bool skip_complement) {
         if (cid != UINT32_MAX) ++component_sizes_[cid];
     }
 
-    log_stream() << "  - Components: " << ncomp << "\n" << "\n";
+    log_stream() << "  - Components: " << ncomp << "\n";
 }
 
 // Component of a node; UINT32_MAX out of range or before build_component_index
@@ -1093,7 +1093,7 @@ uint32_t GfaGraph::component_size(uint32_t component) const {
 
 // Graph order of the vertices: strongly connected components (Tarjan), then a topological order of the condensed graph
 void GfaGraph::build_topo_index(bool skip_complement) {
-    log_stream() << "Sorting nodes in graph order ...\n";
+    stage_stream() << "Sorting nodes in graph order ...\n";
 
     const uint32_t V = static_cast<uint32_t>(vertex_count());
     topo_index_.clear();
@@ -1224,7 +1224,7 @@ void GfaGraph::build_topo_index(bool skip_complement) {
         topo_index_[v].in_cycle = (scc_size[c] > 1) || self_loop[v];
     }
 
-    log_stream() << "  - Ordered node groups (both strands, a loop counted as one): " << C << "\n\n";
+    log_stream() << "  - Ordered node groups (both strands, a loop counted as one): " << C << "\n";
 
     if (DEBUG_ENABLED) {
         std::vector<uint32_t> vertices;
@@ -1246,7 +1246,6 @@ void GfaGraph::build_topo_index(bool skip_complement) {
                 << " in_cycle=" << static_cast<int>(topo_index_[v].in_cycle)
                 << "\n";
         }
-        debug_stream() << "\n";
     }
 }
 
@@ -1276,7 +1275,7 @@ void GfaGraph::detect_complex_regions(
     uint32_t cx_min_branches,
     bool skip_complement
 ) {
-    log_stream() << "Finding complex graph regions ...\n";
+    stage_stream() << "Finding complex graph regions ...\n";
 
     if (nodes_.empty()) return;
 
@@ -1546,12 +1545,12 @@ void GfaGraph::detect_complex_regions(
     log_stream() << "  - Nodes linked to themselves: " << cycle_nodes << "\n";
     log_stream() << "  - Tangled regions: " << tangle_blocks << "\n";
     log_stream() << "  - Nodes in tangled regions: " << tangle_nodes << "\n";
-    log_stream() << "  - Complex nodes: " << total << "\n\n";
+    log_stream() << "  - Complex nodes: " << total << "\n";
 }
 
 // Mark the given live nodes complex
 void GfaGraph::mark_nodes_complex(const std::vector<NodeId>& nodes) {
-    log_stream() << "Marking nodes as complex ...\n";
+    stage_stream() << "Marking nodes as complex ...\n";
 
     size_t marked = 0;
     for (NodeId node : nodes) {
@@ -1560,7 +1559,7 @@ void GfaGraph::mark_nodes_complex(const std::vector<NodeId>& nodes) {
         ++marked;
     }
 
-    log_stream() << "  - Nodes marked as complex: " << marked << "\n\n";
+    log_stream() << "  - Nodes marked as complex: " << marked << "\n";
 }
 
 
@@ -1712,7 +1711,7 @@ void GfaGraph::save_to_disk(
     bool write_seq,
     const std::string& command_line
 ) const {
-    SAVE saver(filename);
+    SAVE saver(filename, threads_);
     saver.save(graph_header_(command_line));
     for (const GfaNode& node : nodes_) {
         if (!node.deleted) write_node_line_(saver, node, write_seq);

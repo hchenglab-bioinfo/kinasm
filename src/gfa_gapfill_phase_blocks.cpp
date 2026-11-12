@@ -7,22 +7,8 @@
 
 #include <algorithm>
 #include <numeric>
-#include <span>
 #include <tuple>
 #include <unordered_map>
-
-// A hap1 and a hap2 chain of the primary and their anchors: nodes the sample walks twice in the component, once on each chain, in one direction and order
-struct GfaGapfill::PhasePair {
-    std::array<const Chain*, 2> chains;
-    std::vector<std::array<uint32_t, 2>> anchors;  // vertex index of each anchor on hap1 and hap2
-    std::vector<std::array<uint64_t, 2>> ends;     // chain bp at the end of each anchor node on hap1 and hap2
-
-    // The vertices of a haplotype's chain between anchors k and k + 1
-    std::span<const Vertex> side(uint8_t hap, uint32_t k) const {
-        const std::vector<Vertex>& walk = chains[hap]->vertices;
-        return {walk.data() + anchors[k][hap] + 1, walk.data() + anchors[k + 1][hap]};
-    }
-};
 
 // An anchor interval whose two sides spell different sequences
 struct GfaGapfill::PhaseSite {
@@ -48,10 +34,11 @@ struct GfaGapfill::PhaseSwap {
     uint64_t swapped_bp{0};  // hap1 bp swapped
 };
 
-// Join the primary's unitig phase blocks in each large component through the other samples' unitigs, swapping stretches between its hap1 and hap2 chains; not for --part_phase samples
+// Join the primary's unitig phase blocks in each large component through the other samples' unitigs, swapping stretches between its hap1 and hap2 chains; not for --part_phase samples or a male's chrX or chrY
 void GfaGapfill::join_primary_phase_blocks_(
     std::map<uint32_t, ChainRefs>& components,
     std::unordered_map<const Chain*, uint64_t>& chain_lengths,
+    const std::unordered_map<uint32_t, uint8_t>& component_sexchr,
     std::deque<Chain>& rebuilt_chains
 ) const {
     // ------------------------------------------------ Large components: the chains to pair, all the primary's chains, the voters ------------------------------------------------
@@ -67,13 +54,13 @@ void GfaGapfill::join_primary_phase_blocks_(
                 if (chain_lengths.at(chain) >= params_.min_contig) chains[hap].push_back(chain);
             }
         }
-        if (std::max(bp[0], bp[1]) <= params_.dedup_len || chains[0].empty() || chains[1].empty() || part_phase_.count(chains[0].front()->sample)) continue;
+        if (std::max(bp[0], bp[1]) <= params_.dedup_len || chains[0].empty() || chains[1].empty() || part_phase_.count(chains[0].front()->sample) || component_sexchr.contains(id)) continue;
         index_of.emplace(id, ids.size());
         ids.push_back(id);
         large.push_back(std::move(chains));
     }
     if (ids.empty()) return;
-    log_stream() << "Joining the primary's phase blocks through other samples' unitigs (--utg_votes " << params_.utg_votes << ") ...\n";
+    stage_stream() << "Joining the primary's phase blocks through other samples' unitigs (--utg_votes " << params_.utg_votes << ") ...\n";
     std::vector<std::vector<const Chain*>> all_chains(ids.size());
     for (const auto& [sample, haps] : sample_chains_) {
         for (const std::vector<Chain>& hap_chains : haps) {
@@ -131,7 +118,68 @@ void GfaGapfill::join_primary_phase_blocks_(
         return format_decimal(ng50_(std::move(spans), total) / 1e6, 2);
     };
     log_stream() << "  - Phase blocks: " << own_block_bp.size() << " -> " << phase_block_bp.size() << " (N50 " << n50(own_block_bp) << " -> " << n50(phase_block_bp) << " Mb)\n";
-    log_stream() << "  - Stretches swapped between hap1 and hap2: " << stretches << " (" << format_decimal(swapped_bp / 1e6, 2) << " Mb)\n\n";
+    log_stream() << "  - Stretches swapped between hap1 and hap2: " << stretches << " (" << format_decimal(swapped_bp / 1e6, 2) << " Mb)\n";
+}
+
+// The anchor pairs of a component's hap1 and hap2 chains: nodes the sample walks twice in the component (occurrences), once on each chain, in one direction and order
+std::vector<GfaGapfill::PhasePair> GfaGapfill::pair_chains_(
+    const ChainRefs& chains,
+    const std::unordered_map<NodeId, uint32_t>& occurrences
+) const {
+    // ------------------------------------------------ Chain bp where each vertex starts ------------------------------------------------
+    std::array<std::vector<std::vector<uint64_t>>, 2> vertex_bp;
+    for (uint8_t hap = 0; hap < 2; ++hap) {
+        for (const Chain* chain : chains[hap]) {
+            std::vector<uint64_t>& vertices = vertex_bp[hap].emplace_back(1, 0);
+            for (Vertex vertex : chain->vertices) vertices.push_back(vertices.back() + nodes_[vertex.node()].length);
+        }
+    }
+
+    // ------------------------------------------------ Pair each hap1 chain with the hap2 chains sharing anchors ------------------------------------------------
+    std::unordered_map<NodeId, std::pair<uint32_t, uint32_t>> on_hap2;
+    for (uint32_t c = 0; c < chains[1].size(); ++c) {
+        const std::vector<Vertex>& vertices = chains[1][c]->vertices;
+        for (uint32_t i = 0; i < vertices.size(); ++i) {
+            if (occurrences.at(vertices[i].node()) == 2) on_hap2.emplace(vertices[i].node(), std::make_pair(c, i));
+        }
+    }
+    std::vector<PhasePair> pairs;
+    for (uint32_t a = 0; a < chains[0].size(); ++a) {
+        std::map<uint32_t, std::vector<std::pair<uint32_t, uint32_t>>> shared;
+        const std::vector<Vertex>& vertices = chains[0][a]->vertices;
+        for (uint32_t i = 0; i < vertices.size(); ++i) {
+            const auto found = on_hap2.find(vertices[i].node());
+            if (found == on_hap2.end()) continue;
+            const auto [b, j] = found->second;
+            if (chains[1][b]->vertices[j] == vertices[i]) shared[b].emplace_back(i, j);
+        }
+        for (const auto& [b, indices] : shared) {
+            const std::vector<std::pair<uint32_t, uint32_t>> anchors = find_rising_pairs(indices);
+            if (anchors.size() < 2) continue;
+            PhasePair& pair = pairs.emplace_back();
+            pair.chains = {chains[0][a], chains[1][b]};
+            pair.lengths = {vertex_bp[0][a].back(), vertex_bp[1][b].back()};
+            for (const auto& [i, j] : anchors) {
+                pair.anchors.push_back({i, j});
+                pair.ends.push_back({vertex_bp[0][a][i + 1], vertex_bp[1][b][j + 1]});
+            }
+        }
+    }
+    return pairs;
+}
+
+// Whether one pair's chain on the other haplotype spans the locus [begin, end) of the holder: on each side, an anchor beyond the locus or the chain running past its outermost anchor at least as far as the locus does
+bool GfaGapfill::span_locus_(const std::vector<PhasePair>& pairs, const Chain* holder, uint8_t holder_hap, uint64_t begin, uint64_t end) const {
+    const uint8_t other_hap = 1 - holder_hap;
+    for (const PhasePair& pair : pairs) {
+        if (pair.chains[holder_hap] != holder) continue;
+        const auto anchor_begin = [&](size_t k, uint8_t hap) { return pair.ends[k][hap] - nodes_[pair.chains[hap]->vertices[pair.anchors[k][hap]].node()].length; };
+        const uint64_t first = anchor_begin(0, holder_hap), last = pair.ends.back()[holder_hap];
+        const bool left = pair.ends.front()[holder_hap] <= begin || anchor_begin(0, other_hap) >= first - std::min(begin, first);
+        const bool right = anchor_begin(pair.anchors.size() - 1, holder_hap) >= end || pair.lengths[other_hap] - pair.ends.back()[other_hap] >= std::max(end, last) - last;
+        if (left && right) return true;
+    }
+    return false;
 }
 
 // The anchor pairs of a component's hap1 and hap2 chains, and the sites between their anchors, in runs between obstacles and in own blocks of the sample's unitigs
@@ -147,21 +195,18 @@ GfaGapfill::PhaseSites GfaGapfill::find_phase_sites_(
         for (Vertex vertex : chain->vertices) ++occurrences[vertex.node()];
     }
 
-    // ------------------------------------------------ Chain bp where each vertex and each part starts ------------------------------------------------
-    std::array<std::vector<std::vector<uint64_t>>, 2> vertex_bp, part_bp;
+    // ------------------------------------------------ Chain bp where each part starts ------------------------------------------------
+    std::unordered_map<const Chain*, std::vector<uint64_t>> part_bp;
     for (uint8_t hap = 0; hap < 2; ++hap) {
         for (const Chain* chain : chains[hap]) {
-            std::vector<uint64_t>& vertices = vertex_bp[hap].emplace_back(1, 0);
-            for (Vertex vertex : chain->vertices) vertices.push_back(vertices.back() + nodes_[vertex.node()].length);
-            std::vector<uint64_t>& parts = part_bp[hap].emplace_back(1, 0);
+            std::vector<uint64_t>& parts = part_bp.emplace(chain, std::vector<uint64_t>(1, 0)).first->second;
             for (const Chain::Part& part : chain->parts) parts.push_back(parts.back() + part.end - part.begin);
         }
     }
 
     // The sample's unitig holding chain bp [begin, end) (empty: the bases on both sides); NO_UTG on a fill or over two parts
-    const auto find_chain_utg = [&](uint8_t hap, uint32_t c, uint64_t begin, uint64_t end) {
-        const Chain& chain = *chains[hap][c];
-        const std::vector<uint64_t>& starts = part_bp[hap][c];
+    const auto find_chain_utg = [&](const Chain& chain, uint64_t begin, uint64_t end) {
+        const std::vector<uint64_t>& starts = part_bp.at(&chain);
         const bool empty = begin == end;
         const size_t k = std::upper_bound(starts.begin(), starts.end(), begin - empty) - starts.begin() - 1;
         const Chain::Part& part = chain.parts[k];
@@ -169,74 +214,46 @@ GfaGapfill::PhaseSites GfaGapfill::find_phase_sites_(
         return find_fragment_utg_(part.fragment, part.begin + begin - starts[k], part.begin + end - starts[k]);
     };
 
-    // ------------------------------------------------ Pair each hap1 chain with the hap2 chains sharing anchors ------------------------------------------------
-    std::unordered_map<NodeId, std::pair<uint32_t, uint32_t>> on_hap2;
-    for (uint32_t c = 0; c < chains[1].size(); ++c) {
-        const std::vector<Vertex>& vertices = chains[1][c]->vertices;
-        for (uint32_t i = 0; i < vertices.size(); ++i) {
-            if (occurrences.at(vertices[i].node()) == 2) on_hap2.emplace(vertices[i].node(), std::make_pair(c, i));
-        }
-    }
+    // ------------------------------------------------ Sites between the anchors of each pair; obstacles end a run ------------------------------------------------
     uint32_t run = 0;
     std::array<uint32_t, 2> last_utg{NO_UTG, NO_UTG};
-    for (uint32_t a = 0; a < chains[0].size(); ++a) {
-        std::map<uint32_t, std::vector<std::pair<uint32_t, uint32_t>>> shared;
-        const std::vector<Vertex>& vertices = chains[0][a]->vertices;
-        for (uint32_t i = 0; i < vertices.size(); ++i) {
-            const auto found = on_hap2.find(vertices[i].node());
-            if (found == on_hap2.end()) continue;
-            const auto [b, j] = found->second;
-            if (chains[1][b]->vertices[j] == vertices[i]) shared[b].emplace_back(i, j);
-        }
-        for (const auto& [b, indices] : shared) {
-            const std::vector<std::pair<uint32_t, uint32_t>> anchors = find_rising_pairs(indices);
-            if (anchors.size() < 2) continue;
-            PhasePair& pair = pairs.emplace_back();
-            pair.chains = {chains[0][a], chains[1][b]};
-            for (const auto& [i, j] : anchors) {
-                pair.anchors.push_back({i, j});
-                pair.ends.push_back({vertex_bp[0][a][i + 1], vertex_bp[1][b][j + 1]});
+    for (PhasePair& pair : pair_chains_(chains, occurrences)) {
+        const size_t pair_sites = sites.size();
+        ++run;
+        for (uint32_t k = 0; k + 1 < pair.anchors.size(); ++k) {
+            const std::array<std::span<const Vertex>, 2> sides{pair.side(0, k), pair.side(1, k)};
+            uint64_t begin[2], end[2];
+            for (uint8_t hap = 0; hap < 2; ++hap) {
+                begin[hap] = pair.ends[k][hap];
+                end[hap] = pair.ends[k + 1][hap] - nodes_[pair.chains[hap]->vertices[pair.anchors[k + 1][hap]].node()].length;
             }
-
-            // ------------------------------------------------ Sites between the anchors; obstacles end a run ------------------------------------------------
-            const size_t pair_sites = sites.size();
-            const std::array<uint32_t, 2> c{a, b};
-            ++run;
-            for (uint32_t k = 0; k + 1 < anchors.size(); ++k) {
-                const std::array<std::span<const Vertex>, 2> sides{pair.side(0, k), pair.side(1, k)};
-                uint64_t begin[2], end[2];
-                for (uint8_t hap = 0; hap < 2; ++hap) {
-                    begin[hap] = pair.ends[k][hap];
-                    end[hap] = vertex_bp[hap][c[hap]][pair.anchors[k + 1][hap]];
-                }
-                if (std::equal(sides[0].begin(), sides[0].end(), sides[1].begin(), sides[1].end())) continue;
-                bool obstacle = false;
-                for (const std::span<const Vertex>& side : sides) {
-                    for (Vertex vertex : side) obstacle |= occurrences.at(vertex.node()) > 1;
-                }
-                if (!obstacle && end[0] - begin[0] == end[1] - begin[1]) {
-                    std::array<std::string, 2> spelled;
-                    for (uint8_t hap = 0; hap < 2; ++hap) spelled[hap] = get_path_sequence(std::vector<Vertex>(sides[hap].begin(), sides[hap].end()));
-                    if (spelled[0] == spelled[1] && spelled[0] != "*") continue;
-                    obstacle = spelled[0] == "*" || spelled[1] == "*";
-                }
-                std::array<uint32_t, 2> utg{NO_UTG, NO_UTG};
-                if (!obstacle) {
-                    for (uint8_t hap = 0; hap < 2; ++hap) utg[hap] = find_chain_utg(hap, c[hap], begin[hap], end[hap]);
-                    obstacle = utg[0] == NO_UTG && utg[1] == NO_UTG;
-                }
-                if (obstacle) {
-                    ++run;
-                    continue;
-                }
-                const bool linked = !sites.empty() && sites.back().run == run &&
-                    ((utg[0] != NO_UTG && utg[0] == last_utg[0]) || (utg[1] != NO_UTG && utg[1] == last_utg[1]));
-                if (!linked) own_block_starts.push_back(static_cast<uint32_t>(sites.size()));
-                sites.push_back({static_cast<uint32_t>(pairs.size() - 1), k, {begin[0], begin[1]}, {end[0], end[1]}, run, static_cast<uint32_t>(own_block_starts.size() - 1)});
-                last_utg = utg;
+            if (std::equal(sides[0].begin(), sides[0].end(), sides[1].begin(), sides[1].end())) continue;
+            bool obstacle = false;
+            for (const std::span<const Vertex>& side : sides) {
+                for (Vertex vertex : side) obstacle |= occurrences.at(vertex.node()) > 1;
             }
-            if (sites.size() == pair_sites) pairs.pop_back();
+            if (!obstacle && end[0] - begin[0] == end[1] - begin[1]) {
+                std::array<std::string, 2> spelled;
+                for (uint8_t hap = 0; hap < 2; ++hap) spelled[hap] = get_path_sequence(std::vector<Vertex>(sides[hap].begin(), sides[hap].end()));
+                if (spelled[0] == spelled[1] && spelled[0] != "*") continue;
+                obstacle = spelled[0] == "*" || spelled[1] == "*";
+            }
+            std::array<uint32_t, 2> utg{NO_UTG, NO_UTG};
+            if (!obstacle) {
+                for (uint8_t hap = 0; hap < 2; ++hap) utg[hap] = find_chain_utg(*pair.chains[hap], begin[hap], end[hap]);
+                obstacle = utg[0] == NO_UTG && utg[1] == NO_UTG;
+            }
+            if (obstacle) {
+                ++run;
+                continue;
+            }
+            const bool linked = !sites.empty() && sites.back().run == run &&
+                ((utg[0] != NO_UTG && utg[0] == last_utg[0]) || (utg[1] != NO_UTG && utg[1] == last_utg[1]));
+            if (!linked) own_block_starts.push_back(static_cast<uint32_t>(sites.size()));
+            sites.push_back({static_cast<uint32_t>(pairs.size()), k, {begin[0], begin[1]}, {end[0], end[1]}, run, static_cast<uint32_t>(own_block_starts.size() - 1)});
+            last_utg = utg;
         }
+        if (sites.size() > pair_sites) pairs.push_back(std::move(pair));
     }
     own_block_starts.push_back(static_cast<uint32_t>(sites.size()));
     return phase_sites;

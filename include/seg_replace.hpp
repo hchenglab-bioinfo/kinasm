@@ -23,6 +23,7 @@
 #include <unordered_set>
 
 #include "logger.hpp"
+#include "save.hpp"
 
 namespace SegReplace {
 
@@ -92,7 +93,7 @@ public:
 
     uint64_t filter_nonmonotonic_index();
 
-    bool save_map(const std::string& path);
+    void save_map(const std::string& path, uint32_t threads);
 
 private:
     const RuleMap* rules_;

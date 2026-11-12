@@ -251,7 +251,7 @@ void GfaCollapser::normalize_homopolymer_bubbles(
     const std::vector<GfaBubble::Bubble>& bubbles,
     uint32_t max_path_len
 ) {
-    log_stream() << "Evening out tandem repeat lengths in bubbles (--repeat_norm_len) ...\n";
+    stage_stream() << "Evening out tandem repeat lengths in bubbles (--repeat_norm_len) ...\n";
 
     struct Branch {
         Vertex vertex{Vertex::none()};
@@ -762,10 +762,6 @@ void GfaCollapser::normalize_homopolymer_bubbles(
                     }
                 }
             }
-
-            if (DEBUG_ENABLED) {
-                debug_stream() << "\n";
-            }
         }
 
         if (changed_this_bubble) {
@@ -779,7 +775,7 @@ void GfaCollapser::normalize_homopolymer_bubbles(
 
     log_stream() << "  - Bubbles evened out: " << normalized_bubbles << "\n";
     log_stream() << "  - Nodes extended: " << extended_nodes << "\n";
-    log_stream() << "  - Sequence added: " << added_bp << " bp\n\n";
+    log_stream() << "  - Sequence added: " << added_bp << " bp\n";
 }
 
 
@@ -840,7 +836,7 @@ bool GfaCollapser::try_build_chain_(
 }
 
 void GfaCollapser::merge_linear_chains() {
-    log_stream() << "Merging unbranched chains of nodes ...\n";
+    stage_stream() << "Merging unbranched chains of nodes ...\n";
 
     bool has_overlap = false;
     for (const auto& a : arcs_) {
@@ -852,7 +848,7 @@ void GfaCollapser::merge_linear_chains() {
     }
 
     if (has_overlap) {
-        warning_stream() << "  ! Links still have overlaps; nodes are not merged\n\n";
+        warning_stream() << "  ! Links still have overlaps; nodes are not merged\n";
         return;
     }
 
@@ -1069,7 +1065,7 @@ void GfaCollapser::merge_linear_chains() {
     }
 
     rebuild_after_edits_();
-    log_stream() << "  - Nodes merged: " << nodes_merged_num << "\n" << "\n";
+    log_stream() << "  - Nodes merged: " << nodes_merged_num << "\n";
 }
 
 
@@ -1534,8 +1530,6 @@ std::vector<GfaCollapser::BubbleAlignment> GfaCollapser::align_paths_(
         if (DEBUG_ENABLED) {
             const std::string path_a_name = path_pair_split::join_path_names(pathA, name_of);
             const std::string path_b_name = path_pair_split::join_path_names(pathB, name_of);
-
-            debug_stream() << "\n";
             debug_stream() << "Tasks=" << tasks.size() << "\n";
             debug_stream() << "  - ref: " << path_a_name << "\n";
             debug_stream() << "  - qry: " << path_b_name << "\n";
@@ -1889,11 +1883,12 @@ void GfaCollapser::reset_collapse_cuts_() {
     }
 }
 
+// Align the bubbles and homologous path sets group by group, the longest groups first, kept in group order
 void GfaCollapser::homologous_align_(
     const std::vector<GfaBubble::Bubble>& bubbles,
     const std::vector<GfaBubble::HomologousPath>& homologous_paths
 ) {
-    log_stream() << "Aligning the paths of bubbles and homologous path sets ...\n";
+    stage_stream() << "Aligning the paths of bubbles and homologous path sets ...\n";
 
     const std::vector<AlignmentCandidate_> candidates = build_alignment_candidates_(bubbles, homologous_paths);
     const std::vector<std::vector<size_t>> groups = group_alignment_candidates_(candidates);
@@ -1901,10 +1896,19 @@ void GfaCollapser::homologous_align_(
     log_stream() << "  - Bubbles and homologous path sets to align: " << candidates.size() << "\n";
     log_stream() << "  - Groups of these that share nodes: " << groups.size() << "\n";
 
+    std::vector<uint64_t> group_bp(groups.size(), 0);
+    for (size_t g = 0; g < groups.size(); ++g) {
+        for (size_t candidate : groups[g]) group_bp[g] += candidates[candidate].priority;
+    }
+    std::vector<size_t> order(groups.size());
+    std::iota(order.begin(), order.end(), 0);
+    std::sort(order.begin(), order.end(), [&](size_t a, size_t b) { return group_bp[a] != group_bp[b] ? group_bp[a] > group_bp[b] : a < b; });
+
     ThreadPool pool(alignment_options_.align.threads);
     ProgressTracker progress(candidates.size());
     std::vector<std::vector<BubbleAlignment>> group_alignments(groups.size());
-    pool.parallel_for(groups.size(), [this, &groups, &candidates, &bubbles, &homologous_paths, &progress, &group_alignments](size_t group_id) {
+    pool.parallel_for(order.size(), [this, &order, &groups, &candidates, &bubbles, &homologous_paths, &progress, &group_alignments](size_t k) {
+        const size_t group_id = order[k];
         group_alignments[group_id] = align_candidate_group_(
             groups[group_id], candidates, bubbles, homologous_paths
         );
@@ -1922,7 +1926,7 @@ void GfaCollapser::homologous_align_(
     progress.finish();
     pool.stop();
 
-    log_stream() << "  - Alignments (including those of link overlaps): " << bubble_aligns_.size() << "\n\n";
+    log_stream() << "  - Alignments (including those of link overlaps): " << bubble_aligns_.size() << "\n";
 }
 
 void GfaCollapser::collapse_homologous_seq(
@@ -1930,7 +1934,7 @@ void GfaCollapser::collapse_homologous_seq(
     const std::vector<GfaBubble::HomologousPath>& homologous_paths, 
     const std::string& prefix
 ) {
-    log_stream() << "Collapsing bubbles, homologous paths and link overlaps ...\n" << "\n";
+    stage_stream() << "Collapsing bubbles, homologous paths and link overlaps ...\n";
 
     bubble_aligns_.clear();
     cuts_.clear();
@@ -1943,7 +1947,7 @@ void GfaCollapser::collapse_homologous_seq(
     homologous_align_(bubbles, homologous_paths);
     dedup_aligns_(homologous_align_begin);
 
-    log_stream() << "Planning how aligned sequence is merged ...\n\n";
+    stage_stream() << "Planning how aligned sequence is merged ...\n";
     reset_collapse_cuts_();
     const auto align_groups = build_align_groups_();
     build_propagate_prune_cuts_(align_groups);
@@ -1952,7 +1956,7 @@ void GfaCollapser::collapse_homologous_seq(
 
     SegReplace::Expander ex = build_SegReplace_();
     GfaPathCycleGuard(*this).filter_rules(paths_, ex);
-    ex.save_map(prefix + ".collapse.map");
+    ex.save_map(prefix + ".collapse.map.gz", threads_);
     expand_and_rewire_edges_(ex);
     rewrite_paths_(ex);
     remove_unused_nodes_();
@@ -1968,7 +1972,7 @@ GfaPathCycleGuard::GfaPathCycleGuard(GfaCollapser& graph)
 
 // Undoes the merges that would make a path walk a node twice, round by round until none does
 void GfaPathCycleGuard::filter_rules(const std::vector<GfaPath>& source_paths, SegReplace::Expander& expander) const {
-    log_stream() << "Checking paths for loops caused by merges ...\n";
+    stage_stream() << "Checking paths for loops caused by merges ...\n";
     std::vector<const GfaPath*> paths;
     paths.reserve(source_paths.size());
     for (const GfaPath& path : source_paths) {
@@ -1979,7 +1983,7 @@ void GfaPathCycleGuard::filter_rules(const std::vector<GfaPath>& source_paths, S
         for (SegReplace::Seg rule : bad) expander.remove_from_index_by_key(rule);
         undone += bad.size();
     }
-    log_stream() << "  - Merges undone: " << undone << "\n\n";
+    log_stream() << "  - Merges undone: " << undone << "\n";
 }
 
 std::unordered_set<SegReplace::Seg, SegReplace::U128Hash, SegReplace::U128Eq> GfaPathCycleGuard::find_bad_rules_(

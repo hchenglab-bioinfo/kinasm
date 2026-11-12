@@ -266,7 +266,7 @@ void Index::build(const ResSitOpts& params)
 {
     clear();
 
-    log_stream() << "Finding restriction sites in " << params.genome_file << " ...\n";
+    stage_stream() << "Finding restriction sites in " << params.genome_file << " ...\n";
 
     if (params.enzymes.empty()) {
         error_stream() << "No enzyme site given (-e/--enzyme)" << std::endl;
@@ -329,7 +329,7 @@ void Index::build(const ResSitOpts& params)
     log_stream() << "  - Chromosomes: " << chrom_order_.size() << "\n";
     log_stream() << "  - Enzymes: " << enzymes_.size() << "\n";
     log_stream() << "  - Chromosomes with sites: " << chrom_with_sites << "\n";
-    log_stream() << "  - Unique cut positions: " << total_sites << "\n\n";
+    log_stream() << "  - Unique cut positions: " << total_sites << "\n";
 }
 
 size_t Index::n_chrom() const {

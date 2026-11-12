@@ -463,7 +463,7 @@ void MinimizerIndex::sort_seeds_by_qry(std::vector<MM128>& seeds) const {
 
 void MinimizerIndex::count_depth(const std::vector<std::string>& reads)
 {
-    log_stream() << "Counting k-mer depth from reads ...\n";
+    stage_stream() << "Counting k-mer depth from reads ...\n";
 
     if (ht_.empty() || keys_.empty()) { depths_.clear(); return; }
 
@@ -1150,7 +1150,6 @@ void MinimizerIndex::print_seeds(
         char strand = dir ? '-' : '+';
         debug_stream() << contig_name << "\t" << read_name << "\t" << r_off << "\t" << q_off << "\t" << strand << "\n";
     }
-    debug_stream() << "\n\n";
 }
 
 void MinimizerIndex::print_chains(
@@ -1210,11 +1209,7 @@ void MinimizerIndex::print_chains(
                 << "(" << r_gap << "," << q_gap << "," << gap_diff << ")"
                 << '\n';
         }
-
-        debug_stream() << '\n';
     }
-
-    debug_stream() << "\n\n";
 }
 
 void MinimizerIndex::print_anchors(
@@ -1251,17 +1246,14 @@ void MinimizerIndex::print_anchors(
             std::string ref_range   = "ref: [" + std::to_string(r_beg) + ", " + std::to_string(r_end) + ")";
             std::string qry_range   = "qry: [" + std::to_string(q_beg) + ", " + std::to_string(q_end) + ")";
 
-            debug_stream() << "  - " << score_info << std::endl;
-            debug_stream() << "  - " << strand_info << std::endl;
-            debug_stream() << "  - " << seed_info << std::endl;
-            debug_stream() << "  - " << length_info << std::endl;
-            debug_stream() << "  - " << ref_range << std::endl;
-            debug_stream() << "  - " << qry_range << std::endl << std::endl;
+            debug_stream() << "  - " << score_info << '\n';
+            debug_stream() << "  - " << strand_info << '\n';
+            debug_stream() << "  - " << seed_info << '\n';
+            debug_stream() << "  - " << length_info << '\n';
+            debug_stream() << "  - " << ref_range << '\n';
+            debug_stream() << "  - " << qry_range << '\n';
         }
-        debug_stream() << "\n";
     }
-
-    debug_stream() << "\n\n";
 }
 
 void MinimizerIndex::print_index_stats() const {
@@ -1286,7 +1278,7 @@ void MinimizerIndex::print_index_stats() const {
     const int label_width = 25, value_width = 12;
 
     // Minimizer Index stats
-    log_stream() << std::left << std::setw(label_width) << "Summarizing the minimizer index ..." << '\n';
+    stage_stream() << std::left << std::setw(label_width) << "Summarizing the minimizer index ..." << '\n';
     log_stream() << "  - " << std::left << std::setw(label_width) << "k-mer size:" << std::right << std::setw(value_width) << chainOpts_.k << '\n';
     log_stream() << "  - " << std::left << std::setw(label_width) << "Window size:" << std::right << std::setw(value_width) << chainOpts_.w << '\n';
     log_stream() << "  - " << std::left << std::setw(label_width) << "Sequences:" << std::right << std::setw(value_width) << n_seqs << '\n';
@@ -1300,7 +1292,6 @@ void MinimizerIndex::print_index_stats() const {
         log_stream() << "  - " << std::left << std::setw(label_width) << "Repeat fraction ignored:" << std::right << std::setw(value_width) << std::setprecision(4) << chainOpts_.mid_occ_frac << '\n';
         log_stream() << "  - " << std::left << std::setw(label_width) << "Max occurrences used:" << std::right << std::setw(value_width) << chainOpts_.mid_occ << '\n';
     }
-    std::cerr << '\n';
 }
 
 

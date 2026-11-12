@@ -299,7 +299,7 @@ static void validate_and_print(int argc, char** argv, AppConfig& cfg) {
             ensure(
                 std::any_of(cfg.msreads.map_files.begin(), cfg.msreads.map_files.end(), MsReadsOpts::is_reads_map) &&
                     !std::all_of(cfg.msreads.map_files.begin(), cfg.msreads.map_files.end(), MsReadsOpts::is_reads_map),
-                "-m/--map needs the collapse coordinate maps and the <prefix>.<sample>.reads.map files"
+                "-m/--map needs the collapse coordinate maps and the <prefix>.<sample>.reads.map.gz files"
             );
             ensure(
                 !cfg.msreads.prefix.empty(),
@@ -996,9 +996,9 @@ static void validate_and_print(int argc, char** argv, AppConfig& cfg) {
     }
 }
 
-void help(char** argv, bool advanced) {
-    HelpPrinter hp;
-    std::cerr
+void help(std::ostream& out, char** argv, bool advanced) {
+    HelpPrinter hp(out);
+    out
         << "Usage: " << argv[0] << " <subcommand> [options]\n\n"
         << program::description << "\n"
         << "Typical run: collapse -> msreads -> (co-assemble the listed reads) -> msfix -> gapfill\n\n"
@@ -1006,7 +1006,7 @@ void help(char** argv, bool advanced) {
         << "Date:    " << program::build_date << "\n";
 
     if (advanced) {
-        std::cerr << "Note:    " << program::version_note << "\n";
+        out << "Note:    " << program::version_note << "\n";
     }
 
     hp.blank();
@@ -1068,10 +1068,10 @@ static void help_lift_options_(HelpPrinter& hp, const LiftOpts& defaults, bool a
     hp.line("--lift_max_steps", "INT", "look up at most INT intervals in one search, a cap for repeats [" + std::to_string(defaults.max_steps) + "]");
 }
 
-void help_collapse(char** argv, bool advanced) {
-    HelpPrinter hp;
+void help_collapse(std::ostream& out, char** argv, bool advanced) {
+    HelpPrinter hp(out);
 
-    std::cerr
+    out
         << "Usage: " << argv[0] << " collapse -i FILE [options]\n\n"
         << "Merge the input GFAs into one graph, where the sequence they share becomes shared nodes\n";
 
@@ -1082,10 +1082,10 @@ void help_collapse(char** argv, bool advanced) {
     hp.note(" * UTG mode: sample  utg");
     hp.note(" * CTG mode: sample  utg  ctg1  ctg2  [vcf]");
     hp.line("-p, --prefix", "STR", "output prefix [" + CollapseOpts().prefix + "]");
-    hp.note(" * <prefix>.iterN.collapse.{gfa,noseq.gfa,map}");
-    hp.note(" * CTG: also <prefix>.<sample>.collapse.{gfa,noseq.gfa,map}");
-    hp.note(" * CTG: <prefix>.<sample>.reads.map: the sample's reads on its contigs and unitigs");
-    hp.note(" * CTG: *.paf, *.all.paf: the kept and all contig alignments");
+    hp.note(" * <prefix>.iterN.collapse.{gfa,noseq.gfa,map}.gz");
+    hp.note(" * CTG: also <prefix>.<sample>.collapse.{gfa,noseq.gfa,map}.gz");
+    hp.note(" * CTG: <prefix>.<sample>.reads.map.gz: the sample's reads on its contigs and unitigs");
+    hp.note(" * CTG: *.paf.gz, *.all.paf.gz: the kept and all contig alignments");
     hp.line("--resume", "", "continue a stopped run from the step it stopped in");
 
     hp.blank();
@@ -1185,7 +1185,7 @@ void help_collapse(char** argv, bool advanced) {
 }
 
 AppConfig main_collapse(int argc, char** argv) {
-    if (argc < 3) { help_collapse(argv); std::exit(1); }
+    if (argc < 3) { help_collapse(diagnostic_stream(), argv); std::exit(1); }
 
     AppConfig cfg;
     cfg.mode = ToolMode::collapse;
@@ -1509,15 +1509,15 @@ AppConfig main_collapse(int argc, char** argv) {
                 break;
             }
             case 'h': {
-                help_collapse(argv);
+                help_collapse(output_stream(), argv);
                 std::exit(0);
             }
             case 'H': {
-                help_collapse(argv, true);
+                help_collapse(output_stream(), argv, true);
                 std::exit(0);
             }
             default: {
-                help_collapse(argv);
+                help_collapse(diagnostic_stream(), argv);
                 std::exit(1);
             }
         }
@@ -1534,9 +1534,9 @@ AppConfig main_collapse(int argc, char** argv) {
     return cfg;
 }
 
-void help_msreads(char** argv, bool advanced) {
-    HelpPrinter hp;
-    std::cerr
+void help_msreads(std::ostream& out, char** argv, bool advanced) {
+    HelpPrinter hp(out);
+    out
         << "Usage: " << argv[0] << " msreads -g FILE -i FILE -m FILE ... [options]\n\n"
         << "Find the low-confidence and gap regions and list every sample's reads of them for co-assembly\n";
 
@@ -1545,7 +1545,7 @@ void help_msreads(char** argv, bool advanced) {
     hp.section("Input/Output");
     hp.line("-g, --gfa", "FILE", "final graph from CTG-mode collapse");
     hp.line("-i, --input", "FILE", "collapse input table, to find the p_utg GFA of each sample");
-    hp.line("-m, --map", "FILE ...", "all .map files from collapse, including the <prefix>.<sample>.reads.map files");
+    hp.line("-m, --map", "FILE ...", "all .map.gz files from collapse, including the <prefix>.<sample>.reads.map.gz files");
     hp.line("-p, --prefix", "STR", "output prefix [" + MsReadsOpts().prefix + "]");
     hp.note(" * <prefix>.msreads.regions.tsv: the regions and their boundaries");
     hp.note(" * <prefix>.msreads.samples.tsv: where each sample and haplotype gets the reads of each region needing them");
@@ -1598,7 +1598,7 @@ void help_msreads(char** argv, bool advanced) {
 }
 
 AppConfig main_msreads(int argc, char** argv) {
-    if (argc < 3) { help_msreads(argv); std::exit(1); }
+    if (argc < 3) { help_msreads(diagnostic_stream(), argv); std::exit(1); }
 
     AppConfig cfg;
     cfg.mode = ToolMode::msreads;
@@ -1725,15 +1725,15 @@ AppConfig main_msreads(int argc, char** argv) {
                 break;
             }
             case 'h': {
-                help_msreads(argv);
+                help_msreads(output_stream(), argv);
                 std::exit(0);
             }
             case 'H': {
-                help_msreads(argv, true);
+                help_msreads(output_stream(), argv, true);
                 std::exit(0);
             }
             default: {
-                help_msreads(argv);
+                help_msreads(diagnostic_stream(), argv);
                 std::exit(1);
             }
         }
@@ -1747,9 +1747,9 @@ AppConfig main_msreads(int argc, char** argv) {
     return cfg;
 }
 
-void help_msfix(char** argv, bool advanced) {
-    HelpPrinter hp;
-    std::cerr
+void help_msfix(std::ostream& out, char** argv, bool advanced) {
+    HelpPrinter hp(out);
+    out
         << "Usage: " << argv[0] << " msfix -g FILE -r FILE -a FILE [options]\n\n"
         << "Patch low-confidence stretches with complete-sample haplotypes, else co-assemblies, and add the co-assemblies to the graph\n";
 
@@ -1760,8 +1760,8 @@ void help_msfix(char** argv, bool advanced) {
     hp.line("-r, --regions", "FILE", "<prefix>.msreads.regions.tsv from msreads");
     hp.line("-a, --asm", "FILE", "co-assembly table with the columns region, ctg1 and ctg2 (the region's hap1/hap2 p_ctg GFAs)");
     hp.line("-p, --prefix", "STR", "output prefix [" + MsFixOpts().prefix + "]");
-    hp.note(" * <prefix>.msfix.{gfa,noseq.gfa}: the patched graph, with co-assemblies as coasm<region>.* P lines");
-    hp.note(" * <prefix>.msfix.{collapse.map,paf,all.paf}: the map and alignments of the merged co-assemblies");
+    hp.note(" * <prefix>.msfix.{gfa,noseq.gfa}.gz: the patched graph, with co-assemblies as coasm<region>.* P lines");
+    hp.note(" * <prefix>.msfix.{collapse.map,paf,all.paf}.gz: the map and alignments of the merged co-assemblies");
     hp.note(" * <prefix>.msfix.tsv: each low-confidence stretch, its replacement and status");
 
     hp.blank();
@@ -1832,7 +1832,7 @@ void help_msfix(char** argv, bool advanced) {
 }
 
 AppConfig main_msfix(int argc, char** argv) {
-    if (argc < 3) { help_msfix(argv); std::exit(1); }
+    if (argc < 3) { help_msfix(diagnostic_stream(), argv); std::exit(1); }
 
     AppConfig cfg;
     cfg.mode = ToolMode::msfix;
@@ -2022,15 +2022,15 @@ AppConfig main_msfix(int argc, char** argv) {
                 break;
             }
             case 'h': {
-                help_msfix(argv);
+                help_msfix(output_stream(), argv);
                 std::exit(0);
             }
             case 'H': {
-                help_msfix(argv, true);
+                help_msfix(output_stream(), argv, true);
                 std::exit(0);
             }
             default: {
-                help_msfix(argv);
+                help_msfix(diagnostic_stream(), argv);
                 std::exit(1);
             }
         }
@@ -2041,9 +2041,9 @@ AppConfig main_msfix(int argc, char** argv) {
     return cfg;
 }
 
-void help_gapfill(char** argv, bool advanced) {
-    HelpPrinter hp;
-    std::cerr
+void help_gapfill(std::ostream& out, char** argv, bool advanced) {
+    HelpPrinter hp(out);
+    out
         << "Usage: " << argv[0] << " gapfill -g FILE [options]\n\n"
         << "Fill each sample's contig gaps with sequence other samples support, and write the final haplotypes\n";
 
@@ -2052,9 +2052,9 @@ void help_gapfill(char** argv, bool advanced) {
     hp.section("Input/Output");
     hp.line("-g, --gfa", "FILE", "graph from CTG-mode collapse or from msfix; with --trio, the whole collapse graph");
     hp.line("-p, --prefix", "STR", "output prefix [" + GapfillOpts().prefix + "]");
-    hp.note(" * <prefix>.<sample>.hap{1,2}.gapfill.{gfa,noseq.gfa}: each sample's filled haplotypes");
-    hp.note(" * <prefix>.primary.hap{1,2}.gapfill.{gfa,noseq.gfa}: the best sample per component");
-    hp.note(" * <prefix>.primary.hap{1,2}.lowQ.gapfill.{gfa,noseq.gfa}: low-quality primary contigs");
+    hp.note(" * <prefix>.<sample>.hap{1,2}.gapfill.{gfa,noseq.gfa}.gz: each sample's filled haplotypes");
+    hp.note(" * <prefix>.primary.hap{1,2}.gapfill.{gfa,noseq.gfa}.gz: the best sample per component");
+    hp.note(" * <prefix>.primary.hap{1,2}.lowQ.gapfill.{gfa,noseq.gfa}.gz: low-quality primary contigs");
     hp.note(" * <prefix>.gapfill.{tsv,relocations.tsv,html}: filled and scaffolded gaps, moved contig ends, report");
 
     hp.blank();
@@ -2095,7 +2095,7 @@ void help_gapfill(char** argv, bool advanced) {
         hp.line("--phase_win", "INT", "rank the bridges of a gap by their bubbles within INT bp of each end (phase score) [" + format_size_arg_(GapfillOpts().phase_win) + "]");
         hp.line("--phase_sites", "INT", "judge --phase_prob by the nearest INT phase sites at each gap end [" + std::to_string(GapfillOpts().phase_sites) + "]");
     }
-    hp.line("--utg_votes", "INT", "join primary phase blocks linked by at least INT unitigs of other samples, none disagreeing; off where the primary is a --part_phase sample; 0 disables (no PB) [" + std::to_string(GapfillOpts().utg_votes) + "]");
+    hp.line("--utg_votes", "INT", "join primary phase blocks linked by at least INT unitigs of other samples, none disagreeing; off on a male's chrX and chrY and where the primary is a --part_phase sample; 0 disables (no PB) [" + std::to_string(GapfillOpts().utg_votes) + "]");
 
     hp.blank();
 
@@ -2121,7 +2121,7 @@ void help_gapfill(char** argv, bool advanced) {
         hp.blank();
 
         hp.section("Deduplication options");
-        hp.line("--dedup_sim", "FLOAT", "drop a contig when FLOAT of it matches a filled gap or a larger contig [" + format_double_(GapfillOpts().dedup_sim) + "]");
+        hp.line("--dedup_sim", "FLOAT", "treat a contig as a copy when FLOAT of it matches a filled gap or larger contigs [" + format_double_(GapfillOpts().dedup_sim) + "]");
         hp.line("--dedup_len", "INT", "put primary components up to INT bp on the haplotype that lacks them; lowQ if it has them [" + format_size_arg_(GapfillOpts().dedup_len) + "]");
         hp.blank();
     }
@@ -2155,7 +2155,7 @@ void help_gapfill(char** argv, bool advanced) {
 }
 
 AppConfig main_gapfill(int argc, char** argv) {
-    if (argc < 3) { help_gapfill(argv); std::exit(1); }
+    if (argc < 3) { help_gapfill(diagnostic_stream(), argv); std::exit(1); }
 
     AppConfig cfg;
     cfg.mode = ToolMode::gapfill;
@@ -2437,15 +2437,15 @@ AppConfig main_gapfill(int argc, char** argv) {
                 break;
             }
             case 'h': {
-                help_gapfill(argv);
+                help_gapfill(output_stream(), argv);
                 std::exit(0);
             }
             case 'H': {
-                help_gapfill(argv, true);
+                help_gapfill(output_stream(), argv, true);
                 std::exit(0);
             }
             default: {
-                help_gapfill(argv);
+                help_gapfill(diagnostic_stream(), argv);
                 std::exit(1);
             }
         }
@@ -2456,9 +2456,9 @@ AppConfig main_gapfill(int argc, char** argv) {
     return cfg;
 }
 
-void help_file2map(char** argv) {
-    HelpPrinter hp;
-    std::cerr
+void help_file2map(std::ostream& out, char** argv) {
+    HelpPrinter hp(out);
+    out
         << "Usage: " << argv[0] << " file2map -i FILE ... [options]\n\n"
         << "Convert PAF alignments or GFA read placements (A lines) to .map files for liftover and mapq_boost\n\n"
         << "PAF input notes:\n"
@@ -2491,7 +2491,7 @@ void help_file2map(char** argv) {
 }
 
 AppConfig main_file2map(int argc, char** argv) {
-    if (argc < 3) { help_file2map(argv); std::exit(1); }
+    if (argc < 3) { help_file2map(diagnostic_stream(), argv); std::exit(1); }
 
     AppConfig cfg;
     cfg.mode = ToolMode::file2map;
@@ -2544,11 +2544,11 @@ AppConfig main_file2map(int argc, char** argv) {
             }
             case 'h':
             case 'H': {
-                help_file2map(argv);
+                help_file2map(output_stream(), argv);
                 std::exit(0);
             }
             default: {
-                help_file2map(argv);
+                help_file2map(diagnostic_stream(), argv);
                 std::exit(1);
             }
         }
@@ -2561,13 +2561,13 @@ AppConfig main_file2map(int argc, char** argv) {
     return cfg;
 }
 
-void help_mapq_boost(char** argv, bool advanced) {
-    HelpPrinter hp;
+void help_mapq_boost(std::ostream& out, char** argv, bool advanced) {
+    HelpPrinter hp(out);
     static const char* kTail =
         "    | liftasm mapq_boost -m merge.map \\\n"
         "    | samtools view -b -q 10 -o out.boost.bam\n";
 
-    std::cerr
+    out
         << "Usage: " << argv[0] << " mapq_boost -m FILE ... [options]\n\n"
         << "Raise MAPQ that is low only because the read matches sequence the haplotypes share, per the .map files\n\n"
         << "Input requirements (IMPORTANT):\n"
@@ -2654,7 +2654,7 @@ void help_mapq_boost(char** argv, bool advanced) {
 }
 
 AppConfig main_mapq_boost(int argc, char** argv) {
-    if (argc < 3) { help_mapq_boost(argv); std::exit(1); }
+    if (argc < 3) { help_mapq_boost(diagnostic_stream(), argv); std::exit(1); }
 
     AppConfig cfg;
     cfg.mode = ToolMode::mapq_boost;
@@ -2834,15 +2834,15 @@ AppConfig main_mapq_boost(int argc, char** argv) {
                 break;
             }
             case 'h': {
-                help_mapq_boost(argv);
+                help_mapq_boost(output_stream(), argv);
                 std::exit(0);
             }
             case 'H': {
-                help_mapq_boost(argv, true);
+                help_mapq_boost(output_stream(), argv, true);
                 std::exit(0);
             }
             default: {
-                help_mapq_boost(argv);
+                help_mapq_boost(diagnostic_stream(), argv);
                 std::exit(1);
             }
         }
@@ -2856,9 +2856,9 @@ AppConfig main_mapq_boost(int argc, char** argv) {
     return cfg;
 }
 
-void help_liftover(char** argv, bool advanced) {
-    HelpPrinter hp;
-    std::cerr
+void help_liftover(std::ostream& out, char** argv, bool advanced) {
+    HelpPrinter hp(out);
+    out
         << "Usage: " << argv[0] << " liftover -m FILE ... -b FILE [options]\n\n"
         << "Lift BED intervals over with .map files from collapse, file2map or deoverlap\n";
 
@@ -2918,7 +2918,7 @@ void help_liftover(char** argv, bool advanced) {
 }
 
 AppConfig main_liftover(int argc, char** argv) {
-    if (argc < 3) { help_liftover(argv); std::exit(1); }
+    if (argc < 3) { help_liftover(diagnostic_stream(), argv); std::exit(1); }
 
     AppConfig cfg;
     cfg.mode = ToolMode::liftover;
@@ -3063,15 +3063,15 @@ AppConfig main_liftover(int argc, char** argv) {
                 break;
             }
             case 'h': {
-                help_liftover(argv);
+                help_liftover(output_stream(), argv);
                 std::exit(0);
             }
             case 'H': {
-                help_liftover(argv, true);
+                help_liftover(output_stream(), argv, true);
                 std::exit(0);
             }
             default: {
-                help_liftover(argv);
+                help_liftover(diagnostic_stream(), argv);
                 std::exit(1);
             }
         }
@@ -3084,9 +3084,9 @@ AppConfig main_liftover(int argc, char** argv) {
     return cfg;
 }
 
-void help_clean(char** argv, bool advanced) {
-    HelpPrinter hp;
-    std::cerr
+void help_clean(std::ostream& out, char** argv, bool advanced) {
+    HelpPrinter hp(out);
+    out
         << "Usage: " << argv[0] << " clean -g UTG.gfa -c CTG1.gfa CTG2.gfa [options]\n\n"
         << "Remove UTG links joining unitigs whose reads lie on different contigs (beta)\n";
 
@@ -3097,7 +3097,7 @@ void help_clean(char** argv, bool advanced) {
     hp.line("-c, --ctg", "FILE ...", "contig GFA file(s) built from the same reads, e.g. hap1 and hap2");
     hp.note(" * contigs joined by links count as one contig");
     hp.line("-p, --prefix", "STR", "output prefix [" + CleanOpts().prefix + "]");
-    hp.note(" * <prefix>.clean.{gfa,noseq.gfa,reads.tsv}");
+    hp.note(" * <prefix>.clean.{gfa.gz,noseq.gfa.gz,reads.tsv}");
 
     hp.blank();
 
@@ -3118,7 +3118,7 @@ void help_clean(char** argv, bool advanced) {
 }
 
 AppConfig main_clean(int argc, char** argv) {
-    if (argc < 3) { help_clean(argv); std::exit(1); }
+    if (argc < 3) { help_clean(diagnostic_stream(), argv); std::exit(1); }
 
     AppConfig cfg;
     cfg.mode = ToolMode::clean;
@@ -3182,15 +3182,15 @@ AppConfig main_clean(int argc, char** argv) {
                 break;
             }
             case 'h': {
-                help_clean(argv);
+                help_clean(output_stream(), argv);
                 std::exit(0);
             }
             case 'H': {
-                help_clean(argv, true);
+                help_clean(output_stream(), argv, true);
                 std::exit(0);
             }
             default: {
-                help_clean(argv);
+                help_clean(diagnostic_stream(), argv);
                 std::exit(1);
             }
         }
@@ -3200,9 +3200,9 @@ AppConfig main_clean(int argc, char** argv) {
     return cfg;
 }
 
-void help_stat(char** argv) {
-    HelpPrinter hp;
-    std::cerr
+void help_stat(std::ostream& out, char** argv) {
+    HelpPrinter hp(out);
+    out
         << "Usage: " << argv[0] << " stat -g FILE ...\n\n"
         << "Print the node, link, path and read placement counts and node lengths of GFA files\n";
 
@@ -3221,7 +3221,7 @@ void help_stat(char** argv) {
 }
 
 AppConfig main_stat(int argc, char** argv) {
-    if (argc < 3) { help_stat(argv); std::exit(1); }
+    if (argc < 3) { help_stat(diagnostic_stream(), argv); std::exit(1); }
 
     AppConfig cfg;
     cfg.mode = ToolMode::stat;
@@ -3254,11 +3254,11 @@ AppConfig main_stat(int argc, char** argv) {
             }
             case 'h':
             case 'H': {
-                help_stat(argv);
+                help_stat(output_stream(), argv);
                 std::exit(0);
             }
             default: {
-                help_stat(argv);
+                help_stat(diagnostic_stream(), argv);
                 std::exit(1);
             }
         }
@@ -3269,9 +3269,9 @@ AppConfig main_stat(int argc, char** argv) {
     return cfg;
 }
 
-void help_seq(char** argv) {
-    HelpPrinter hp;
-    std::cerr
+void help_seq(std::ostream& out, char** argv) {
+    HelpPrinter hp(out);
+    out
         << "Usage: " << argv[0] << " seq -g FILE ... -p FILE [options]\n\n"
         << "Write the sequence of each path listed in a file (one per line) as FASTA\n";
 
@@ -3293,7 +3293,7 @@ void help_seq(char** argv) {
 }
 
 AppConfig main_seq(int argc, char** argv) {
-    if (argc < 3) { help_seq(argv); std::exit(1); }
+    if (argc < 3) { help_seq(diagnostic_stream(), argv); std::exit(1); }
 
     AppConfig cfg;
     cfg.mode = ToolMode::seq;
@@ -3336,11 +3336,11 @@ AppConfig main_seq(int argc, char** argv) {
             }
             case 'h':
             case 'H': {
-                help_seq(argv);
+                help_seq(output_stream(), argv);
                 std::exit(0);
             }
             default: {
-                help_seq(argv);
+                help_seq(diagnostic_stream(), argv);
                 std::exit(1);
             }
         }
@@ -3351,9 +3351,9 @@ AppConfig main_seq(int argc, char** argv) {
     return cfg;
 }
 
-void help_bubble(char** argv, bool advanced) {
-    HelpPrinter hp;
-    std::cerr
+void help_bubble(std::ostream& out, char** argv, bool advanced) {
+    HelpPrinter hp(out);
+    out
         << "Usage: " << argv[0] << " bubble -g FILE ... [options]\n\n"
         << "Find bubbles in GFA graphs and write them as GFA, and as VCF with --vcf_sample\n";
 
@@ -3364,13 +3364,13 @@ void help_bubble(char** argv, bool advanced) {
     hp.line("-n, --name", "STR ...", "sample name of each GFA, in the same order");
     hp.note(" * default: the names inside a liftasm GFA, else the file name prefix");
     hp.line("-p, --prefix", "STR", "output prefix [" + BubbleOpts().prefix + "]");
-    hp.note(" * <prefix>.bubbles.{gfa,noseq.gfa}");
+    hp.note(" * <prefix>.bubbles.{gfa,noseq.gfa}.gz");
 
     hp.blank();
 
     hp.section("Mutation options");
     hp.line("--vcf_sample", "STR", "also write the VCF, with the contigs (P lines) of sample STR as its reference");
-    hp.note(" * <prefix>.<STR>.hap{1,2}.bubbles.vcf");
+    hp.note(" * <prefix>.<STR>.hap{1,2}.bubbles.vcf.gz");
     hp.line("--mosaic_freq", "FLOAT", "mark VCF alleles carried by at most FLOAT of the samples as mosaic; 0 disables [" + format_double_(BubbleOpts().mosaic_freq) + "]");
 
     hp.blank();
@@ -3420,7 +3420,7 @@ void help_bubble(char** argv, bool advanced) {
 }
 
 AppConfig main_bubble(int argc, char** argv) {
-    if (argc < 3) { help_bubble(argv); std::exit(1); }
+    if (argc < 3) { help_bubble(diagnostic_stream(), argv); std::exit(1); }
 
     AppConfig cfg;
     cfg.mode = ToolMode::bubble;
@@ -3601,15 +3601,15 @@ AppConfig main_bubble(int argc, char** argv) {
                 break;
             }
             case 'h': {
-                help_bubble(argv);
+                help_bubble(output_stream(), argv);
                 std::exit(0);
             }
             case 'H': {
-                help_bubble(argv, true);
+                help_bubble(output_stream(), argv, true);
                 std::exit(0);
             }
             default: {
-                help_bubble(argv);
+                help_bubble(diagnostic_stream(), argv);
                 std::exit(1);
             }
         }
@@ -3620,9 +3620,9 @@ AppConfig main_bubble(int argc, char** argv) {
     return cfg;
 }
 
-void help_augment(char** argv, bool advanced) {
-    HelpPrinter hp;
-    std::cerr
+void help_augment(std::ostream& out, char** argv, bool advanced) {
+    HelpPrinter hp(out);
+    out
         << "Usage: " << argv[0] << " augment -g FILE -v FILE [options]\n\n"
         << "Add the ALT alleles of a VCF to a GFA as bubbles\n";
 
@@ -3634,7 +3634,7 @@ void help_augment(char** argv, bool advanced) {
     hp.line("-v, --vcf", "FILE", "input VCF or VCF.GZ on the GFA nodes (CHROM = node name)");
     hp.note(" * ALT alleles must be sequences; GT gives SN tags, INFO/MT gives VT:Z tags");
     hp.line("-p, --prefix", "STR", "output prefix [" + AugmentOpts().prefix + "]");
-    hp.note(" * <prefix>.augment.{gfa,noseq.gfa,map}");
+    hp.note(" * <prefix>.augment.{gfa,noseq.gfa,map}.gz");
 
     hp.blank();
 
@@ -3675,7 +3675,7 @@ void help_augment(char** argv, bool advanced) {
 }
 
 AppConfig main_augment(int argc, char** argv) {
-    if (argc < 3) { help_augment(argv); std::exit(1); }
+    if (argc < 3) { help_augment(diagnostic_stream(), argv); std::exit(1); }
 
     AppConfig cfg;
     cfg.mode = ToolMode::augment;
@@ -3785,15 +3785,15 @@ AppConfig main_augment(int argc, char** argv) {
                 break;
             }
             case 'h': {
-                help_augment(argv, false);
+                help_augment(output_stream(), argv, false);
                 std::exit(0);
             }
             case 'H': {
-                help_augment(argv, true);
+                help_augment(output_stream(), argv, true);
                 std::exit(0);
             }
             default: {
-                help_augment(argv);
+                help_augment(diagnostic_stream(), argv);
                 std::exit(1);
             }
         }
@@ -3803,9 +3803,9 @@ AppConfig main_augment(int argc, char** argv) {
     return cfg;
 }
 
-void help_deoverlap(char** argv, bool advanced) {
-    HelpPrinter hp;
-    std::cerr
+void help_deoverlap(std::ostream& out, char** argv, bool advanced) {
+    HelpPrinter hp(out);
+    out
         << "Usage: " << argv[0] << " deoverlap -g FILE ... [options]\n\n"
         << "Remove the overlaps between linked nodes of GFAs, e.g. hifiasm p_utg\n";
 
@@ -3816,7 +3816,7 @@ void help_deoverlap(char** argv, bool advanced) {
     hp.line("-n, --name", "STR ...", "sample name of each GFA, in the same order");
     hp.note(" * default: the names inside a liftasm GFA, else the file name prefix");
     hp.line("-p, --prefix", "STR", "output prefix [" + CollapseOpts().prefix + "]");
-    hp.note(" * <prefix>.deoverlap.{gfa,noseq.gfa,map}");
+    hp.note(" * <prefix>.deoverlap.{gfa,noseq.gfa,map}.gz");
 
     hp.blank();
 
@@ -3864,7 +3864,7 @@ void help_deoverlap(char** argv, bool advanced) {
 }
 
 AppConfig main_deoverlap(int argc, char** argv) {
-    if (argc < 3) { help_deoverlap(argv); std::exit(1); }
+    if (argc < 3) { help_deoverlap(diagnostic_stream(), argv); std::exit(1); }
 
     AppConfig cfg;
     cfg.mode = ToolMode::deoverlap;
@@ -4002,15 +4002,15 @@ AppConfig main_deoverlap(int argc, char** argv) {
                 cfg.global.debug = true; break;
             }
             case 'h': {
-                help_deoverlap(argv);
+                help_deoverlap(output_stream(), argv);
                 std::exit(0);
             }
             case 'H': {
-                help_deoverlap(argv, true);
+                help_deoverlap(output_stream(), argv, true);
                 std::exit(0);
             }
             default : {
-                help_deoverlap(argv);
+                help_deoverlap(diagnostic_stream(), argv);
                 std::exit(1);
             }
         }
@@ -4023,9 +4023,9 @@ AppConfig main_deoverlap(int argc, char** argv) {
     return cfg;
 }
 
-void help_gfa2fa(char** argv) {
-    HelpPrinter hp;
-    std::cerr
+void help_gfa2fa(std::ostream& out, char** argv) {
+    HelpPrinter hp(out);
+    out
         << "Usage: " << argv[0] << " gfa2fa -g FILE ... [options]\n\n"
         << "Write the GFA nodes to FASTA, padding nodes under --min_len with sequence of linked nodes\n";
 
@@ -4053,7 +4053,7 @@ void help_gfa2fa(char** argv) {
 }
 
 AppConfig main_gfa2fa(int argc, char** argv) {
-    if (argc < 3) { help_gfa2fa(argv); std::exit(1); }
+    if (argc < 3) { help_gfa2fa(diagnostic_stream(), argv); std::exit(1); }
 
     AppConfig cfg;
     cfg.mode = ToolMode::gfa2fa;
@@ -4112,11 +4112,11 @@ AppConfig main_gfa2fa(int argc, char** argv) {
             }
             case 'h':
             case 'H': {
-                help_gfa2fa(argv);
+                help_gfa2fa(output_stream(), argv);
                 std::exit(0);
             }
             default: {
-                help_gfa2fa(argv);
+                help_gfa2fa(diagnostic_stream(), argv);
                 std::exit(1);
             }
         }
@@ -4127,9 +4127,9 @@ AppConfig main_gfa2fa(int argc, char** argv) {
     return cfg;
 }
 
-void help_depth(char** argv, bool advanced) {
-    HelpPrinter hp;
-    std::cerr
+void help_depth(std::ostream& out, char** argv, bool advanced) {
+    HelpPrinter hp(out);
+    out
         << "Usage: " << argv[0] << " depth -g FILE ... [options]\n\n"
         << "Compute the read depth of each GFA node\n\n"
         << "Three ways to compute depth:\n"
@@ -4173,7 +4173,7 @@ void help_depth(char** argv, bool advanced) {
 }
 
 AppConfig main_depth(int argc, char** argv) {
-    if (argc < 3) { help_depth(argv); std::exit(1); }
+    if (argc < 3) { help_depth(diagnostic_stream(), argv); std::exit(1); }
 
     AppConfig cfg;
     cfg.mode = ToolMode::depth;
@@ -4252,15 +4252,15 @@ AppConfig main_depth(int argc, char** argv) {
                 break;
             }
             case 'h': {
-                help_depth(argv);
+                help_depth(output_stream(), argv);
                 std::exit(0);
             }
             case 'H': {
-                help_depth(argv, true);
+                help_depth(output_stream(), argv, true);
                 std::exit(0);
             }
             default: {
-                help_depth(argv);
+                help_depth(diagnostic_stream(), argv);
                 std::exit(1);
             }
         }
@@ -4271,9 +4271,9 @@ AppConfig main_depth(int argc, char** argv) {
     return cfg;
 }
 
-void help_align(char** argv, bool advanced) {
-    HelpPrinter hp;
-    std::cerr
+void help_align(std::ostream& out, char** argv, bool advanced) {
+    HelpPrinter hp(out);
+    out
         << "Usage: " << argv[0] << " align -g FILE ... -r FILE ... [options]\n\n"
         << "Align reads to the node sequences of a GFA, as SAM or PAF (beta)\n";
 
@@ -4310,7 +4310,7 @@ void help_align(char** argv, bool advanced) {
 }
 
 AppConfig main_align(int argc, char** argv) {
-    if (argc < 3) { help_align(argv); std::exit(1); }
+    if (argc < 3) { help_align(diagnostic_stream(), argv); std::exit(1); }
 
     AppConfig cfg;
     cfg.mode = ToolMode::align;
@@ -4394,15 +4394,15 @@ AppConfig main_align(int argc, char** argv) {
                 break;
             }
             case 'h': {
-                help_align(argv);
+                help_align(output_stream(), argv);
                 std::exit(0);
             }
             case 'H': {
-                help_align(argv, true);
+                help_align(output_stream(), argv, true);
                 std::exit(0);
             }
             default: {
-                help_align(argv);
+                help_align(diagnostic_stream(), argv);
                 std::exit(1);
             }
         }
@@ -4413,9 +4413,9 @@ AppConfig main_align(int argc, char** argv) {
     return cfg;
 }
 
-void help_res_cut(char** argv) {
-    HelpPrinter hp;
-    std::cerr
+void help_res_cut(std::ostream& out, char** argv) {
+    HelpPrinter hp(out);
+    out
         << "Usage: " << argv[0] << " ressit -g FILE -e STR ... [options]\n\n"
         << "Find the restriction-enzyme cut sites of a genome, written as BED with -o\n";
 
@@ -4442,7 +4442,7 @@ void help_res_cut(char** argv) {
 }
 
 AppConfig main_res_cut(int argc, char** argv) {
-    if (argc < 3) { help_res_cut(argv); std::exit(1); }
+    if (argc < 3) { help_res_cut(diagnostic_stream(), argv); std::exit(1); }
 
     AppConfig cfg;
     cfg.mode = ToolMode::ressit;
@@ -4488,11 +4488,11 @@ AppConfig main_res_cut(int argc, char** argv) {
             }
             case 'h':
             case 'H': {
-                help_res_cut(argv);
+                help_res_cut(output_stream(), argv);
                 std::exit(0);
             }
             default: {
-                help_res_cut(argv);
+                help_res_cut(diagnostic_stream(), argv);
                 std::exit(1);
             }
         }
@@ -4503,9 +4503,9 @@ AppConfig main_res_cut(int argc, char** argv) {
     return cfg;
 }
 
-void help_split(char** argv) {
-    HelpPrinter hp;
-    std::cerr
+void help_split(std::ostream& out, char** argv) {
+    HelpPrinter hp(out);
+    out
         << "Usage: " << argv[0] << " split -g FILE ... [options]\n\n"
         << "Write each connected component of the input GFAs to its own GFA\n";
 
@@ -4516,7 +4516,7 @@ void help_split(char** argv) {
     hp.line("-n, --name", "STR ...", "sample name of each GFA, in the same order");
     hp.note(" * default: the names inside a liftasm GFA, else the file name prefix");
     hp.line("-p, --prefix", "STR", "output prefix [" + SplitOpts().prefix + "]");
-    hp.note(" * <prefix>.compN.{gfa,noseq.gfa}");
+    hp.note(" * <prefix>.compN.{gfa,noseq.gfa}.gz");
 
     hp.blank();
 
@@ -4528,7 +4528,7 @@ void help_split(char** argv) {
 }
 
 AppConfig main_split(int argc, char** argv) {
-    if (argc < 3) { help_split(argv); std::exit(1); }
+    if (argc < 3) { help_split(diagnostic_stream(), argv); std::exit(1); }
 
     AppConfig cfg;
     cfg.mode = ToolMode::split;
@@ -4569,11 +4569,11 @@ AppConfig main_split(int argc, char** argv) {
             }
             case 'h':
             case 'H': {
-                help_split(argv);
+                help_split(output_stream(), argv);
                 std::exit(0);
             }
             default: {
-                help_split(argv);
+                help_split(diagnostic_stream(), argv);
                 std::exit(1);
             }
         }
@@ -4584,9 +4584,9 @@ AppConfig main_split(int argc, char** argv) {
     return cfg;
 }
 
-void help_sexkmers(char** argv, bool advanced) {
-    HelpPrinter hp;
-    std::cerr
+void help_sexkmers(std::ostream& out, char** argv, bool advanced) {
+    HelpPrinter hp(out);
+    out
         << "Usage: " << argv[0] << " sexkmers -r FILE ... -l STR -o FILE [options]\n\n"
         << "Write the k-mers found only on chrX or only on chrY as a library to build into liftasm, for gapfill --haploid_xy\n";
 
@@ -4620,7 +4620,7 @@ void help_sexkmers(char** argv, bool advanced) {
 }
 
 AppConfig main_sexkmers(int argc, char** argv) {
-    if (argc < 3) { help_sexkmers(argv, false); std::exit(1); }
+    if (argc < 3) { help_sexkmers(diagnostic_stream(), argv, false); std::exit(1); }
 
     AppConfig cfg;
     cfg.mode = ToolMode::sexkmers;
@@ -4680,11 +4680,11 @@ AppConfig main_sexkmers(int argc, char** argv) {
             }
             case 'h':
             case 'H': {
-                help_sexkmers(argv, c == 'H');
+                help_sexkmers(output_stream(), argv, c == 'H');
                 std::exit(0);
             }
             default: {
-                help_sexkmers(argv, false);
+                help_sexkmers(diagnostic_stream(), argv, false);
                 std::exit(1);
             }
         }

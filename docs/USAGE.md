@@ -15,7 +15,7 @@
 
 ## `collapse`
 
-Replaces the sequence the input graphs share with shared nodes. Each round writes a `.map` back to the input coordinates.
+Replaces the sequence the input graphs share with shared nodes. Each round writes a `.map.gz` back to the input coordinates.
 
 The input table has a header line, then one sample per line; spaces or tabs separate the fields, and `#` lines are comments.
 
@@ -36,7 +36,7 @@ heart     heart.p_utg.gfa      heart.hap1.p_ctg.gfa         heart.hap2.p_ctg.gfa
 liftasm collapse -t 16 -i samples.ctg.tsv
 ```
 
-Outputs: `out.iter3.collapse.{gfa,noseq.gfa,map}`; in CTG mode also each sample's collapsed graph and `out.<sample>.reads.map` (its reads on its contigs and unitigs, for `msreads`).
+Outputs: `out.iter3.collapse.{gfa,noseq.gfa,map}.gz`; in CTG mode also each sample's collapsed graph and `out.<sample>.reads.map.gz` (its reads on its contigs and unitigs, for `msreads`).
 
 | Option | What it controls |
 | --- | --- |
@@ -55,14 +55,14 @@ Outputs: `out.iter3.collapse.{gfa,noseq.gfa,map}`; in CTG mode also each sample'
 | `--repeat_mask INT,INT,INT` `[24,6,2]` | tandem repeats: UTG leaves them unmerged; CTG: a bubble alone in a repeat becomes its longest path; `0,0,0` disables (use it for a family graph) |
 | `--resume` | continue a stopped run |
 
-A list option takes one value per round; the last repeats. In UTG mode, `--no_cx` also merges complex regions, which is less reliable. A family graph collapsed without `--repeat_mask 0,0,0` needs only its last round again: delete `out.iter3.collapse.gfa` and rerun the same command with `--resume --repeat_mask 0,0,0`.
+A list option takes one value per round; the last repeats. In UTG mode, `--no_cx` also merges complex regions, which is less reliable. A family graph collapsed without `--repeat_mask 0,0,0` needs only its last round again: delete `out.iter3.collapse.gfa.gz` and rerun the same command with `--resume --repeat_mask 0,0,0`.
 
 ## `msreads`
 
 Finds the gaps and low-confidence regions of the CTG-mode graph and lists each sample's reads there for co-assembly.
 
 ```bash
-liftasm msreads -t 16 -g out.iter3.collapse.gfa -i samples.ctg.tsv -m out.*.map
+liftasm msreads -t 16 -g out.iter3.collapse.gfa.gz -i samples.ctg.tsv -m out.*.map.gz
 ```
 
 Outputs: `out.msreads.regions.tsv` (the regions), `out.msreads.samples.tsv`, `out.msreads.unitigs.tsv` and `out.msreads.reads.tsv` (read names per region and sample).
@@ -82,10 +82,10 @@ Outputs: `out.msreads.regions.tsv` (the regions), `out.msreads.samples.tsv`, `ou
 Adds the co-assembled contigs to the graph and replaces low-confidence stretches, where it can, with the haplotype of a sample complete over the region, or else with a co-assembled contig.
 
 ```bash
-liftasm msfix -t 16 -g out.iter3.collapse.gfa -r out.msreads.regions.tsv -a coasm.tsv
+liftasm msfix -t 16 -g out.iter3.collapse.gfa.gz -r out.msreads.regions.tsv -a coasm.tsv
 ```
 
-Outputs: `out.msfix.{gfa,noseq.gfa}` (for `gapfill`), `out.msfix.{collapse.map,paf,all.paf}` and `out.msfix.tsv` (each stretch and what replaced it).
+Outputs: `out.msfix.{gfa,noseq.gfa}.gz` (for `gapfill`), `out.msfix.{collapse.map,paf,all.paf}.gz` and `out.msfix.tsv` (each stretch and what replaced it).
 
 | Option | What it controls |
 | --- | --- |
@@ -104,12 +104,12 @@ Outputs: `out.msfix.{gfa,noseq.gfa}` (for `gapfill`), `out.msfix.{collapse.map,p
 Fills each sample's contig gaps with contigs that span them and writes the final haplotypes. Takes the graph from CTG-mode `collapse` or `msfix`.
 
 ```bash
-liftasm gapfill -t 16 -g out.msfix.gfa
+liftasm gapfill -t 16 -g out.msfix.gfa.gz
 ```
 
-Outputs: `out.gapfill.{tsv,relocations.tsv,html}` (filled and scaffolded gaps, moved contig ends, report), the haplotype GFAs of each sample and of the primary (the best sample per component, a graph part of about a chromosome; `lowQ`: its low-quality contigs), and the VCFs `out.primary.hap{1,2}.gapfill.bubbles.vcf`.
+Outputs: `out.gapfill.{tsv,relocations.tsv,html}` (filled and scaffolded gaps, moved contig ends, report), the haplotype GFAs of each sample and of the primary (the best sample per component, a graph part of about a chromosome; `lowQ`: its low-quality contigs), and the VCFs `out.primary.hap{1,2}.gapfill.bubbles.vcf.gz`.
 
-For a family, build the graph with `collapse --repeat_mask 0,0,0`, skip `msreads` and `msfix`, and run `gapfill --trio PAT,MAT --full_phase CHILD` on `out.iter3.collapse.gfa`, e.g. `--trio NA12889,NA12890 --full_phase NA12877`. Each child haplotype takes only its parent's sequence; the VCFs go on the child, with de novo alleles marked (MT tag), and no `out.primary.*` files are written.
+For a family, build the graph with `collapse --repeat_mask 0,0,0`, skip `msreads` and `msfix`, and run `gapfill --trio PAT,MAT --full_phase CHILD` on `out.iter3.collapse.gfa.gz`, e.g. `--trio NA12889,NA12890 --full_phase NA12877`. Each child haplotype takes only its parent's sequence; the VCFs go on the child, with de novo alleles marked (MT tag), and no `out.primary.*` files are written.
 
 | Option | What it controls |
 | --- | --- |
@@ -118,12 +118,12 @@ For a family, build the graph with `collapse --repeat_mask 0,0,0`, skip `msreads
 | `--part_phase STR ...` | Hi-C or Pore-C phased samples, `coasm`: the co-assemblies phased the same way, `all`: every sample and co-assembly; a gap takes a copy of another `--part_phase` sample's contig, and joined contigs move onto one haplotype |
 | `--phase_prob FLOAT` `[0.9]` | join `--part_phase` contigs only where, at each end, at least this share of the phase sites agree with the bridge (`phase_prob` in `out.gapfill.tsv`); `0` disables |
 | `--phase_guides INT` `[1]` | join `--part_phase` contigs only where bridges from at least this many other `--part_phase` samples pass `--phase_prob` (a male's chrX and chrY: any one bridge, no `--phase_prob` check) |
-| `--utg_votes INT` `[2]` | join two primary phase blocks where at least this many unitigs of other samples link them and none disagrees; swaps stretches between primary hap1 and hap2 and writes the phase block ends in PB tags (not in lowQ); `0` disables (no PB); off where the primary is a `--part_phase` sample |
+| `--utg_votes INT` `[2]` | join two primary phase blocks where at least this many unitigs of other samples link them and none disagrees; swaps stretches between primary hap1 and hap2 and writes the phase block ends in PB tags (not in lowQ); `0` disables (no PB); off on a male's chrX and chrY and where the primary is a `--part_phase` sample |
 | `--min_contig INT` `[1Mb]` | shortest contig used |
 | `--max_gap INT` `[2Mb]` | largest gap filled; `msfix` co-assemblies may bridge larger ones |
 | `--scaffold_n INT` `[100]` | N's between neighbouring contigs that no fill joins and that overlap by at most `--max_overlap`; `0` disables; not for `--part_phase` samples |
-| `--vcf_sample STR` `[primary]` | sample whose contigs are the VCF reference (`out.STR.hap{1,2}.gapfill.bubbles.vcf`); `--trio`: the child (give it with two or more children) |
-| `--vcf_coord STR` `[gapfill]` | VCF positions after gap filling, or on the input contigs (`original`: `out.<sample>.hap{1,2}.bubbles.vcf`) |
+| `--vcf_sample STR` `[primary]` | sample whose contigs are the VCF reference (`out.STR.hap{1,2}.gapfill.bubbles.vcf.gz`); `--trio`: the child (give it with two or more children) |
+| `--vcf_coord STR` `[gapfill]` | VCF positions after gap filling, or on the input contigs (`original`: `out.<sample>.hap{1,2}.bubbles.vcf.gz`) |
 | `--mosaic_freq FLOAT` `[0]` | mark alleles carried by at most this share of the samples as mosaic (MT, TF) and write a mosaic GFA; `0` disables, not with `--trio` |
 | `--haploid_overlap`, `--misplaced_overlap` `[0]` | move contigs as `msreads` does; set e.g. `0.5` and `0.9` on a graph not from `msfix`; not with `--trio` |
 | `--haploid_xy INT` `[1Mb]` | a sample with this much chrY is male: each of its chrX and chrY is moved into the haplotype covering more of it, at any overlap, and deduplicated as with `--haploid_dup`; primary: chrX on hap1, chrY on hap2. Only a component whose contigs of at least `--min_contig` are all chrX, or all chrY. X/Y come from T2T-CHM13v2.0 k-mers built into liftasm (`sexkmers` writes another library); `0` disables, off with `--trio` |
@@ -133,7 +133,7 @@ For a family, build the graph with `collapse --repeat_mask 0,0,0`, skip `msreads
 | `--min_shared INT` `[1Mb]` | shared sequence a bridging contig needs with each side |
 | `--span_sim FLOAT` `[0.7]` | prefer joins the sample's other haplotype also spans |
 | `--phase_len INT` `[10]`, `--phase_win INT` `[500kb]`, `--phase_sites INT` `[1000]` | use bubbles whose paths are at most `--phase_len` bp: within `--phase_win` of each end to rank the bridges of a gap (phase score), the nearest `--phase_sites` phase sites at each end to judge `--part_phase` joins |
-| `--dedup_sim FLOAT` `[0.95]` | drop a contig when this much of it matches a filled gap or a larger contig |
+| `--dedup_sim FLOAT` `[0.95]` | treat a contig as a copy when this much of it matches a filled gap or larger contigs |
 | `--dedup_len INT` `[10Mb]` | a primary component up to this size goes on the haplotype that lacks it; it goes to lowQ instead when that haplotype already has it, or when it lies inside a component with large contigs on the other haplotype only (e.g. male chrY) |
 | `--repeat_mask INT,INT,INT` `[18,6,2]` | `--trio`: a child allele that differs from a parent allele only inside one tandem repeat is not de novo; `0,0,0` disables |
 | `--misasm_len INT` `[10Mb]`, `--min_haps INT\|auto` `[auto]`, `--min_cov FLOAT` `[0.7]`, `--ctg_side INT` `[2Mb]` | a contig end with at least `--misasm_len` bp of low support (`--min_haps`) is cut off and moved to the one component covering `--min_cov` of it (also to divergent stretches over `--ctg_side`); no check with `--trio` |
@@ -146,7 +146,7 @@ For a family, build the graph with `collapse --repeat_mask 0,0,0`, skip `msreads
 ```bash
 minimap2 -cx asm5 --secondary=no reference.fa assembly.fa > assembly.paf
 liftasm file2map -i assembly.paf -o assembly.paf.map
-liftasm liftover -t 8 -m out.*.collapse.map assembly.paf.map --paf assembly.paf -b intervals.bed -o intervals.reference.bed
+liftasm liftover -t 8 -m out.*.collapse.map.gz assembly.paf.map --paf assembly.paf -b intervals.bed -o intervals.reference.bed
 ```
 
 | Option | What it controls |
@@ -181,7 +181,7 @@ liftasm mapq_boost -t 8 --name_check -m hap1_hap2.map -i reads.namesort.bam -o r
 
 ## `deoverlap`
 
-Writes a non-overlap graph and its map (`.deoverlap.{gfa,noseq.gfa,map}`), for programs that need one.
+Writes a non-overlap graph and its map (`.deoverlap.{gfa,noseq.gfa,map}.gz`), for programs that need one.
 
 ```bash
 liftasm deoverlap -t 16 -g blood.p_utg.gfa -n blood

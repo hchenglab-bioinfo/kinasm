@@ -18,7 +18,7 @@ void GfaCleaner::build_ctg_read_index_(
     ctg_graph.load_from_GFA(ctg_files);
     ctg_graph.build_component_index();
 
-    log_stream() << "Linking reads to contig components ...\n";
+    stage_stream() << "Linking reads to contig components ...\n";
 
     const std::vector<GfaAlignment>& alignments = ctg_graph.alignments();
     read_placements_.clear();
@@ -80,11 +80,11 @@ void GfaCleaner::build_ctg_read_index_(
 
     log_stream() << "  - Contig components: " << component_count << "\n";
     log_stream() << "  - Read placements: " << read_placements_.size() << "\n";
-    log_stream() << "  - Reads: " << read_index.size() << "\n\n";
+    log_stream() << "  - Reads: " << read_index.size() << "\n";
 }
 
 void GfaCleaner::save_read_placements(const std::string& output_file) const {
-    log_stream() << "Writing read placements to " << output_file << " ...\n";
+    stage_stream() << "Writing read placements to " << output_file << " ...\n";
 
     SAVE saver(output_file);
     saver.save("component\tcontig\tcontig_pos\tstrand\tread\tread_start\tread_end\toptional\n");
@@ -104,7 +104,7 @@ void GfaCleaner::save_read_placements(const std::string& output_file) const {
         out.clear();
     }
 
-    log_stream() << "  - Read placements written: " << read_placements_.size() << "\n\n";
+    log_stream() << "  - Read placements written: " << read_placements_.size() << "\n";
 }
 
 std::vector<GfaCleaner::NodeEvidence> GfaCleaner::build_utg_evidence_(
@@ -116,7 +116,7 @@ std::vector<GfaCleaner::NodeEvidence> GfaCleaner::build_utg_evidence_(
         uint32_t read;
     };
 
-    log_stream() << "Labeling unitigs with the contig components of their reads ...\n";
+    stage_stream() << "Labeling unitigs with the contig components of their reads ...\n";
 
     std::vector<Assignment> assignments;
     assignments.reserve(alignments_.size());
@@ -174,7 +174,7 @@ std::vector<GfaCleaner::NodeEvidence> GfaCleaner::build_utg_evidence_(
     for (const NodeEvidence& node : evidence) labeled_nodes += node.total != 0;
 
     log_stream() << "  - Labeled reads on unitigs: " << assignments.size() << " (counted per unitig and component)\n";
-    log_stream() << "  - Unitigs labeled: " << labeled_nodes << " / " << nodes_.size() << "\n\n";
+    log_stream() << "  - Unitigs labeled: " << labeled_nodes << " / " << nodes_.size() << "\n";
     return evidence;
 }
 
@@ -255,7 +255,7 @@ size_t GfaCleaner::clean(const std::vector<std::string>& ctg_files) {
     build_ctg_read_index_(ctg_files, read_index);
     std::vector<NodeEvidence> evidence = build_utg_evidence_(read_index);
 
-    log_stream() << "Removing links that join different contig components ...\n";
+    stage_stream() << "Removing links that join different contig components ...\n";
 
     std::unordered_set<uint64_t> candidate_pairs;
     candidate_pairs.reserve(arcs_.size() / 16 + 1);
@@ -316,6 +316,6 @@ size_t GfaCleaner::clean(const std::vector<std::string>& ctg_files) {
     log_stream() << "  - Component pairs checked: " << candidate_pairs.size() << "\n";
     log_stream() << "  - Component pairs sharing few unitigs: " << weak_pairs.size() << "\n";
     log_stream() << "  - Links removed: " << rejected_links.size() << "\n";
-    log_stream() << "  - Links kept: " << count_links() << "\n\n";
+    log_stream() << "  - Links kept: " << count_links() << "\n";
     return rejected_links.size();
 }

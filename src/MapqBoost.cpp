@@ -699,7 +699,7 @@ int MapqBooster::run(const std::string& input_file, const std::string& output_fi
     const std::string input_path  = (input_file.empty()  ? "-" : input_file);
     const std::string output_path = (output_file.empty() ? "-" : output_file);
 
-    log_stream() << "Boosting MAPQ ...\n";
+    stage_stream() << "Boosting MAPQ ...\n";
 
     // Overall stats
     Stats st;
@@ -845,7 +845,7 @@ int MapqBooster::run(const std::string& input_file, const std::string& output_fi
     tracker.finish();
 
     log_stream() << "  - Alignments written: " << st.written << "\n";
-    log_stream() << "  - Alignments with a new MAPQ: " << st.changed << "\n\n";
+    log_stream() << "  - Alignments with a new MAPQ: " << st.changed << "\n";
 
     return 0;
 }
@@ -933,8 +933,6 @@ void MapqBooster::print_group(
             print_one(sg.recs[k], (int)si, (int)k);
         }
     }
-
-    debug_stream() << "\n";
 }
 
 } // namespace mapqboost

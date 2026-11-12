@@ -129,7 +129,7 @@ std::array<uint32_t, 2> count_sexchr_bp(std::string_view sequence) {
 }
 
 void write_sexchr_kmers(const SexKmersOpts& options, const std::string& command_line) {
-    log_stream() << "Finding the k-mers found only on chrX or only on chrY ...\n";
+    stage_stream() << "Finding the k-mers found only on chrX or only on chrY ...\n";
     const uint64_t spacing = (options.spacing + options.step - 1) / options.step * options.step;
 
     // ------------------------------------------------ Candidates every --step bp on chrX and chrY of the first FASTA ------------------------------------------------
@@ -213,5 +213,5 @@ void write_sexchr_kmers(const SexKmersOpts& options, const std::string& command_
     for (size_t i = 0; i < kept.size(); ++i) std::fprintf(out, "0x%016llxULL,%c", static_cast<unsigned long long>(kept[i]), i % 4 == 3 || i + 1 == kept.size() ? '\n' : ' ');
     std::fprintf(out, "};\n");
     std::fclose(out);
-    log_stream() << "  - Written " << options.output << ": " << counts[1] << " chrX and " << counts[2] << " chrY k-mers, one per " << spacing << " bp\n\n";
+    log_stream() << "  - Written " << options.output << ": " << counts[1] << " chrX and " << counts[2] << " chrY k-mers, one per " << spacing << " bp\n";
 }

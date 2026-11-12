@@ -67,7 +67,7 @@ void HomologousPathEnumeratorLogger::return_reason(const std::string& reason) co
 {
     if (!DEBUG_ENABLED) return;
 
-    debug_stream() << "  - return: " << reason << "\n\n";
+    debug_stream() << "  - return: " << reason << "\n";
 }
 
 void HomologousPathEnumeratorLogger::break_reason(const std::string& reason) const

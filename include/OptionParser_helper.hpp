@@ -277,7 +277,7 @@ static inline std::string format_double_(double x) {
 // Help lines in three columns (option, type, description), each column its longest entry plus gap spaces; printed when it goes out of scope
 class HelpPrinter {
 public:
-    explicit HelpPrinter(int gap = 4, std::ostream& out = std::cerr) : gap_(gap), out_(out) {}
+    explicit HelpPrinter(std::ostream& out) : out_(out) {}
 
     ~HelpPrinter() {
         int opt_width = 0, type_width = 0;
@@ -316,7 +316,7 @@ private:
         bool plain;  // a section title or a blank line, printed as is
     };
 
-    const int gap_;  // spaces after the longest option and after the longest type
+    static constexpr int gap_ = 4;  // spaces after the longest option and after the longest type
     std::ostream& out_;
     std::vector<Row> rows_;
 };

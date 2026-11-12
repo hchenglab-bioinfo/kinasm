@@ -277,7 +277,7 @@ GfaGapfillMosaic::GfaGapfillMosaic(
 
 void GfaGapfillMosaic::save(const std::string& prefix, const std::string& command_line) const
 {
-    log_stream() << "Writing the graph around mosaic sites to " << prefix << ".mosaic.gfa ...\n";
+    stage_stream() << "Writing the graph around mosaic sites to " << prefix << ".mosaic.gfa.gz ...\n";
 
     const ReferenceIndex index(graph_, bubbles_, reference_paths_);
     const auto& paths = index.paths();
@@ -419,8 +419,8 @@ void GfaGapfillMosaic::save(const std::string& prefix, const std::string& comman
         return a.key() == b.key();
     }), output.edges.end());
 
-    SAVE with_seq(prefix + ".mosaic.gfa");
-    SAVE no_seq(prefix + ".mosaic.noseq.gfa");
+    SAVE with_seq(prefix + ".mosaic.gfa.gz", graph_.threads());
+    SAVE no_seq(prefix + ".mosaic.noseq.gfa.gz", graph_.threads());
     const std::string header = gfa_header(command_line, {
         {"S", "LN:i", "node length (bp)"},
         {"S", "SN:Z", "samples, or sample haplotypes, that carry the node"},
@@ -468,5 +468,5 @@ void GfaGapfillMosaic::save(const std::string& prefix, const std::string& comman
 
     log_stream() << "  - Regions around mosaic sites (--mosaic_flank): " << block_count << "\n";
     log_stream() << "  - Bubbles kept in them (a bubble at several places counts at each): " << retained_bubbles << "\n";
-    log_stream() << "  - Nodes written: " << output.segments.size() << "\n\n";
+    log_stream() << "  - Nodes written: " << output.segments.size() << "\n";
 }

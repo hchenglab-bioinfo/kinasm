@@ -163,12 +163,11 @@ public:
     void print_log(const std::string& filename) const {
         if (!renames_nodes()) return;
 
-        log_stream() << "Renaming nodes ...\n";
+        stage_stream() << "Renaming nodes ...\n";
         print_one_log_("Changed ':', ';', ',', '-' and '+' to '_' in node names", stats_.invalid_reserved_total, stats_.invalid_reserved_examples);
         print_one_log_("Changed a trailing '+' or '-' to '_' in node names", stats_.trailing_sign_total, stats_.trailing_sign_examples);
         print_one_log_("Added a number suffix to duplicate node names", stats_.duplicate_total, stats_.duplicate_examples);
         print_one_log_("Added the sample name in front of node names", stats_.namespace_total, stats_.namespace_examples);
-        std::cerr << std::endl;
     }
 
 private:

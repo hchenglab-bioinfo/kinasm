@@ -15,7 +15,7 @@ uint32_t GfaSplitter::split_by_components(
 ) {
     build_component_index(skip_complement);
 
-    log_stream() << "Splitting the graph into one GFA per component ...\n";
+    stage_stream() << "Splitting the graph into one GFA per component ...\n";
 
     // ------ Lines of each component, in file order ------
     struct ComponentLines {
@@ -53,7 +53,7 @@ uint32_t GfaSplitter::split_by_components(
         const ComponentLines& lines = components[cid];
         if (lines.nodes.empty()) continue;
         for (const bool write_seq : {true, false}) {
-            SAVE saver(prefix + ".comp" + std::to_string(cid) + (write_seq ? ".gfa" : ".noseq.gfa"));
+            SAVE saver(prefix + ".comp" + std::to_string(cid) + (write_seq ? ".gfa.gz" : ".noseq.gfa.gz"), threads_);
             saver.save(graph_header_(""));
             for (uint32_t sid : lines.nodes) write_node_line_(saver, nodes_[sid], write_seq);
             for (uint32_t i : lines.arcs) write_link_line_(saver, arcs_[i]);
@@ -63,6 +63,6 @@ uint32_t GfaSplitter::split_by_components(
         ++written;
     }
 
-    log_stream() << "  - Components written: " << written << " / " << components.size() << "\n\n";
+    log_stream() << "  - Components written: " << written << " / " << components.size() << "\n";
     return written;
 }

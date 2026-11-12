@@ -156,7 +156,7 @@ void GfaMsFix::run(const std::string& command_line) {
     load_regions_();
     place_coassemblies_();
 
-    log_stream() << "Replacing the low-confidence stretches by complete haplotypes or co-assembled contigs ...\n\n";
+    stage_stream() << "Replacing the low-confidence stretches by complete haplotypes or co-assembled contigs ...\n";
     std::vector<Replacement> replacements;
     uint32_t component = UINT32_MAX;
     for (const Region& region : regions_) {
@@ -168,23 +168,23 @@ void GfaMsFix::run(const std::string& command_line) {
     vacated.insert(vacated.end(), duplicate_walks_.begin(), duplicate_walks_.end());
     remove_unused_(vacated);
     save_report_(replacements);
-    save_to_disk(options_.prefix + ".msfix.gfa", true, false, true, command_line);
-    save_to_disk(options_.prefix + ".msfix.noseq.gfa", true, false, false, command_line);
+    save_to_disk(options_.prefix + ".msfix.gfa.gz", true, false, true, command_line);
+    save_to_disk(options_.prefix + ".msfix.noseq.gfa.gz", true, false, false, command_line);
 
     size_t coassembled = 0;
     for (const Region& region : regions_) coassembled += region.coassembled.size();
     const size_t replaced = std::count_if(replacements.begin(), replacements.end(), [](const Replacement& r) { return r.status == "replaced"; });
-    log_stream() << "msfix summary:\n";
+    stage_stream() << "msfix summary:\n";
     log_stream() << "  - Co-assembled contigs kept in the graph: " << kept_.size() << " of " << coassembled << '\n';
     log_stream() << "  - Low-confidence stretches replaced: " << replaced << " of " << replacements.size() << " (details in " << options_.prefix << ".msfix.tsv)\n";
-    log_stream() << "  - Outputs: " << options_.prefix << ".msfix.{gfa,noseq.gfa,tsv" << (coassembled ? ",collapse.map,paf,all.paf" : "") << "}\n\n";
+    log_stream() << "  - Outputs: " << options_.prefix << ".msfix.{gfa.gz,noseq.gfa.gz,tsv" << (coassembled ? ",collapse.map.gz,paf.gz,all.paf.gz" : "") << "}\n";
 }
 
 
 // ================================================= Regions =================================================
 // Reads the co-assembly table (-a) and the msreads regions (-r)
 void GfaMsFix::load_regions_() {
-    log_stream() << "Loading msreads regions ...\n\n";
+    stage_stream() << "Loading msreads regions ...\n";
 
     // ------------------------------------------ 1. Co-assembly Table (-a) ------------------------------------------
     std::unordered_map<uint32_t, std::vector<std::string>> assemblies;
@@ -261,9 +261,9 @@ void GfaMsFix::load_regions_() {
         if (std::none_of(regions_.begin(), regions_.end(), [id = id](const Region& region) { return region.id == id; })) warning_stream() << "  ! Region " << id << " of " << options_.asm_file << " is not in the regions table\n";
     }
     // ------------------------------------------ 4. Report ------------------------------------------
-    log_stream() << "Summarizing the regions ...\n";
+    stage_stream() << "Summarizing the regions ...\n";
     log_stream() << "  - Regions: " << regions_.size() << '\n';
-    log_stream() << "  - Regions with a co-assembly: " << assembled << " (" << contigs << " contigs)\n\n";
+    log_stream() << "  - Regions with a co-assembly: " << assembled << " (" << contigs << " contigs)\n";
 }
 
 // The contigs of the co-assembly of a region: nodes coasm<region>_<name>, P lines coasm<region>.h<hap>tg<number>l
@@ -295,7 +295,7 @@ void GfaMsFix::add_coassembly_(Region& region, const std::vector<std::string>& g
 // Places the co-assembled contigs into their regions, and keeps those crossing a region both co-assembled haplotypes cross (one on a haploid chromosome)
 void GfaMsFix::place_coassemblies_() {
     if (std::all_of(regions_.begin(), regions_.end(), [](const Region& region) { return region.coassembled.empty(); })) return;
-    log_stream() << "Collapsing co-assembled contigs into the graph ...\n\n";
+    stage_stream() << "Collapsing co-assembled contigs into the graph ...\n";
 
     std::unordered_map<std::string, std::string> sample_of;
     for (const GfaPath& path : paths_) sample_of.emplace(path.name, path.sample);
@@ -346,7 +346,7 @@ void GfaMsFix::place_coassemblies_() {
     const std::unordered_set<std::string> placed = place();
 
     // ------------------------------------------------ Keep ------------------------------------------------
-    log_stream() << "Keeping the co-assemblies whose haplotypes cross their region whole ...\n";
+    stage_stream() << "Keeping the co-assemblies whose haplotypes cross their region whole ...\n";
     size_t kept_regions = 0;
     uint32_t component = UINT32_MAX;
     for (const Region& region : regions_) {
@@ -401,14 +401,14 @@ void GfaMsFix::place_coassemblies_() {
         ++kept_regions;
         for (const std::vector<std::string>& contigs : crossing) kept_.insert(contigs.begin(), contigs.end());
     }
-    log_stream() << "  - Regions kept: " << kept_regions << " of " << std::count_if(regions_.begin(), regions_.end(), [](const Region& region) { return !region.coassembled.empty(); }) << "\n\n";
+    log_stream() << "  - Regions kept: " << kept_regions << " of " << std::count_if(regions_.begin(), regions_.end(), [](const Region& region) { return !region.coassembled.empty(); }) << "\n";
     if (kept_.size() == placed.size()) return;
 
     // ------------------------------------------------ Collapse the kept ones alone ------------------------------------------------
     static_cast<GfaGraph&>(*this) = uncollapsed;
     std::erase_if(components, [&](const auto& item) { return !kept_.count(item.first); });
     std::erase_if(windows, [&](const auto& item) { return !kept_.count(item.first); });
-    log_stream() << "Collapsing the kept co-assembled contigs into the graph again ...\n\n";
+    stage_stream() << "Collapsing the kept co-assembled contigs into the graph again ...\n";
     place();
 }
 
@@ -775,7 +775,7 @@ std::vector<std::vector<Vertex>> GfaMsFix::apply_replacements_(std::vector<Repla
 
 // Removes the nodes and links of the vacated walks that no contig P line walks any more
 void GfaMsFix::remove_unused_(const std::vector<std::vector<Vertex>>& vacated) {
-    log_stream() << "Removing the nodes and links no haplotype walks any more ...\n";
+    stage_stream() << "Removing the nodes and links no haplotype walks any more ...\n";
     std::vector<uint8_t> on_vacated(nodes_.size(), 0);
     for (const std::vector<Vertex>& walk : vacated) {
         for (Vertex vertex : walk) on_vacated[vertex.node()] = 1;
@@ -818,7 +818,6 @@ void GfaMsFix::remove_unused_(const std::vector<std::vector<Vertex>>& vacated) {
         if (unused_nodes[node]) delete_node_(NodeId(node));
     }
     rebuild_after_edits_();
-    std::cerr << '\n';
     rebuild_component_paths();
 }
 

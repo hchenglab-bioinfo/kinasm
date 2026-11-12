@@ -60,7 +60,7 @@ uint32_t GfaGapfillMisassembly::node_support_(
 }
 
 void GfaGapfillMisassembly::index_haplotypes_() {
-    log_stream() << "Counting the haplotypes in each component ...\n";
+    stage_stream() << "Counting the haplotypes in each component ...\n";
     component_haps_.clear();
 
     // P paths are direct haplotype evidence. Add missing P support to the SN index.
@@ -87,11 +87,10 @@ void GfaGapfillMisassembly::index_haplotypes_() {
     if (disabled > 0) {
         log_stream() << "  - Components not checked (at most two haplotypes): " << disabled << '\n';
     }
-    std::cerr << '\n';
 }
 
 void GfaGapfillMisassembly::find_terminals_() {
-    log_stream() << "Finding long low-support regions at contig ends ...\n";
+    stage_stream() << "Finding long low-support regions at contig ends ...\n";
     terminals_.clear();
     fully_low_support_.clear();
 
@@ -166,11 +165,10 @@ void GfaGapfillMisassembly::find_terminals_() {
     if (!fully_low_support_.empty()) {
         log_stream() << "  - Whole low-support contigs: " << fully_low_support_.size() << '\n';
     }
-    std::cerr << '\n';
 }
 
 std::vector<uint32_t> GfaGapfillMisassembly::select_references_() const {
-    log_stream() << "Choosing a trusted haplotype in each component ...\n";
+    stage_stream() << "Choosing a trusted haplotype in each component ...\n";
     struct Group {
         uint32_t component{UINT32_MAX}, source{UINT32_MAX};
         uint64_t total_bp{0}, longest_bp{0};
@@ -227,7 +225,7 @@ std::vector<uint32_t> GfaGapfillMisassembly::select_references_() const {
     }
     std::sort(references.begin(), references.end());
     log_stream() << "  - Components with a trusted haplotype: " << selected.size() << '\n';
-    log_stream() << "  - Trusted contigs: " << references.size() << "\n\n";
+    log_stream() << "  - Trusted contigs: " << references.size() << "\n";
     return references;
 }
 
@@ -239,6 +237,7 @@ void GfaGapfillMisassembly::confirm_terminals_(const std::vector<uint32_t>& refe
     constexpr uint64_t CHUNK_BP = 20'000'000;
     constexpr uint64_t CHUNK_OVERLAP = 100'000;
 
+    stage_stream() << "Checking low-support ends against other components ...\n";
     std::vector<std::string> target_names;
     std::vector<uint32_t> target_terminals;
     target_names.reserve(terminals_.size());
@@ -254,7 +253,7 @@ void GfaGapfillMisassembly::confirm_terminals_(const std::vector<uint32_t>& refe
     }
 
     if (target_terminals.empty() || references.empty()) {
-        warning_stream() << "  ! Low-support ends not checked against other components: no end or trusted contig has a sequence\n\n";
+        warning_stream() << "  ! Low-support ends not checked against other components: no end or trusted contig has a sequence\n";
         return;
     }
 
@@ -262,7 +261,7 @@ void GfaGapfillMisassembly::confirm_terminals_(const std::vector<uint32_t>& refe
     mm_mapopt_t map_options;
     mm_set_opt(nullptr, &index_options, &map_options);
     if (mm_set_opt(graph_.mm2_.preset.c_str(), &index_options, &map_options) < 0) {
-        warning_stream() << "  ! Low-support ends not checked against other components: invalid minimap2 preset (--preset)\n\n";
+        warning_stream() << "  ! Low-support ends not checked against other components: invalid minimap2 preset (--preset)\n";
         return;
     }
     index_options.k = static_cast<short>(graph_.mm2_.k);
@@ -281,7 +280,7 @@ void GfaGapfillMisassembly::confirm_terminals_(const std::vector<uint32_t>& refe
         static_cast<int>(sequences.size()), sequences.data(), names.data()
     );
     if (!index) {
-        warning_stream() << "  ! Low-support ends not checked against other components: cannot build the minimap2 index\n\n";
+        warning_stream() << "  ! Low-support ends not checked against other components: cannot build the minimap2 index\n";
         return;
     }
 
@@ -317,7 +316,6 @@ void GfaGapfillMisassembly::confirm_terminals_(const std::vector<uint32_t>& refe
         }
     };
 
-    log_stream() << "Checking low-support ends against other components ...\n";
     log_stream() << "  - Trusted contig windows (about 20 Mb each): " << chunks.size() << '\n';
     ProgressTracker progress(chunks.size());
     ThreadPool pool(std::min<size_t>(graph_.params_.threads, chunks.size()));
@@ -439,11 +437,11 @@ void GfaGapfillMisassembly::confirm_terminals_(const std::vector<uint32_t>& refe
             log_stream() << line.str();
         }
     }
-    log_stream() << "  - Ends confirmed by one other component (--min_cov): " << confirmed << "\n\n";
+    log_stream() << "  - Ends confirmed by one other component (--min_cov): " << confirmed << "\n";
 }
 
 std::vector<GfaGapfill::MisassemblyContig> GfaGapfillMisassembly::split_confirmed_() {
-    log_stream() << "Cutting the misassembled ends off their contigs ...\n";
+    stage_stream() << "Cutting the misassembled ends off their contigs ...\n";
     const auto contig_name = [](const std::string& sample, uint8_t hap, size_t number) {
         std::ostringstream name;
         name << sample << ".h" << static_cast<uint32_t>(hap) << "ms" << std::setw(6) << std::setfill('0') << number << 'l';
@@ -469,7 +467,7 @@ std::vector<GfaGapfill::MisassemblyContig> GfaGapfillMisassembly::split_confirme
         splits.push_back(i);
     }
     if (splits.empty()) {
-        log_stream() << "  - Misassembled ends: 0\n\n";
+        log_stream() << "  - Misassembled ends: 0\n";
         return {};
     }
 
@@ -634,7 +632,7 @@ std::vector<GfaGapfill::MisassemblyContig> GfaGapfillMisassembly::split_confirme
     }
 
     log_stream() << "  - New contigs from the cut-off parts: " << records.size() << '\n';
-    log_stream() << "  - Nodes removed (no contig walks them any more): " << removed << "\n\n";
+    log_stream() << "  - Nodes removed (no contig walks them any more): " << removed << "\n";
     return records;
 }
 

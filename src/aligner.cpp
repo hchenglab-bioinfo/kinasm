@@ -45,7 +45,6 @@ void Alignmenter::align(
     const std::string& outputFile, 
     const std::string& cmd
 ) {
-    // Log input files
     if (!reads.empty()) {
         std::string all = std::accumulate(
             std::next(reads.begin()), reads.end(), reads[0],
@@ -53,26 +52,20 @@ void Alignmenter::align(
                 return a + ' ' + b;
             }
         );
-        log_stream() << "Aligning reads from " << all << " ...\n";
+        stage_stream() << "Aligning reads from " << all << " ...\n";
     }
 
-    // Open output file and write header if needed
-    SAVE saver(outputFile);
+    SAVE saver(outputFile, alignParams_.threads);
     if (!alignParams_.outPAF) {
         saver.save(seedExtend::format_sam_header(names_, seqs_, cmd));
     }
 
-    // ThreadPool with bounded internal queue.
-    // If alignParams_.queue_cap == 0, ThreadPool defaults to 2 * threads.
     ThreadPool pool(alignParams_.threads, alignParams_.queue_cap);
 
-    // We collect futures to ensure all tasks are finished before final flush.
     std::vector<std::future<void>> futs;
     futs.reserve(1024);
 
-    // Producer: read sequencing reads and submit one task per record.
-    // submit() will block when the pool's internal queue is full, providing back-pressure.
-    auto tracker = ProgressTracker::Every(30000);  // print every 30,000 reads
+    auto tracker = ProgressTracker::Every(30000);
     for (const auto& read : reads) {
         gzFile fq = gzopen(read.c_str(), "r");
         if (!fq) {
@@ -84,20 +77,16 @@ void Alignmenter::align(
         while (kseq_read(ks) >= 0) {
             tracker.hit();  // update progress
 
-            // Materialize record strings and move them into the task.
             std::string name(ks->name.s, ks->name.l);
             std::string seq (ks->seq.s , ks->seq.l);
             std::string qual;
             if (ks->qual.l > 0) qual.assign(ks->qual.s, ks->qual.l);
             else                qual.assign(ks->seq.l, 'I');
 
-            // Submit one task per read. This lambda owns its strings (moved in).
             futs.emplace_back(pool.submit(
                 [this, &saver, name = std::move(name), seq = std::move(seq), qual = std::move(qual)]() mutable {
-                    // 1) Run the per-read pipeline
                     auto aligns = produce_read(name, seq);
 
-                    // 2) Buffer output (SAM/PAF) under out_mtx_ and periodic flush
                     {
                         std::lock_guard<std::mutex> lk(out_mtx_);
                         out_buf_.push_back({std::move(aligns), std::move(seq), std::move(qual)});
@@ -115,7 +104,6 @@ void Alignmenter::align(
     }
     tracker.finish();  // finish progress
 
-    // Wait for all tasks to finish
     for (auto& f : futs) f.get();
     pool.stop();
 
@@ -131,7 +119,6 @@ void Alignmenter::worker_loop(SAVE& saver)
 {
     for (;;) {
         std::unique_ptr<ReadRec> rec;
-        /* ---- blocking pop ---- */
         {
             std::unique_lock<std::mutex> lk(read_mtx_);
             read_cv_cons_.wait(lk, [&]{
@@ -144,10 +131,8 @@ void Alignmenter::worker_loop(SAVE& saver)
             read_cv_prod_.notify_one();
         }
 
-        /* ---- pipeline ---- */
         auto aligns = produce_read(rec->name, rec->seq);
 
-        /* ---- buffer ---- */
         {
             std::lock_guard<std::mutex> lk(out_mtx_);
             out_buf_.push_back({std::move(aligns), std::move(rec->seq), std::move(rec->qual)});
