@@ -543,10 +543,12 @@ std::vector<GfaGapfill::MisassemblyContig> GfaGapfillMisassembly::split_confirme
     for (uint32_t split_id : splits) {
         const Terminal& split = terminals_[split_id];
         const GfaGapfill::Fragment& source = graph_.fragments_[split.fragment];
-        std::string name;
-        do {
-            name = contig_name(source.sample, source.hap, ++number);
-        } while (path_names.count(name) || graph_.node_id(name) != NodeId::none());
+        const auto taken = [&](uint8_t hap) {
+            const std::string candidate = contig_name(source.sample, hap, number);
+            return path_names.count(candidate) || graph_.node_id(candidate) != NodeId::none();
+        };
+        do ++number; while (taken(1) || taken(2));
+        const std::string name = contig_name(source.sample, source.hap, number);
         path_names.insert(name);
 
         std::vector<uint32_t> sample_ids;

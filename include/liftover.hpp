@@ -11,10 +11,7 @@
 #include <cctype>
 #include <limits>
 
-#include <zlib.h>
 #include "logger.hpp"
-#include "kio.hpp"
-#include "kseq.h"
 #include "coordmap.hpp"
 #include "kpaf.hpp"
 #include "seq_utils.hpp"

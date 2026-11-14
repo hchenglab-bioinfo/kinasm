@@ -2,6 +2,19 @@
 
 Main work of this branch (v0.1.3 to v0.2): `collapse` gains CTG mode, which collapses the hap1/hap2 contigs of every sample into one graph. `msreads` then extracts the reads of the low-confidence and gap regions, the user co-assembles them, `msfix` brings the co-assemblies into the graph, and `gapfill` fills the contig gaps.
 
+## v0.2-r52 (parallel loop check and htslib readers) (2026-11-14)
+
+### Changed
+
+- `collapse` checks the paths for loops caused by merges with the `-t` threads; the results are the same and this step is about 7 times faster.
+- PAF, VCF, BED, GAF and FASTA/FASTQ inputs are read with htslib: plain, gzip and bgzip files alike, told apart by content, not by name; `depth`, `align`, `sexkmers` and the VCF inputs decompress bgzip files with the `-t` threads.
+- The `gapfill` and `msreads`/`msfix` logs list each contig moved onto the other haplotype with its component, new name and place; the `gapfill` HTML lists the components by size.
+
+### Fixed
+
+- `gapfill --part_phase`: a contig is moved off its haplotype for a moved contig only where the two share sequence (`--max_overlap`), and not onto a haplotype where it would share it with a contig placed there. Before, neighbours that only touched in the component layout could push a whole chromosome arm onto the haplotype that had it already.
+- A PAF, VCF or BED file whose last line has no newline keeps that line. Before, it was dropped.
+
 ## v0.2-r51 (male primary haplotypes and small-component placement by locus) (2026-11-11)
 
 ### Changed

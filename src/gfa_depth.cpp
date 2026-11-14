@@ -1,16 +1,12 @@
 #include <cassert>
 #include <iostream>
-#include <zlib.h>
 
 #include "../include/progress_tracker.hpp"
 #include "../include/logger.hpp"
 #include "../include/gfa_depth.hpp"
-#include "../include/kseq.h"
 #include "../include/ThreadPool.hpp"
 #include "../include/save.hpp"
 #include "../include/options.hpp"
-
-KSEQ_INIT(gzFile, gzread)
 
 
 void GfaDepth::build_segment_offsets_(
@@ -381,11 +377,7 @@ bool GfaDepth::count_from_gaf(const std::string& gaf_path, const std::string& ou
     std::vector<uint8_t> coverage(seg_offsets.back(), 0);
     
     // I/O
-    kgaf::ReaderAuto reader(gaf_path);
-    if (!reader.good()) {
-        error_stream() << gaf_path << ": No such file or directory\n";
-        std::exit(1);
-    }
+    kgaf::Reader reader(gaf_path, threads_);
 
     auto tracker = ProgressTracker::Every(30000);  // print every 30,000 reads
 

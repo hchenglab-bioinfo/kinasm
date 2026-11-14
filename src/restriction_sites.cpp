@@ -6,18 +6,15 @@
 #include <stdexcept>
 #include <utility>
 
-#include <zlib.h>
+#include <htslib/bgzf.h>
+#include <htslib/kseq.h>
 
 #include "../include/restriction_sites.hpp"
-#include "../include/kseq.h"
 #include "../include/logger.hpp"
 #include "../include/ThreadPool.hpp"
 #include "../include/progress_tracker.hpp"
 
-#ifndef PROJECT_KSEQ_GZ_INIT_DONE
-#define PROJECT_KSEQ_GZ_INIT_DONE
-KSEQ_INIT(gzFile, gzread)
-#endif
+KSEQ_INIT(BGZF*, bgzf_read)
 
 namespace rsite {
 namespace detail {
@@ -195,7 +192,7 @@ public:
         names.clear();
         seqs.clear();
 
-        gzFile fp = gzopen(path.c_str(), "rb");
+        BGZF* fp = bgzf_open(path.c_str(), "r");
         if (!fp) {
             error_stream() << path << ": No such file or directory" << std::endl;
             std::exit(1);
@@ -203,7 +200,7 @@ public:
 
         kseq_t* ks = kseq_init(fp);
         if (!ks) {
-            gzclose(fp);
+            bgzf_close(fp);
             error_stream() << "Cannot read sequences from " << path << std::endl;
             std::exit(1);
         }
@@ -221,7 +218,7 @@ public:
         }
 
         kseq_destroy(ks);
-        gzclose(fp);
+        bgzf_close(fp);
         return true;
     }
 

@@ -52,7 +52,7 @@ GfaAugmenter::Stats GfaAugmenter::read_vcfs_(
     const bool read_genotypes = sample_mode == VcfSampleMode::Genotype;
 
     for (const std::string& file : files) {
-        kvcf::Reader reader(file);
+        kvcf::Reader reader(file, threads_);
         kvcf::Record rec;
         std::vector<uint32_t> sample_ids;
         std::vector<std::vector<uint32_t>> haplotype_ids;

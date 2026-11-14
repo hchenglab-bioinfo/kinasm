@@ -181,7 +181,7 @@ for(const c of comps.values()){
   c.tested=c.kept+c.rejected;
   c.samples=new Set(c.contigs.filter(n=>!isCoassembly(n.s)).map(n=>n.s)).size;
 }
-const order=[...comps.values()].sort((a,b)=>b.joins.length-a.joins.length||b.hi-b.lo-(a.hi-a.lo)||a.id-b.id);
+const order=[...comps.values()].sort((a,b)=>b.bb-a.bb||a.id-b.id);
 const state={comp:null,lanes:null,sel:null,d0:0,d1:1,showDrop:false,scope:'comp',status:'all',sortKey:'st',sortDir:1,query:''};
 
 // Add an SVG element with its attributes

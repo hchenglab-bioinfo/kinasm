@@ -1,7 +1,6 @@
 #include "../include/mmidx.hpp"
 #include "../include/gfa_walker.hpp"
 #include "../include/ThreadPool.hpp"
-#include "../include/kseq.h"
 #include "../include/progress_tracker.hpp"
 
 #include <algorithm>
@@ -10,12 +9,13 @@
 #include <cstdlib>
 #include <iomanip>
 #include <numeric>
-#include <zlib.h>
+#include <htslib/bgzf.h>
+#include <htslib/kseq.h>
 #include <cmath>
 
 using namespace std;
 
-KSEQ_INIT(gzFile, gzread)
+KSEQ_INIT(BGZF*, bgzf_read)
 
 /* ---------- file-local utilities --------------------------------------- */
 namespace {
@@ -544,11 +544,12 @@ void MinimizerIndex::count_depth(const std::vector<std::string>& reads)
 
     auto tracker = ProgressTracker::Every(30000);  // print every 30,000 reads
     for (const auto& path : reads) {
-        gzFile fp = gzopen(path.c_str(), "r");
+        BGZF* fp = bgzf_open(path.c_str(), "r");
         if (!fp) {
             error_stream() << path << ": No such file or directory\n";
             std::exit(1);
         }
+        if (n_threads > 1) bgzf_mt(fp, static_cast<int>(n_threads), 0);
         kseq_t* ks = kseq_init(fp);
 
         std::unique_ptr<ReadBatch> batch = std::make_unique<ReadBatch>();
@@ -566,7 +567,7 @@ void MinimizerIndex::count_depth(const std::vector<std::string>& reads)
         flush_batch(batch);
 
         kseq_destroy(ks);
-        gzclose(fp);
+        bgzf_close(fp);
     }
     tracker.finish();  // finish progress
 

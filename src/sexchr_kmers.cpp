@@ -1,12 +1,12 @@
 #include "../include/sexchr_kmers.hpp"
 
 #include "../include/ThreadPool.hpp"
-#include "../include/kseq.h"
 #include "../include/logger.hpp"
 #include "../include/progress_tracker.hpp"
 
 #include <fnmatch.h>
-#include <zlib.h>
+#include <htslib/bgzf.h>
+#include <htslib/kseq.h>
 
 #include <algorithm>
 #include <atomic>
@@ -17,7 +17,7 @@
 #include <utility>
 #include <vector>
 
-KSEQ_INIT(gzFile, gzread)
+KSEQ_INIT(BGZF*, bgzf_read)
 
 
 namespace {
@@ -87,18 +87,19 @@ std::vector<Sequence> read_sequences(const std::string& path, const SexKmersOpts
         return std::any_of(patterns.begin(), patterns.end(), [&](const std::string& pattern) { return fnmatch(pattern.c_str(), name, 0) == 0; });
     };
     std::vector<Sequence> sequences;
-    gzFile file = gzopen(path.c_str(), "rb");
+    BGZF* file = bgzf_open(path.c_str(), "r");
     if (!file) {
         error_stream() << "cannot open " << path << '\n';
         std::exit(1);
     }
+    if (options.threads > 1) bgzf_mt(file, options.threads, 0);
     kseq_t* record = kseq_init(file);
     while (kseq_read(record) >= 0) {
         const uint8_t sexchr = matches(options.chrx, record->name.s) ? 1 : matches(options.chry, record->name.s) ? 2 : 4;
         sequences.push_back({std::string(record->seq.s, record->seq.l), sexchr});
     }
     kseq_destroy(record);
-    gzclose(file);
+    bgzf_close(file);
 
     uint64_t bp[3] = {0, 0, 0};
     for (const Sequence& sequence : sequences) {

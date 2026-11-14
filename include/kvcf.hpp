@@ -1,6 +1,6 @@
 #pragma once
 
-#include "kio.hpp"
+#include "GZ_chunk_reader.hpp"
 
 #include <algorithm>
 #include <charconv>
@@ -33,12 +33,13 @@ struct Record {
 
 class Reader {
 public:
-    explicit Reader(const std::string& path) : path_(path), lines_(path) {}
+    explicit Reader(const std::string& path, uint32_t threads = 1) : path_(path), lines_(path, threads) {}
 
     bool next(Record& record) {
         std::string line;
-        while (lines_.getline(line)) {
+        while (lines_.readLine(line)) {
             ++line_no_;
+            if (!line.empty() && line.back() == '\r') line.pop_back();
             if (line.empty()) continue;
             if (line[0] == '#') {
                 if (line.starts_with("#CHROM")) parse_header_(line);
@@ -215,7 +216,7 @@ private:
     }
 
     std::string path_;
-    kio::LineReader lines_;
+    GzChunkReader lines_;
     bool header_seen_{false};
     std::vector<std::string> samples_;
     uint64_t line_no_{0};

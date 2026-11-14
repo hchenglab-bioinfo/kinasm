@@ -9,17 +9,17 @@
 #include <algorithm>
 #include <cctype>
 #include <limits>
-#include <zlib.h>
+#include <htslib/bgzf.h>
+#include <htslib/kseq.h>
 
 #include "../include/logger.hpp"
-#include "../include/kio.hpp"
-#include "../include/kseq.h"
+#include "../include/GZ_chunk_reader.hpp"
 #include "../include/coordmap.hpp"
 #include "../include/liftover.hpp"
 #include "../include/progress_tracker.hpp"
 #include "../include/ThreadPool.hpp"
 
-KSEQ_INIT(gzFile, gzread)
+KSEQ_INIT(BGZF*, bgzf_read)
 
 namespace liftover {
 
@@ -77,9 +77,10 @@ int bed_reader(
     const std::string& bed_file, 
     std::unordered_map<std::string, std::vector<BEDinfo>>& beds
 ) {
-    kio::LineReader lr(bed_file);
+    GzChunkReader in(bed_file);
     std::string line;
-    while (lr.getline(line)) {
+    while (in.readLine(line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
         std::string_view chrom, s0, s1, rest;
         if (!detail::split3_bed(line, chrom, s0, s1, rest)) continue;
 
@@ -866,7 +867,7 @@ void save_liftover_results(const std::string out_file, const std::vector<std::st
 }
 
 bool SeqDB::load(const std::string& path) {
-    gzFile fp = gzopen(path.c_str(), "rb");
+    BGZF* fp = bgzf_open(path.c_str(), "r");
     if (!fp) {
         error_stream() << path << ": No such file or directory" << std::endl;
         std::exit(1);
@@ -874,7 +875,7 @@ bool SeqDB::load(const std::string& path) {
 
     kseq_t* ks = kseq_init(fp);
     if (!ks) {
-        gzclose(fp);
+        bgzf_close(fp);
         error_stream() << "Cannot read sequences from " << path << std::endl;
         std::exit(1);
     }
@@ -892,7 +893,7 @@ bool SeqDB::load(const std::string& path) {
     }
 
     kseq_destroy(ks);
-    gzclose(fp);
+    bgzf_close(fp);
     return true;
 }
 const std::string* SeqDB::get(std::string_view name) const {

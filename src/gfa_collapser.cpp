@@ -1991,44 +1991,83 @@ std::unordered_set<SegReplace::Seg, SegReplace::U128Hash, SegReplace::U128Eq> Gf
     const SegReplace::Expander& expander
 ) const {
     ThreadPool pool(graph_.alignment_options_.align.threads);
-    std::unordered_set<SegReplace::Seg, SegReplace::U128Hash, SegReplace::U128Eq> bad;
-    std::unordered_map<SegReplace::Seg, uint32_t, SegReplace::U128Hash, SegReplace::U128Eq> node_ids;
-    std::unordered_set<uint64_t> edge_set;
-    std::unordered_map<uint32_t, std::vector<SegReplace::Seg>> node_rules;
+    const std::vector<GfaDeoverlapper::Cuts>& cuts = graph_.cuts_;
+    std::vector<uint32_t> first(cuts.size() + 1, 0);
+    for (size_t sid = 0; sid < cuts.size(); ++sid) first[sid + 1] = first[sid] + static_cast<uint32_t>(cuts[sid].v.size() - 1);
+
+    // ------ Scan paths ------
     ProgressTracker progress(paths.size());
     std::vector<PathScan> scans(paths.size());
-    pool.parallel_for(paths.size(), [this, &paths, &expander, &progress, &scans](size_t path_id) {
+    std::vector<std::vector<uint32_t>> path_nodes(paths.size());
+    std::vector<std::vector<SegReplace::Seg>> path_others(paths.size());
+    pool.parallel_for(paths.size(), [&](size_t path_id) {
         scans[path_id] = scan_path_(*paths[path_id], expander);
+        std::vector<uint32_t>& nodes = path_nodes[path_id];
+        nodes.reserve(scans[path_id].steps.size());
+        for (const ExpandedStep& step : scans[path_id].steps) {
+            const uint64_t sid = SegReplace::Interval::seg_id(step.interval);
+            const uint32_t beg = SegReplace::Interval::beg(step.interval);
+            const std::vector<uint32_t>& v = cuts[sid].v;
+            const auto it = std::lower_bound(v.begin(), v.end(), beg);
+            if (it + 1 < v.end() && *it == beg && it[1] == SegReplace::Interval::end(step.interval)) {
+                nodes.push_back(first[sid] + static_cast<uint32_t>(it - v.begin()));
+            } else {
+                nodes.push_back(UINT32_MAX);
+                path_others[path_id].push_back(SegReplace::Interval::canonical(step.interval));
+            }
+        }
         progress.hit();
     });
-
-    for (const PathScan& scan : scans) {
-        bad.insert(scan.bad_rules.begin(), scan.bad_rules.end());
-
-        // The strands of an interval are the nodes 2k and 2k + 1: a link is walked back on the other strand too
-        std::vector<uint32_t> path_nodes;
-        path_nodes.reserve(scan.steps.size());
-        for (const ExpandedStep& step : scan.steps) {
-            const uint32_t id = node_ids.emplace(SegReplace::Interval::canonical(step.interval), static_cast<uint32_t>(node_ids.size())).first->second;
-            path_nodes.push_back(2 * id + SegReplace::Interval::is_reverse(step.interval));
-            if (step.replaced) node_rules[path_nodes.back()].push_back(step.owner);
-        }
-        for (size_t i = 1; i < path_nodes.size(); ++i) {
-            if (path_nodes[i - 1] == path_nodes[i]) continue;
-            edge_set.insert((uint64_t(path_nodes[i - 1]) << 32) | path_nodes[i]);
-            edge_set.insert((uint64_t(path_nodes[i] ^ 1u) << 32) | (path_nodes[i - 1] ^ 1u));
-        }
-    }
     progress.finish();
+
+    // ------ Number intervals that are not one cut piece ------
+    std::vector<SegReplace::Seg> others;
+    for (std::vector<SegReplace::Seg>& v : path_others) {
+        others.insert(others.end(), v.begin(), v.end());
+        std::vector<SegReplace::Seg>().swap(v);
+    }
+    std::sort(others.begin(), others.end());
+    others.erase(std::unique(others.begin(), others.end()), others.end());
+
+    // ------ Link intervals along paths ------
+    // The strands of an interval are the nodes 2k and 2k + 1: a link is walked back on the other strand too
+    std::vector<std::vector<uint64_t>> path_links(paths.size());
+    pool.parallel_for(paths.size(), [&](size_t path_id) {
+        const std::vector<ExpandedStep>& steps = scans[path_id].steps;
+        std::vector<uint32_t>& nodes = path_nodes[path_id];
+        for (size_t i = 0; i < nodes.size(); ++i) {
+            if (nodes[i] == UINT32_MAX) nodes[i] = first.back() + static_cast<uint32_t>(std::lower_bound(others.begin(), others.end(), SegReplace::Interval::canonical(steps[i].interval)) - others.begin());
+            nodes[i] = 2 * nodes[i] + SegReplace::Interval::is_reverse(steps[i].interval);
+        }
+        std::vector<uint64_t>& links = path_links[path_id];
+        links.reserve(2 * nodes.size());
+        for (size_t i = 1; i < nodes.size(); ++i) {
+            if (nodes[i - 1] == nodes[i]) continue;
+            links.push_back((uint64_t(nodes[i - 1]) << 32) | nodes[i]);
+            links.push_back((uint64_t(nodes[i] ^ 1u) << 32) | (nodes[i - 1] ^ 1u));
+        }
+    });
+    size_t link_count = 0;
+    for (const std::vector<uint64_t>& v : path_links) link_count += v.size();
+    std::vector<uint64_t> edges;
+    edges.reserve(link_count);
+    for (std::vector<uint64_t>& v : path_links) {
+        edges.insert(edges.end(), v.begin(), v.end());
+        std::vector<uint64_t>().swap(v);
+    }
+
+    // ------ Collect merges on loops ------
+    const CycleIndex cycles = find_cycles_(2 * (first.back() + static_cast<uint32_t>(others.size())), edges);
+    pool.parallel_for(paths.size(), [&](size_t path_id) {
+        PathScan& scan = scans[path_id];
+        for (size_t i = 0; i < scan.steps.size(); ++i) {
+            if (scan.steps[i].replaced && cycles.cyclic[cycles.component[path_nodes[path_id][i]]]) scan.bad_rules.push_back(scan.steps[i].owner);
+        }
+    });
     pool.stop();
 
-    const std::vector<uint64_t> edges(edge_set.begin(), edge_set.end());
-    const CycleIndex cycles = find_cycles_(static_cast<uint32_t>(2 * node_ids.size()), edges);
-    for (uint32_t node = 0; node < cycles.component.size(); ++node) {
-        if (!cycles.cyclic[cycles.component[node]]) continue;
-        const auto found = node_rules.find(node);
-        if (found != node_rules.end()) bad.insert(found->second.begin(), found->second.end());
-    }
+    std::unordered_set<SegReplace::Seg, SegReplace::U128Hash, SegReplace::U128Eq> bad;
+    for (const PathScan& scan : scans) bad.insert(scan.bad_rules.begin(), scan.bad_rules.end());
     return bad;
 }
 

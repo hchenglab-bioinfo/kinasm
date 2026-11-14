@@ -3,12 +3,12 @@
  *------------------------------------------------------------------*/
 #include <cassert>
 #include <iostream>
-#include <zlib.h>
+#include <htslib/bgzf.h>
+#include <htslib/kseq.h>
 
 #include "../include/aligner.hpp"
-#include "../include/kseq.h"
 
-KSEQ_INIT(gzFile, gzread)
+KSEQ_INIT(BGZF*, bgzf_read)
 
 namespace aligner {
 
@@ -67,11 +67,12 @@ void Alignmenter::align(
 
     auto tracker = ProgressTracker::Every(30000);
     for (const auto& read : reads) {
-        gzFile fq = gzopen(read.c_str(), "r");
+        BGZF* fq = bgzf_open(read.c_str(), "r");
         if (!fq) {
             error_stream() << read << ": No such file or directory\n";
             std::exit(1);
         }
+        if (alignParams_.threads > 1) bgzf_mt(fq, alignParams_.threads, 0);
         kseq_t* ks = kseq_init(fq);
 
         while (kseq_read(ks) >= 0) {
@@ -100,7 +101,7 @@ void Alignmenter::align(
         }
 
         kseq_destroy(ks);
-        gzclose(fq);
+        bgzf_close(fq);
     }
     tracker.finish();  // finish progress
 
