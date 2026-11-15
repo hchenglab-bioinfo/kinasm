@@ -1,5 +1,6 @@
 #include "gfa_msfix.hpp"
 #include "gfa_gapfill.hpp"
+#include "gfa_gapfill_logger.hpp"
 #include "gfa_origin.hpp"
 
 #include "GZ_chunk_reader.hpp"
@@ -347,6 +348,7 @@ void GfaMsFix::place_coassemblies_() {
 
     // ------------------------------------------------ Keep ------------------------------------------------
     stage_stream() << "Keeping the co-assemblies whose haplotypes cross their region whole ...\n";
+    std::vector<std::vector<std::string>> rows{{"Component", "Region", "Start (Mb)", "End (Mb)", "Hap1 contigs", "Hap2 contigs", "Result"}};
     size_t kept_regions = 0;
     uint32_t component = UINT32_MAX;
     for (const Region& region : regions_) {
@@ -393,13 +395,15 @@ void GfaMsFix::place_coassemblies_() {
             const GfaPath& path = paths_[path_of_.at(contig)];
             if (crosses(path)) crossing[path.sample.back() - '1'].push_back(contig);
         }
-        const bool hap1 = !crossing[0].empty(), hap2 = !crossing[1].empty();
-        if (region.haploid ? !hap1 && !hap2 : !hap1 || !hap2) {
-            log_stream() << "  - Region " << region.id << " left out: no " << (hap1 ? "hap2" : hap2 ? "hap1" : "hap1 or hap2") << " contig crosses it\n";
-            continue;
-        }
+        const bool hap1 = !crossing[0].empty(), hap2 = !crossing[1].empty(), kept = region.haploid ? hap1 || hap2 : hap1 && hap2;
+        rows.push_back({std::to_string(region.component), std::to_string(region.id), format_mb(region.layout_begin, false), format_mb(region.layout_end, true),
+                        std::to_string(crossing[0].size()), std::to_string(crossing[1].size()), !kept ? "left out" : region.haploid ? "kept (haploid)" : "kept"});
+        if (!kept) continue;
         ++kept_regions;
         for (const std::vector<std::string>& contigs : crossing) kept_.insert(contigs.begin(), contigs.end());
+    }
+    if (rows.size() > 1) {
+        for (const std::string& line : format_table(rows, "nnrrnnl")) log_stream() << line << '\n';
     }
     log_stream() << "  - Regions kept: " << kept_regions << " of " << std::count_if(regions_.begin(), regions_.end(), [](const Region& region) { return !region.coassembled.empty(); }) << "\n";
     if (kept_.size() == placed.size()) return;

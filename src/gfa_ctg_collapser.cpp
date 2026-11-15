@@ -2156,6 +2156,8 @@ std::vector<GfaCtgCollapser::BubbleAlignment> GfaCtgCollapser::align_queries_(
     std::vector<const AlignedPath*> references;
     std::vector<const AlignedPath*> queries;
     uint32_t max_sample = 0;
+    const auto sample_name = [&](uint32_t sample) { return sample < sample_names.size() ? sample_names[sample] : "sample" + std::to_string(sample + 1); };
+    std::string aligning;
     if (query_targets) {
         for (const AlignedPath& aligned : aligned_paths) {
             if (query_targets->contains(aligned.name)) queries.push_back(&aligned);
@@ -2172,21 +2174,23 @@ std::vector<GfaCtgCollapser::BubbleAlignment> GfaCtgCollapser::align_queries_(
         reference_sample = select_reference_sample_(aligned_paths, reference_n50, reference_sample);
         references = samples[reference_sample];
         queries.reserve(aligned_paths.size() - references.size());
+        uint32_t others = 0, other = 0;
         for (uint32_t sample = 0; sample <= max_sample; ++sample) {
-            if (sample != reference_sample) {
-                queries.insert(queries.end(), samples[sample].begin(), samples[sample].end());
-            }
+            if (sample == reference_sample || samples[sample].empty()) continue;
+            queries.insert(queries.end(), samples[sample].begin(), samples[sample].end());
+            ++others, other = sample;
         }
         std::ostringstream n50_text;
         n50_text << std::fixed << std::setprecision(2) << static_cast<double>(reference_n50) / 1'000'000.0;
-        const std::string reference_name = reference_sample < sample_names.size() ? sample_names[reference_sample] : "sample" + std::to_string(reference_sample + 1);
-        log_stream() << "  - Reference: " << reference_name << " (component N50: " << n50_text.str() << " Mb)\n";
+        log_stream() << "  - Reference: " << sample_name(reference_sample) << " (component N50: " << n50_text.str() << " Mb)\n";
+        aligning = (others == 1 ? sample_name(other) : "the other " + std::to_string(others) + " samples") + " to " + sample_name(reference_sample);
     }
     if (references.empty() || queries.empty()) {
         log_stream() << "  - Alignments kept: 0\n";
         log_stream() << "  - Alignments after splitting at node borders: 0\n";
         return {};
     }
+    if (!aligning.empty()) log_stream() << "  - Aligning " << aligning << '\n';
 
     // ------ The queries onto the references ------
     std::vector<std::vector<PathHit>> hits = map_queries(references, queries);
@@ -2225,6 +2229,7 @@ std::vector<GfaCtgCollapser::BubbleAlignment> GfaCtgCollapser::align_queries_(
             for (uint32_t sample = 0; sample < max_sample; ++sample) {
                 std::erase_if(alone, [&](const AlignedPath* aligned) { return aligned->sample == sample; });
                 if (alone_samples[sample].empty() || alone.empty()) continue;
+                log_stream() << "  - Aligning the components left alone to those of " << sample_name(sample) << '\n';
                 std::vector<std::vector<PathHit>> sample_hits = map_queries(alone_samples[sample], alone);
                 for (const AlignedPath* query : alone) {
                     hits[query->id].insert(

@@ -585,7 +585,7 @@ void GfaGapfill::move_misplaced_contigs_() {
         return std::tie(fragments_[a.first].component, fragments_[a.first].sample) < std::tie(fragments_[b.first].component, fragments_[b.first].sample);
     });
 
-    size_t moved = 0, removed = 0, trimmed = 0;
+    std::vector<ContigMove> moves;
     for (const auto& [first, last] : groups) {
         // ------------------------------------------------ Layout bp each haplotype covers ------------------------------------------------
         // [0] is what either haplotype covers, [1] and [2] what hap1 and hap2 do: two copies lie over each other, a split one tiles
@@ -610,36 +610,26 @@ void GfaGapfill::move_misplaced_contigs_() {
         const std::string& sample = fragments_[first].sample;
         const uint32_t component = fragments_[first].component;
         const uint8_t to = covered[1] >= covered[2] ? 1 : 2, from = static_cast<uint8_t>(3 - to);
-        const std::string from_hap = "hap" + std::to_string(from), to_hap = "hap" + std::to_string(to);
-        const uint32_t from_id = SN_id_or_add_(sample + '.' + from_hap), to_id = SN_id_or_add_(sample + '.' + to_hap);
-        const std::string head = "  - component " + std::to_string(component) + ", " + (sexchr == 1 ? "chrX" : sexchr == 2 ? "chrY" : "haplotypes overlap " + std::to_string(overlap * 100 / shorter) + "%") + ": ";
+        const uint32_t from_id = SN_id_or_add_(sample + ".hap" + std::to_string(from)), to_id = SN_id_or_add_(sample + ".hap" + std::to_string(to));
         haploid_components_.insert(component);
-        size_t short_contigs = 0;
-        uint64_t short_bp = 0;
         for (size_t i = first; i < last; ++i) {
             Fragment& fragment = fragments_[i];
             if (fragment.hap != from) continue;
+            const int64_t begin = fragment.eligible ? fragment.layout_start : locate_short_contig_(fragment);
             const std::string old_name = paths_[fragment.path_id].name;
             move_contig_(fragment, to);
-            if (fragment.eligible) log_stream() << head << old_name << " -> " << paths_[fragment.path_id].name << ", " << format_decimal(fragment.length / 1e6, 2) << " Mb at " << format_decimal(fragment.layout_start / 1e6, 2) << '-' << format_decimal(fragment.layout_end() / 1e6, 2) << " Mb\n";
-            else ++short_contigs, short_bp += fragment.length;
+            moves.push_back({component, ContigAction::moved, old_name, paths_[fragment.path_id].name, begin, begin + static_cast<int64_t>(fragment.length)});
             for (Vertex vertex : fragment.vertices) {
                 std::vector<uint32_t>& ids = nodes_[vertex.node()].sample_ids;
                 std::erase(ids, from_id);
                 const auto pos = std::lower_bound(ids.begin(), ids.end(), to_id);
                 if (pos == ids.end() || *pos != to_id) ids.insert(pos, to_id);
             }
-            ++moved;
         }
-        if (short_contigs) log_stream() << head << sample << '.' << from_hap << " -> " << sample << '.' << to_hap << ", " << short_contigs << (short_contigs == 1 ? " contig" : " contigs") << " under --min_contig, " << format_decimal(short_bp / 1e6, 2) << " Mb\n";
-        if (params_.haploid_dup <= 0.0) continue;
-        const auto [group_removed, group_trimmed] = remove_duplicate_copies_(first, last, to_id, sexchr != 0);
-        removed += group_removed;
-        trimmed += group_trimmed;
+        if (params_.haploid_dup > 0.0) remove_duplicate_copies_(first, last, to_id, sexchr != 0, moves);
     }
 
     // ------------------------------------------------ Move single contigs into a gap of the other haplotype ------------------------------------------------
-    size_t misplaced = 0;
     std::unordered_map<uint32_t, uint8_t> shared_haps;
     for (const auto& [first, last] : groups) {
         uint8_t haps = 0;
@@ -694,14 +684,23 @@ void GfaGapfill::move_misplaced_contigs_() {
             const uint8_t from = fragment.hap, to = static_cast<uint8_t>(3 - from);
             const std::string old_name = paths_[fragment.path_id].name;
             move_contig_(fragment, to);
-            log_stream() << "  - component " << fragment.component << ": " << old_name << " -> " << paths_[fragment.path_id].name << ", " << format_decimal(fragment.length / 1e6, 2) << " Mb at "
-                         << format_decimal(fragment.layout_start / 1e6, 2) << '-' << format_decimal(fragment.layout_end() / 1e6, 2) << " Mb\n";
+            moves.push_back({fragment.component, ContigAction::moved, old_name, paths_[fragment.path_id].name, fragment.layout_start, fragment.layout_end()});
             moved_here.push_back(i);
         }
 
         retag_moved_contigs_(first, last, moved_here);
-        misplaced += moved_here.size();
     }
+
+    // ------------------------------------------------ Log the moves ------------------------------------------------
+    size_t moved = 0, removed = 0;
+    std::unordered_set<std::string> trimmed;  // a contig may be trimmed at both ends
+    for (const ContigMove& move : moves) {
+        if (move.action == ContigAction::moved) ++moved;
+        else if (move.action == ContigAction::trimmed) trimmed.insert(move.contig);
+        else ++removed;
+    }
+    for (const std::string& line : format_contig_moves(moves)) log_stream() << line << '\n';
+    log_stream() << "  - Contigs moved: " << moved << ", trimmed: " << trimmed.size() << ", removed: " << removed << '\n';
 
     // ------------------------------------------------ Drop the contigs removed whole ------------------------------------------------
     if (removed > 0) {
@@ -718,7 +717,24 @@ void GfaGapfill::move_misplaced_contigs_() {
         paths_ = std::move(remaining);
         for (Fragment& fragment : fragments_) fragment.path_id = new_id[fragment.path_id];
     }
-    log_stream() << "  - Contigs moved: " << moved + misplaced << (removed + trimmed > 0 ? "; copies removed: " + std::to_string(removed) + ", trimmed: " + std::to_string(trimmed) : "") << '\n';
+}
+
+// Where a contig under --min_contig starts along its component, for the log: the median start the nodes it shares with the laid contigs give, on the strand most of them agree on
+int64_t GfaGapfill::locate_short_contig_(const Fragment& contig) const {
+    std::vector<int64_t> forward, reverse;
+    for (const Fragment& other : fragments_) {
+        if (!other.eligible || other.component != contig.component) continue;
+        for (uint32_t k = 0; k < contig.vertices.size(); ++k) {
+            const NodeId node = contig.vertices[k].node();
+            const auto it = std::lower_bound(other.vertex_index.begin(), other.vertex_index.end(), std::make_pair(node.forward(), 0u));
+            if (it == other.vertex_index.end() || it->first.node() != node) continue;
+            const int64_t centre = other.layout_start + static_cast<int64_t>(other.path_bp[it->second] + nodes_[node].length / 2);
+            const uint64_t length = nodes_[node].length;
+            if (it->first.is_reverse() == contig.vertices[k].is_reverse()) forward.push_back(centre - static_cast<int64_t>(contig.path_bp[k] + length / 2));
+            else reverse.push_back(centre - static_cast<int64_t>(contig.length - contig.path_bp[k] - length + length / 2));
+        }
+    }
+    return forward.size() >= reverse.size() ? layout_median(forward) : layout_median(reverse);
 }
 
 // Puts a contig on the other haplotype: a misassembled end keeps its name but the haplotype, a contig moved back takes its original name again, any other becomes h<hap>mv
@@ -764,8 +780,7 @@ void GfaGapfill::retag_moved_contigs_(size_t first, size_t last, const std::vect
 }
 
 // Removes the shorter of two moved-haplotype contigs when it lies inside the longer one, or trims it where they overlap end to end (on a male's chrX or chrY, also where the longer one runs on past the overlap, by less than the shorter one does)
-std::pair<size_t, size_t> GfaGapfill::remove_duplicate_copies_(size_t first, size_t last, uint32_t to_id, bool sexchr_group) {
-    size_t removed = 0, trimmed = 0;
+void GfaGapfill::remove_duplicate_copies_(size_t first, size_t last, uint32_t to_id, bool sexchr_group, std::vector<ContigMove>& moves) {
     const size_t first_walk = duplicate_walks_.size();
     for (size_t i = first; i < last; ++i) {
         for (size_t j = i + 1; j < last; ++j) {
@@ -801,8 +816,10 @@ std::pair<size_t, size_t> GfaGapfill::remove_duplicate_copies_(size_t first, siz
             const uint64_t duplicate_bp = copy.path_bp[rest_begin] + copy.length - copy.path_bp[rest_end];
             const uint64_t start_bp = copy.reverse ? copy.length - copy.path_bp[rest_end] : copy.path_bp[rest_begin];  // of it off the start of the P line
             const uint64_t end_bp = duplicate_bp - start_bp;
-            if (inside) log_stream() << "  - component " << copy.component << ": " << paths_[copy.path_id].name << " removed, inside " << paths_[kept.path_id].name << '\n';
-            else log_stream() << "  - component " << copy.component << ": " << paths_[copy.path_id].name << ", " << duplicate_bp << " bp trimmed at its " << (start_bp > 0 ? "start" : "end") << ", overlaps " << paths_[kept.path_id].name << '\n';
+            const bool head_cut = rest_begin > 0;
+            const int64_t cut_begin = copy.layout_start + static_cast<int64_t>(head_cut ? 0 : copy.path_bp[rest_end]);
+            const int64_t cut_end = copy.layout_start + static_cast<int64_t>(head_cut ? copy.path_bp[rest_begin] : copy.length);
+            moves.push_back({copy.component, inside ? ContigAction::removed : ContigAction::trimmed, paths_[copy.path_id].name, "", cut_begin, cut_end});
 
             std::vector<Vertex>& duplicate = duplicate_walks_.emplace_back(copy.vertices.begin(), copy.vertices.begin() + rest_begin);
             duplicate.insert(duplicate.end(), copy.vertices.begin() + rest_end, copy.vertices.end());
@@ -812,16 +829,12 @@ std::pair<size_t, size_t> GfaGapfill::remove_duplicate_copies_(size_t first, siz
             record_path_cut(paths_[copy.path_id], start_bp, end_bp, copy.length);
             copy.layout_start += static_cast<int64_t>(copy.path_bp[rest_begin]);
             copy.vertices = std::move(rest);
-            if (inside) {
-                ++removed;
-                continue;
-            }
+            if (inside) continue;
             rebuild_fragment_index_(copy);
             copy.eligible = copy.length >= params_.min_contig;  // as build_fragments_ judges it when it reads the P line again
-            ++trimmed;
         }
     }
-    if (removed + trimmed == 0) return {0, 0};
+    if (duplicate_walks_.size() == first_walk) return;
 
     // ------------------------------------------------ SN tags of the duplicates ------------------------------------------------
     std::unordered_set<NodeId> walked;
@@ -836,7 +849,6 @@ std::pair<size_t, size_t> GfaGapfill::remove_duplicate_copies_(size_t first, siz
 
     // ------------------------------------------------ Contigs in layout order ------------------------------------------------
     std::sort(fragments_.begin() + first, fragments_.begin() + last, [](const Fragment& a, const Fragment& b) { return std::tie(a.layout_start, a.path_id) < std::tie(b.layout_start, b.path_id); });
-    return {removed, trimmed};
 }
 
 // For the trio walks: the haplotypes of samples (not co-assemblies), and those walking each link either way
@@ -1949,7 +1961,7 @@ void GfaGapfill::move_part_phase_contigs_(const std::vector<Candidate>& selected
         return static_cast<double>(shared) > params_.max_overlap * std::min(x.length, y.length);
     };
 
-    size_t moved_contigs = 0;
+    std::vector<ContigMove> moves;
     for (size_t first = 0, last = 0; first < fragments_.size(); first = last) {  // fragments_ runs by sample, component and layout start
         while (last < fragments_.size() && fragments_[last].sample == fragments_[first].sample && fragments_[last].component == fragments_[first].component) ++last;
         if (!part_phase_.count(fragments_[first].sample)) continue;
@@ -2033,14 +2045,14 @@ void GfaGapfill::move_part_phase_contigs_(const std::vector<Candidate>& selected
                 if (!chain_hap[chain] || fragment.hap == chain_hap[chain]) continue;
                 const std::string old_name = paths_[fragment.path_id].name;
                 move_contig_(fragment, chain_hap[chain]);
-                log_stream() << "  - component " << fragment.component << ": " << old_name << " -> " << paths_[fragment.path_id].name << ", " << format_decimal(fragment.length / 1e6, 2) << " Mb at " << format_decimal(fragment.layout_start / 1e6, 2) << '-' << format_decimal(fragment.layout_end() / 1e6, 2) << " Mb\n";
+                moves.push_back({fragment.component, ContigAction::moved, old_name, paths_[fragment.path_id].name, fragment.layout_start, fragment.layout_end()});
                 moved.push_back(id);
             }
         }
         retag_moved_contigs_(first, last, moved);
-        moved_contigs += moved.size();
     }
-    log_stream() << "  - Contigs moved: " << moved_contigs << '\n';
+    for (const std::string& line : format_contig_moves(moves)) log_stream() << line << '\n';
+    log_stream() << "  - Contigs moved: " << moves.size() << '\n';
 }
 
 void GfaGapfill::build_sample_chains_(const std::vector<Candidate>& selected) {
@@ -2308,6 +2320,7 @@ GfaGapfill::PrimarySelection GfaGapfill::select_primary_chains_() const {
 
     // ------------------------------------------------ Select the best sample per component ------------------------------------------------
     std::map<uint32_t, ChainRefs> primary_components;  // key = component, value = haplotype -> chains
+    std::vector<std::vector<std::string>> rows{{"Component", "Sample", "Size (Mb)", "Contigs", "NG50 hap1 (Mb)", "NG50 hap2 (Mb)", "Mean NG50 (Mb)"}};
     for (const auto& component : components) {
         const uint64_t component_bp = component_sizes.at(component.first);
 
@@ -2354,12 +2367,11 @@ GfaGapfill::PrimarySelection GfaGapfill::select_primary_chains_() const {
         }
         if (best == nullptr) continue;
         primary_components[component.first] = *best;
-        log_stream() << "  - Component " << component.first << ": " << best_sample
-                     << " (size " << format_decimal(component_bp / 1e6, 2) << " Mb"
-                     << ", " << best_contigs << " contigs"
-                     << ", NG50 hap1 " << format_decimal(best_n50[0] / 1e6, 2) << " Mb"
-                     << ", hap2 " << format_decimal(best_n50[1] / 1e6, 2) << " Mb"
-                     << ", mean " << format_decimal((best_n50[0] + best_n50[1]) / 2 / 1e6, 2) << " Mb)\n";
+        rows.push_back({std::to_string(component.first), best_sample, format_decimal(component_bp / 1e6, 2), std::to_string(best_contigs),
+                        format_decimal(best_n50[0] / 1e6, 2), format_decimal(best_n50[1] / 1e6, 2), format_decimal((best_n50[0] + best_n50[1]) / 2 / 1e6, 2)});
+    }
+    if (rows.size() > 1) {
+        for (const std::string& line : format_table(rows, "nlrrrrr")) log_stream() << line << '\n';
     }
 
     // ------------------------------------------------ Put a male's chrX on hap1 and chrY on hap2 ------------------------------------------------
@@ -2846,7 +2858,7 @@ void GfaGapfill::save_haplotype_(
         {"S", "NG:Z", "N's of scaffold joins, as start-end on this contig"},
         {"S", "SC:Z", "input contig pieces it is made of, as contig:start-end+/- on those contigs"},
         {"S", "GS:Z", "the haplotypes filling its gaps in GF order, as sample.hap:start-end+ on the filling walk"},
-        {"S", "PB:Z", "primary phase blocks (--utg_votes), as the contig bp where each ends, the last at LN; hap1 and hap2 change block at the same node"},
+        {"S", "PB:Z", "primary phase blocks (--utg_votes), as the contig bp where each ends, the last at LN; hap1 and hap2 change unitig-vote blocks at the same node, and each haplotype's blocks also end where its scaffold N's start"},
     });
     with_seq.save(header);
     no_seq.save(header);
@@ -3051,7 +3063,7 @@ void GfaGapfill::save_haplotype_(
     log_stream() << "  - " << std::filesystem::path(prefix).filename().string() << ": " << chains.size() << " contigs\n";
 }
 
-// The chains of one output, each merged with the next one along its component layout (same sample and haplotype) with --scaffold_n N's where they overlap by at most --max_overlap of the shorter one, the merged copies kept in scaffolds; one under --min_contig, inside the span of the one before, with a guessed layout place or an unmapped misassembled end, or of a --part_phase sample stays alone
+// The chains of one output, each merged with the next one along its component layout (same sample and haplotype) with --scaffold_n N's where they overlap by at most --max_overlap of the shorter one, the merged copies kept in scaffolds; one under --min_contig, inside the span of the one before, with a guessed layout place or an unmapped misassembled end stays alone
 std::vector<const GfaGapfill::Chain*> GfaGapfill::join_scaffold_chains_(
     const std::vector<const Chain*>& chains,
     std::deque<Chain>& scaffolds
@@ -3065,7 +3077,7 @@ std::vector<const GfaGapfill::Chain*> GfaGapfill::join_scaffold_chains_(
     };
     std::vector<Span> spans;
     for (const Chain* chain : chains) {
-        bool alone = part_phase_.count(chain->sample) || chain_length_(*chain) < params_.min_contig || holds_unmapped_misassembly_(*chain);
+        bool alone = chain_length_(*chain) < params_.min_contig || holds_unmapped_misassembly_(*chain);
         Span span{chain, INT64_MAX, INT64_MIN};
         for (uint32_t id : chain->source_fragments) {
             const Fragment& fragment = fragments_[id];
@@ -3117,6 +3129,7 @@ std::vector<const GfaGapfill::Chain*> GfaGapfill::join_scaffold_chains_(
             const auto& [right, join] = link->second;
             const uint32_t gap = static_cast<uint32_t>(scaffold.gaps.size());
             scaffold.gaps.push_back(join);
+            if (scaffold.phase_block_ends.empty() || scaffold.phase_block_ends.back() < length) scaffold.phase_block_ends.push_back(length);  // a phase block ends where the N's start
             scaffold.parts.push_back({UINT32_MAX, gap, 0, params_.scaffold_n, false});
             length += params_.scaffold_n;  // where the right chain starts
             for (uint64_t end : right->phase_block_ends) scaffold.phase_block_ends.push_back(end + length);

@@ -121,7 +121,7 @@ For a family, build the graph with `collapse --repeat_mask 0,0,0`, skip `msreads
 | `--utg_votes INT` `[2]` | join two primary phase blocks where at least this many unitigs of other samples link them and none disagrees; swaps stretches between primary hap1 and hap2 and writes the phase block ends in PB tags (not in lowQ); `0` disables (no PB); off on a male's chrX and chrY and where the primary is a `--part_phase` sample |
 | `--min_contig INT` `[1Mb]` | shortest contig used |
 | `--max_gap INT` `[2Mb]` | largest gap filled; `msfix` co-assemblies may bridge larger ones |
-| `--scaffold_n INT` `[100]` | N's between neighbouring contigs that no fill joins and that overlap by at most `--max_overlap`; `0` disables; not for `--part_phase` samples |
+| `--scaffold_n INT` `[100]` | N's between neighbouring contigs that no fill joins and that overlap by at most `--max_overlap`; `0` disables |
 | `--vcf_sample STR` `[primary]` | sample whose contigs are the VCF reference (`out.STR.hap{1,2}.gapfill.bubbles.vcf.gz`); `--trio`: the child (give it with two or more children) |
 | `--vcf_coord STR` `[gapfill]` | VCF positions after gap filling, or on the input contigs (`original`: `out.<sample>.hap{1,2}.bubbles.vcf.gz`) |
 | `--mosaic_freq FLOAT` `[0]` | mark alleles carried by at most this share of the samples as mosaic (MT, TF) and write a mosaic GFA; `0` disables, not with `--trio` |

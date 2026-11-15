@@ -17,6 +17,8 @@
 #include <unordered_set>
 #include <vector>
 
+struct ContigMove;
+
 class GfaGapfill;
 class GfaGapfillMisassembly;
 
@@ -264,7 +266,7 @@ protected:
         std::vector<uint32_t> source_fragments; // fragments used by this chain
         std::vector<Part> parts; // bp pieces used for output
         std::vector<Candidate> gaps; // gap connections in this chain
-        std::vector<uint64_t> phase_block_ends; // the primary's phase blocks (--utg_votes): chain bp where each ends, after the anchor node that follows its last site
+        std::vector<uint64_t> phase_block_ends; // the primary's phase blocks (--utg_votes): chain bp where each ends, after the anchor node that follows its last site or where scaffold N's start
     };
     using ChainRefs = std::array<std::vector<const Chain*>, 2>;
     struct PrimarySelection {
@@ -321,7 +323,8 @@ protected:
     void move_misplaced_contigs_();
     void move_contig_(Fragment& fragment, uint8_t to);
     void retag_moved_contigs_(size_t first, size_t last, const std::vector<size_t>& moved);
-    std::pair<size_t, size_t> remove_duplicate_copies_(size_t first, size_t last, uint32_t to_id, bool sexchr_group);
+    int64_t locate_short_contig_(const Fragment& contig) const;
+    void remove_duplicate_copies_(size_t first, size_t last, uint32_t to_id, bool sexchr_group, std::vector<ContigMove>& moves);
     void index_link_sources_();
     void assign_trio_parents_();
     static bool parse_path_name_(const std::string& name, std::string& sample, uint8_t& hap);

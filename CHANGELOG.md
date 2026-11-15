@@ -2,6 +2,19 @@
 
 Main work of this branch (v0.1.3 to v0.2): `collapse` gains CTG mode, which collapses the hap1/hap2 contigs of every sample into one graph. `msreads` then extracts the reads of the low-confidence and gap regions, the user co-assembles them, `msfix` brings the co-assemblies into the graph, and `gapfill` fills the contig gaps.
 
+## v0.2-r53 (log tables) (2026-11-14)
+
+### Changed
+
+- The `msreads`, `msfix` and `gapfill` logs list the contigs moved onto the other haplotype, trimmed or removed in one table: a row per move, trim or removal, contigs under `--min_contig` included, with its stretch on the component.
+- The `gapfill` low-support contigs and contig ends, the primary sample of each component, and the `msfix` co-assembly regions kept or left out are tables too.
+- The `collapse` log says before each alignment pass what is aligned to what, e.g. `Aligning the components left alone to those of 3E`.
+- `gapfill --scaffold_n` also joins the contigs of `--part_phase` samples.
+
+### Fixed
+
+- `gapfill` primary: the PB tag ends a phase block where the N's of a scaffold join start. Before, a phase block could span them.
+
 ## v0.2-r52 (parallel loop check and htslib readers) (2026-11-14)
 
 ### Changed

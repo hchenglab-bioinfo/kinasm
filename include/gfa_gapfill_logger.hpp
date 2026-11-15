@@ -5,6 +5,25 @@
 #include <string>
 #include <vector>
 
+enum class ContigAction : uint8_t { moved, trimmed, removed };
+
+// A contig moved, trimmed or removed, for the log: begin-end is what the action takes along its component layout
+struct ContigMove {
+    uint32_t component{0};
+    ContigAction action{ContigAction::moved};
+    std::string contig, new_name;
+    int64_t begin{0}, end{0};
+};
+
+// A bordered log table from its rows, the header first and centred; align gives each column below: 'l' left, 'r' right, 'n' numbers right-aligned and centred as a block
+std::vector<std::string> format_table(const std::vector<std::vector<std::string>>& rows, const char* align);
+
+// bp as Mb with two decimals, rounded down (a start) or up (an end)
+std::string format_mb(int64_t bp, bool round_up);
+
+// The log table of the moves: by component and start, each move followed by the trims of its contig
+std::vector<std::string> format_contig_moves(const std::vector<ContigMove>& moves);
+
 class GfaGapfillDebugger {
 public:
     struct BoundarySupport {

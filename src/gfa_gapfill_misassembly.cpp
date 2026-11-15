@@ -1,4 +1,5 @@
 #include "gfa_gapfill.hpp"
+#include "gfa_gapfill_logger.hpp"
 
 #include "ThreadPool.hpp"
 #include "logger.hpp"
@@ -94,18 +95,11 @@ void GfaGapfillMisassembly::find_terminals_() {
     terminals_.clear();
     fully_low_support_.clear();
 
-    const auto terminal_log = [&](const GfaGapfill::Fragment& fragment, uint32_t begin, uint32_t end, uint64_t length, bool normalized_left, uint32_t min_haps) {
+    std::vector<std::pair<uint32_t, std::vector<std::string>>> found;  // (component, table row)
+    const auto add_region = [&](const GfaGapfill::Fragment& fragment, const char* region, uint64_t begin_bp, uint64_t end_bp) {
         const GfaPath& path = graph_.paths_[fragment.path_id];
-        const ContigRange range = fragment.layout_to_contig_range(path, fragment.path_bp[begin], fragment.path_bp[end]);
-        const bool original_left = normalized_left != fragment.reverse;
-        std::ostringstream line;
-        line << "  - Low-support end: " << original_contig(path)
-             << ':' << range.begin << '-' << range.end
-             << " (" << (original_left ? "left" : "right") << " end"
-             << ", " << length << " bp"
-             << ", component " << fragment.component
-             << ", nodes passed by fewer than " << min_haps << " haplotypes)\n";
-        return line.str();
+        const ContigRange range = fragment.layout_to_contig_range(path, begin_bp, end_bp);
+        found.push_back({fragment.component, {std::to_string(fragment.component), region, original_contig(path), std::to_string(range.begin), std::to_string(range.end)}});
     };
 
     for (uint32_t fragment_id = 0; fragment_id < graph_.fragments_.size(); ++fragment_id) {
@@ -124,13 +118,7 @@ void GfaGapfillMisassembly::find_terminals_() {
         while (left_anchor < count && has_low_support(left_anchor)) ++left_anchor;
         if (left_anchor == count) {
             fully_low_support_.push_back(fragment_id);
-            const GfaPath& path = graph_.paths_[fragment.path_id];
-            const ContigRange whole = fragment.layout_to_contig_range(path, 0, fragment.length);
-            log_stream() << "  - Whole low-support contig: "
-                         << original_contig(path) << ':' << whole.begin << '-' << whole.end
-                         << " (" << fragment.length << " bp"
-                         << ", component " << fragment.component
-                         << ", every node passed by fewer than " << min_haps << " haplotypes)\n";
+            add_region(fragment, "whole contig", 0, fragment.length);
             continue;
         }
         const uint64_t left_bp = fragment.path_bp[left_anchor];
@@ -139,9 +127,7 @@ void GfaGapfillMisassembly::find_terminals_() {
                 fragment_id, 0, left_anchor, UINT32_MAX,
                 left_bp, 0.0, true, false, false, {}
             });
-            log_stream() << terminal_log(
-                fragment, 0, left_anchor, left_bp, true, min_haps
-            );
+            add_region(fragment, fragment.reverse ? "right end" : "left end", 0, left_bp);
         }
 
         // Apply the same definition to the maximal low-support suffix.
@@ -155,12 +141,16 @@ void GfaGapfillMisassembly::find_terminals_() {
                 fragment_id, right_begin, count, UINT32_MAX,
                 right_bp, 0.0, false, false, false, {}
             });
-            log_stream() << terminal_log(
-                fragment, right_begin, count, right_bp, false, min_haps
-            );
+            add_region(fragment, fragment.reverse ? "left end" : "right end", fragment.path_bp[right_begin], fragment.length);
         }
     }
 
+    if (!found.empty()) {
+        std::stable_sort(found.begin(), found.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+        std::vector<std::vector<std::string>> rows{{"Component", "Region", "Contig", "Start (bp)", "End (bp)"}};
+        for (auto& item : found) rows.push_back(std::move(item.second));
+        for (const std::string& line : format_table(rows, "nlrrr")) log_stream() << line << '\n';
+    }
     log_stream() << "  - Long low-support ends (--misasm_len): " << terminals_.size() << '\n';
     if (!fully_low_support_.empty()) {
         log_stream() << "  - Whole low-support contigs: " << fully_low_support_.size() << '\n';

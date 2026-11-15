@@ -2102,7 +2102,7 @@ void help_gapfill(std::ostream& out, char** argv, bool advanced) {
     hp.section("Gap options");
     hp.line("--min_contig", "INT", "leave out contigs shorter than INT bp when filling and scaffolding gaps; move primary ones to lowQ [" + format_size_arg_(GapfillOpts().min_contig) + "]");
     hp.line("--max_gap", "INT", "fill gaps of at most INT bp; msfix co-assemblies may bridge larger ones [" + format_size_arg_(GapfillOpts().max_gap) + "]");
-    hp.line("--scaffold_n", "INT", "put INT N's between neighbouring contigs that no fill joins and that overlap by at most --max_overlap; not for --part_phase samples; 0 disables [" + format_size_arg_(GapfillOpts().scaffold_n) + "]");
+    hp.line("--scaffold_n", "INT", "put INT N's between neighbouring contigs that no fill joins and that overlap by at most --max_overlap; 0 disables [" + format_size_arg_(GapfillOpts().scaffold_n) + "]");
     if (advanced) {
         hp.line("--max_discard", "INT", "cut at most INT bp off either contig of a gap [" + format_size_arg_(GapfillOpts().max_discard) + "]");
         hp.line("--max_overlap", "FLOAT", "join two contigs that overlap by at most FLOAT of the shorter one [" + format_double_(GapfillOpts().max_overlap) + "]");
