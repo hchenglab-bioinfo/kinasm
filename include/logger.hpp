@@ -3,6 +3,7 @@
 #include <chrono>
 #include <ctime>
 #include <string>
+#include <vector>
 #include <algorithm>
 
 inline bool DEBUG_ENABLED = false;
@@ -45,6 +46,34 @@ inline std::ostream& null_stream() {
     static std::ostream stream(&buffer);
     return stream;
 }
+
+inline void write_lines(char level, const char* function, const std::vector<std::string>& lines) {
+    for (const std::string& line : lines) write_prefix(level, function) << line << '\n';
+}
+}
+
+// A bordered log table; each align has a letter per column, for the header and for the rows: 'l' left, 'c' centre, 'r' right, 'n' numbers right-aligned and centred as a block
+inline std::vector<std::string> format_table(const std::vector<std::string>& header, const std::vector<std::vector<std::string>>& rows, const std::string& header_align, const std::string& row_align) {
+    std::vector<size_t> width(header.size()), block(header.size(), 0);
+    for (size_t k = 0; k < header.size(); ++k) {
+        for (const std::vector<std::string>& row : rows) block[k] = std::max(block[k], row[k].size());
+        width[k] = std::max(block[k], header[k].size());
+    }
+    std::string border = "  +";
+    for (size_t w : width) border += std::string(w + 2, '-') + '+';
+    auto format_line = [&](const std::vector<std::string>& cells, const std::string& align) {
+        std::string line = "  |";
+        for (size_t k = 0; k < cells.size(); ++k) {
+            const size_t space = width[k] - cells[k].size(), wide = std::max(block[k], cells[k].size());
+            const size_t before = align[k] == 'l' ? 0 : align[k] == 'r' ? space : align[k] == 'c' ? space / 2 : (width[k] - wide) / 2 + wide - cells[k].size();
+            line += ' ' + std::string(before, ' ') + cells[k] + std::string(space - before, ' ') + " |";
+        }
+        return line;
+    };
+    std::vector<std::string> lines{border, format_line(header, header_align), border};
+    for (const std::vector<std::string>& row : rows) lines.push_back(format_line(row, row_align));
+    lines.push_back(border);
+    return lines;
 }
 
 #define log_stream() logger_detail::write_prefix('M', __func__)
@@ -52,3 +81,4 @@ inline std::ostream& null_stream() {
 #define warning_stream() logger_detail::write_prefix('W', __func__)
 #define error_stream() logger_detail::write_prefix('E', __func__)
 #define debug_stream() (DEBUG_ENABLED ? logger_detail::write_prefix('D', __func__) : logger_detail::null_stream())
+#define log_lines(lines) logger_detail::write_lines('M', __func__, lines)

@@ -2,6 +2,19 @@
 
 Main work of this branch (v0.1.3 to v0.2): `collapse` gains CTG mode, which collapses the hap1/hap2 contigs of every sample into one graph. `msreads` then extracts the reads of the low-confidence and gap regions, the user co-assembles them, `msfix` brings the co-assemblies into the graph, and `gapfill` fills the contig gaps.
 
+## v0.2-r54 (trusted repeat alleles and haploid FASTA) (2026-11-18)
+
+### Changed
+
+- `collapse --repeat_mask`, CTG mode: contigs in a tandem-repeat bubble take the alleles of a trusted sample (new `--repeat_sample`; default all samples by contig N50). Before, they took the longest path, which made heterozygous repeats homozygous.
+- `collapse` help lists the repeat options in their own group.
+- `gapfill --haploid_ref FILE` (off by default) replaces `--haploid_xy`: in a sample carrying every chromosome of FILE (e.g. chrX, chrY), their contigs go on hap1 (1st, 3rd ... record) or hap2 (2nd, 4th ...), a PAR contig on the haplotype without a copy. Before, built-in chrX/chrY k-mers moved only some components, so chrY could stay on hap1.
+- `gapfill --haploid_overlap` and `--misplaced_overlap` move contigs after misassembled ends are cut.
+
+### Removed (restore from v0.2-r53, commit 36aa612)
+
+- `gapfill --haploid_xy`, `sexkmers` and the built-in T2T-CHM13v2.0 chrX/chrY k-mers: use `gapfill --haploid_ref`.
+
 ## v0.2-r53 (log tables) (2026-11-14)
 
 ### Changed

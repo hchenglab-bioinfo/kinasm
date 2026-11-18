@@ -145,7 +145,7 @@ const KEPT='#009e73',DROP='#a3abb5',SCAFFOLD='#cc79a7',INK='#1b1f24',NS='http://
 const LABEL=118,AXIS=24,LANE=20,GROUP=8,BAR=10,RIGHT=12;
 const STATUS={kept:['Filled','Filled'],no_path:['No walk','No walk within the limits joins the two contigs'],low_phase:['Weak phase','At an end of the best bridge, the share of phase sites that agree with it is under --phase_prob'],
   used_end:['End used','A contig end was already joined'],coordinate_conflict:['Conflict','Clashes with a filled join on these contigs, or overlaps too much (--max_overlap)'],
-  cycle:['Loop','Would close a loop'],pending:['Not reached','Not reached by the selection'],scaffold:['Scaffolded',"N's join two neighbouring contigs that no fill joins"]};
+  cycle:['Loop','Would close a loop'],haploid_conflict:['Two chromosomes','Would join contigs of two --haploid_ref chromosomes'],pending:['Not reached','Not reached by the selection'],scaffold:['Scaffolded',"N's join two neighbouring contigs that no fill joins"]};
 const TIP={gap:'Gap between the two contigs; negative when they overlap',fill:'Bases filled into the gap',
   match:'Within --phase_win of each gap end: the small-bubble bases (all paths at most --phase_len bp) that the contig and the bridge both walk, as a share of the smaller of their two totals; NA without bubbles',
   score:"This bridge's phase match against the best bridge from the other haplotype of its sample: over 0.5, this one fits better; it ranks the bridges of a gap; 0.5 when even or nothing to compare",
@@ -378,7 +378,7 @@ function drawDetail(){
 <dt>Other haplotype</dt><dd>${e.hs?'spans the gap too':'does not span the gap'}</dd>
 <dt data-tip="match">Phase match</dt><dd>${formatPhase('Left',e.pl,e.plt,e.plb)}${formatPhase('Right',e.pr,e.prt,e.prb)}</dd>
 <dt data-tip="score">Phase score</dt><dd>${formatShare(e.ps,e.ps.toFixed(2),'',0)}</dd>${e.pp===undefined?'':`
-<dt data-tip="sites">Phase sites</dt><dd>${e.pp===1&&!e.pc.some(v=>v)?"not counted: a male's chrX or chrY has one haplotype":formatSites('Left',e.pc[0],e.pc[1],e.pw[0])+formatSites('Right',e.pc[2],e.pc[3],e.pw[1])}</dd>`}</dl>`;
+<dt data-tip="sites">Phase sites</dt><dd>${e.pp===1&&!e.pc.some(v=>v)?"not counted: one haplotype (--haploid_ref)":formatSites('Left',e.pc[0],e.pc[1],e.pw[0])+formatSites('Right',e.pc[2],e.pc[3],e.pw[1])}</dd>`}</dl>`;
   bindTips(box);
 }
 // Joins of this component or of all, filtered by status and search, in the chosen order
@@ -588,6 +588,7 @@ void GfaGapfill::write_html_(const std::vector<Candidate>& candidates) const {
             case Candidate::USED_END: connection.status = "used_end"; break;
             case Candidate::COORDINATE_CONFLICT: connection.status = "coordinate_conflict"; break;
             case Candidate::CYCLE: connection.status = "cycle"; break;
+            case Candidate::HAPLOID_CONFLICT: connection.status = "haploid_conflict"; break;
             default: connection.status = "pending"; break;
         }
         connections.push_back(std::move(connection));

@@ -85,18 +85,6 @@ uint64_t interval_union_length(std::vector<std::pair<uint32_t, uint32_t>> interv
     return total + end - beg;
 }
 
-// The N50 of the lengths
-uint64_t compute_n50(std::vector<uint64_t> lengths) {
-    std::sort(lengths.begin(), lengths.end(), std::greater<uint64_t>());
-    const uint64_t half = (std::accumulate(lengths.begin(), lengths.end(), uint64_t{0}) + 1) / 2;
-    uint64_t accumulated = 0;
-    for (uint64_t length : lengths) {
-        accumulated += length;
-        if (accumulated >= half) return length;
-    }
-    return 0;
-}
-
 uint32_t component_root(std::vector<uint32_t>& groups, uint32_t id) {
     uint32_t root = id;
     while (groups[root] != root) root = groups[root];
@@ -235,6 +223,18 @@ GfaPath longest_component_path(
 }
 
 } // namespace
+
+// The N50 of the lengths
+uint64_t compute_n50(std::vector<uint64_t> lengths) {
+    std::sort(lengths.begin(), lengths.end(), std::greater<uint64_t>());
+    const uint64_t half = (std::accumulate(lengths.begin(), lengths.end(), uint64_t{0}) + 1) / 2;
+    uint64_t accumulated = 0;
+    for (uint64_t length : lengths) {
+        accumulated += length;
+        if (accumulated >= half) return length;
+    }
+    return 0;
+}
 
 std::string GfaCtgCollapser::file_prefix_(const std::string& path) {
     const size_t slash = path.find_last_of("/\\");

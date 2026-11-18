@@ -298,8 +298,6 @@ void GfaMsFix::place_coassemblies_() {
     if (std::all_of(regions_.begin(), regions_.end(), [](const Region& region) { return region.coassembled.empty(); })) return;
     stage_stream() << "Collapsing co-assembled contigs into the graph ...\n";
 
-    std::unordered_map<std::string, std::string> sample_of;
-    for (const GfaPath& path : paths_) sample_of.emplace(path.name, path.sample);
     build_component_index(false);
 
     // ------------------------------------------------ Windows Align ------------------------------------------------
@@ -338,17 +336,14 @@ void GfaMsFix::place_coassemblies_() {
     const auto place = [&]() {
         const std::unordered_set<std::string> placed = place_contigs(components, ContigTarget::into, options_.prefix + ".msfix", &windows);
         path_of_.clear();
-        for (size_t i = 0; i < paths_.size(); ++i) {
-            paths_[i].sample = sample_of[paths_[i].name];
-            path_of_[paths_[i].name] = i;
-        }
+        for (size_t i = 0; i < paths_.size(); ++i) path_of_[paths_[i].name] = i;
         return placed;
     };
     const std::unordered_set<std::string> placed = place();
 
     // ------------------------------------------------ Keep ------------------------------------------------
     stage_stream() << "Keeping the co-assemblies whose haplotypes cross their region whole ...\n";
-    std::vector<std::vector<std::string>> rows{{"Component", "Region", "Start (Mb)", "End (Mb)", "Hap1 contigs", "Hap2 contigs", "Result"}};
+    std::vector<std::vector<std::string>> rows;
     size_t kept_regions = 0;
     uint32_t component = UINT32_MAX;
     for (const Region& region : regions_) {
@@ -402,9 +397,7 @@ void GfaMsFix::place_coassemblies_() {
         ++kept_regions;
         for (const std::vector<std::string>& contigs : crossing) kept_.insert(contigs.begin(), contigs.end());
     }
-    if (rows.size() > 1) {
-        for (const std::string& line : format_table(rows, "nnrrnnl")) log_stream() << line << '\n';
-    }
+    if (!rows.empty()) log_lines(format_table({"Component", "Region", "Start (Mb)", "End (Mb)", "Hap1 contigs", "Hap2 contigs", "Result"}, rows, "ccccccc", "nnrrnnl"));
     log_stream() << "  - Regions kept: " << kept_regions << " of " << std::count_if(regions_.begin(), regions_.end(), [](const Region& region) { return !region.coassembled.empty(); }) << "\n";
     if (kept_.size() == placed.size()) return;
 

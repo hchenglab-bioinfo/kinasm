@@ -1,5 +1,4 @@
 #include "gfa_gapfill.hpp"
-#include "gfa_gapfill_logger.hpp"
 
 #include "ThreadPool.hpp"
 #include "logger.hpp"
@@ -147,9 +146,9 @@ void GfaGapfillMisassembly::find_terminals_() {
 
     if (!found.empty()) {
         std::stable_sort(found.begin(), found.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
-        std::vector<std::vector<std::string>> rows{{"Component", "Region", "Contig", "Start (bp)", "End (bp)"}};
+        std::vector<std::vector<std::string>> rows;
         for (auto& item : found) rows.push_back(std::move(item.second));
-        for (const std::string& line : format_table(rows, "nlrrr")) log_stream() << line << '\n';
+        log_lines(format_table({"Component", "Region", "Contig", "Start (bp)", "End (bp)"}, rows, "ccccc", "nlrrr"));
     }
     log_stream() << "  - Long low-support ends (--misasm_len): " << terminals_.size() << '\n';
     if (!fully_low_support_.empty()) {
@@ -224,7 +223,7 @@ void GfaGapfillMisassembly::confirm_terminals_(const std::vector<uint32_t>& refe
         uint32_t fragment{0};
         uint64_t begin{0}, end{0};
     };
-    constexpr uint64_t CHUNK_BP = 20'000'000;
+    constexpr uint64_t CHUNK_BP = GfaGapfill::CHUNK_BP;
     constexpr uint64_t CHUNK_OVERLAP = 100'000;
 
     stage_stream() << "Checking low-support ends against other components ...\n";

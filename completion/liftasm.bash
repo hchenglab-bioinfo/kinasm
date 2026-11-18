@@ -25,7 +25,6 @@ _liftasm_completion()
             align
             ressit
             split
-            sexkmers
         "
 
         COMPREPLY=($(compgen -W "$subcommands" -- "$cur"))

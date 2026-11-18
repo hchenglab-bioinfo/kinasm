@@ -78,8 +78,4 @@ void help_res_cut(std::ostream& out, char** argv);
 AppConfig main_split(int argc, char** argv);
 void help_split(std::ostream& out, char** argv);
 
-// write a chrX/chrY k-mer library to build into liftasm (gapfill --haploid_xy)
-AppConfig main_sexkmers(int argc, char** argv);
-void help_sexkmers(std::ostream& out, char** argv, bool advanced);
-
 void finalize_opt_cfg(AppConfig& cfg);

@@ -111,6 +111,7 @@ struct CollapseOpts {
     uint32_t repeat_mask_max_period   = 6;   // maximum tandem-repeat period to test
     uint32_t repeat_mask_max_mismatch = 2;   // maximum mismatches allowed in a repeat window
     uint32_t repeat_norm_len          = 1000;
+    std::vector<std::string> repeat_sample;
 
     std::string command_line;  // recorded in output headers
 };
@@ -191,7 +192,7 @@ struct GapfillOpts {
     uint64_t phase_win = 500'000;
     uint32_t phase_sites = 1000;  // --part_phase: the phase sites judged at each gap end, the nearest ones; fewer where the bridge ends
     double phase_prob = 0.9;  // --part_phase: a join needs this share of the phase sites at each end agreeing with the bridge; 0 disables
-    uint32_t phase_guides = 1;  // a join needs bridges passing --phase_prob from this many other --part_phase samples (a male's chrX and chrY: any one bridge)
+    uint32_t phase_guides = 1;  // a join needs bridges passing --phase_prob from this many other --part_phase samples (a --haploid_ref chromosome: any one bridge)
     uint32_t utg_votes = 2;  // unitigs of other samples, all agreeing, that join two primary phase blocks; 0 disables
 
     // gap detection, selection, and replacement
@@ -203,11 +204,12 @@ struct GapfillOpts {
     uint64_t min_shared = 1'000'000;
     double span_sim = 0.7;
 
-    // misplaced contigs: haploid chromosomes (chrX/chrY of a male) split over two haplotypes, and contigs on the wrong haplotype
+    // misplaced contigs: the --haploid_ref chromosomes of carriers, haploid chromosomes split over two haplotypes, and contigs on the wrong haplotype
     double haploid_overlap = 0.0;  // a sample whose two haplotypes overlap on less than this fraction of the shorter one has one copy split over them, moved into the longer one; 0 disables
     double haploid_dup = 0.999;  // the shorter of two moved contigs sharing nodes with this similarity is removed or trimmed; 0 disables
     double misplaced_overlap = 0.0;  // a contig the other contigs of its haplotype overlap by this fraction moves into a gap of the other haplotype that leaves as much of it free; 0 disables
-    uint64_t haploid_xy = 1'000'000;  // a sample with this many bp of chrY contigs (built-in k-mers) is male: haploid chrX and chrY; 0 disables
+    std::string haploid_ref;  // FASTA of the haploid chromosomes: in a sample carrying all of them each goes on one haplotype, by FASTA order; empty: off
+    double haploid_ratio = 0.7;  // a contig is labelled with the --haploid_ref record covering more than this share of it, shared where ties do
 
     // misassembly detection
     uint64_t misasm_len = 10'000'000;  // minimum contiguous low-support run at a contig end
@@ -422,17 +424,6 @@ struct SplitOpts {
     std::string prefix = "out";
 };
 
-struct SexKmersOpts {
-    std::vector<std::string> ref;  // FASTAs: the first gives the k-mers, all remove those found elsewhere
-    std::string library;  // library name, shown by gapfill
-    std::string output;  // e.g. src/chm13v2.0_sexchr_kmers.inc
-    std::vector<std::string> chrx{"chrX"};  // names or glob patterns of chrX
-    std::vector<std::string> chry{"chrY"};
-    uint64_t step = 100;  // bp between candidate k-mers on chrX and chrY
-    uint64_t spacing = 1000;  // least bp between kept k-mers along each chromosome
-    uint32_t threads = 1;
-};
-
 enum class ToolMode {
     collapse,   // collapse unitigs and bubbles (requires no-overlap graph, output by deoverlap)
     msreads,    // extract reads from low-confidence intervals
@@ -452,7 +443,6 @@ enum class ToolMode {
     align,      // align reads to graph (requires no-overlap graph, output by collapse)
     ressit,     // restrict cuts in genome
     split,      // split graph by connected components
-    sexkmers,   // write a chrX/chrY k-mer library to build into liftasm (gapfill --haploid_xy)
 };
 
 struct AppConfig {
@@ -475,5 +465,4 @@ struct AppConfig {
     DepthOpts        depth;
     ResSitOpts       ressit;
     SplitOpts        split;
-    SexKmersOpts     sexkmers;
 };

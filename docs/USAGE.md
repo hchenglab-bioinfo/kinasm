@@ -52,10 +52,11 @@ Outputs: `out.iter3.collapse.{gfa,noseq.gfa,map}.gz`; in CTG mode also each samp
 | `--keep_ends` | CTG: keep the unshared ends of contigs under `--ctg_min_len` |
 | `--ctg_side INT` `[2Mb]` | CTG: also align divergent contig stretches longer than this; `0` disables |
 | `--anchor_only` | CTG: align paired hap1 and hap2 contigs only where they share reads |
-| `--repeat_mask INT,INT,INT` `[24,6,2]` | tandem repeats: UTG leaves them unmerged; CTG: a bubble alone in a repeat becomes its longest path; `0,0,0` disables (use it for a family graph) |
+| `--repeat_mask INT,INT,INT` `[24,6,2]` | tandem repeats: UTG leaves them unmerged; CTG: contigs in a bubble alone in a repeat take the alleles of `--repeat_sample`; `0,0,0` disables (use it for a family graph) |
+| `--repeat_sample STR ...` `[all, by contig N50]` | CTG: samples to take repeat alleles from, most trusted first |
 | `--resume` | continue a stopped run |
 
-A list option takes one value per round; the last repeats. In UTG mode, `--no_cx` also merges complex regions, which is less reliable. A family graph collapsed without `--repeat_mask 0,0,0` needs only its last round again: delete `out.iter3.collapse.gfa.gz` and rerun the same command with `--resume --repeat_mask 0,0,0`.
+A list option takes one value per round; the last repeats. In UTG mode, `--no_cx` also merges complex regions, which is less reliable. For other `--repeat_mask` or `--repeat_sample` values a CTG graph needs only its last round again: delete `out.iter3.collapse.gfa.gz` and rerun with `--resume`.
 
 ## `msreads`
 
@@ -117,8 +118,8 @@ For a family, build the graph with `collapse --repeat_mask 0,0,0`, skip `msreads
 | `--full_phase STR ...` | trio-binned samples; needs `--trio` |
 | `--part_phase STR ...` | Hi-C or Pore-C phased samples, `coasm`: the co-assemblies phased the same way, `all`: every sample and co-assembly; a gap takes a copy of another `--part_phase` sample's contig, and joined contigs move onto one haplotype |
 | `--phase_prob FLOAT` `[0.9]` | join `--part_phase` contigs only where, at each end, at least this share of the phase sites agree with the bridge (`phase_prob` in `out.gapfill.tsv`); `0` disables |
-| `--phase_guides INT` `[1]` | join `--part_phase` contigs only where bridges from at least this many other `--part_phase` samples pass `--phase_prob` (a male's chrX and chrY: any one bridge, no `--phase_prob` check) |
-| `--utg_votes INT` `[2]` | join two primary phase blocks where at least this many unitigs of other samples link them and none disagrees; swaps stretches between primary hap1 and hap2 and writes the phase block ends in PB tags (not in lowQ); `0` disables (no PB); off on a male's chrX and chrY and where the primary is a `--part_phase` sample |
+| `--phase_guides INT` `[1]` | join `--part_phase` contigs only where bridges from at least this many other `--part_phase` samples pass `--phase_prob` (a `--haploid_ref` chromosome: any one bridge, no `--phase_prob` check) |
+| `--utg_votes INT` `[2]` | join two primary phase blocks where at least this many unitigs of other samples link them and none disagrees; swaps stretches between primary hap1 and hap2 and writes the phase block ends in PB tags (not in lowQ); `0` disables (no PB); off on `--haploid_ref` chromosomes and where the primary is a `--part_phase` sample |
 | `--min_contig INT` `[1Mb]` | shortest contig used |
 | `--max_gap INT` `[2Mb]` | largest gap filled; `msfix` co-assemblies may bridge larger ones |
 | `--scaffold_n INT` `[100]` | N's between neighbouring contigs that no fill joins and that overlap by at most `--max_overlap`; `0` disables |
@@ -126,7 +127,8 @@ For a family, build the graph with `collapse --repeat_mask 0,0,0`, skip `msreads
 | `--vcf_coord STR` `[gapfill]` | VCF positions after gap filling, or on the input contigs (`original`: `out.<sample>.hap{1,2}.bubbles.vcf.gz`) |
 | `--mosaic_freq FLOAT` `[0]` | mark alleles carried by at most this share of the samples as mosaic (MT, TF) and write a mosaic GFA; `0` disables, not with `--trio` |
 | `--haploid_overlap`, `--misplaced_overlap` `[0]` | move contigs as `msreads` does; set e.g. `0.5` and `0.9` on a graph not from `msfix`; not with `--trio` |
-| `--haploid_xy INT` `[1Mb]` | a sample with this much chrY is male: each of its chrX and chrY is moved into the haplotype covering more of it, at any overlap, and deduplicated as with `--haploid_dup`; primary: chrX on hap1, chrY on hap2. Only a component whose contigs of at least `--min_contig` are all chrX, or all chrY. X/Y come from T2T-CHM13v2.0 k-mers built into liftasm (`sexkmers` writes another library); `0` disables, off with `--trio` |
+| `--haploid_ref FILE` | FASTA of the haploid chromosomes with their PARs, e.g. chrX then chrY of T2T-CHM13v2.0, one missing in non-carriers; in a sample carrying all of them, the 1st, 3rd ... go on hap1, the 2nd, 4th ... on hap2, a PAR on the haplotype without a copy; not with `--trio` |
+| `--haploid_ratio FLOAT` `[0.7]` | share of a contig on one `--haploid_ref` record to put it there |
 | `--max_depth` `[100000]`, `--max_states` `[1000000]` | search limits of a bubble or a trio haplotype's gap walk |
 | `--max_discard INT` `[200kb]` | most sequence cut from either contig of a gap |
 | `--max_overlap FLOAT` `[0.1]` | largest overlap of the two contigs of a gap |

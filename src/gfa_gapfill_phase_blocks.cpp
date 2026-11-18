@@ -34,11 +34,11 @@ struct GfaGapfill::PhaseSwap {
     uint64_t swapped_bp{0};  // hap1 bp swapped
 };
 
-// Join the primary's unitig phase blocks in each large component through the other samples' unitigs, swapping stretches between its hap1 and hap2 chains; not for --part_phase samples or a male's chrX or chrY
+// Join the primary's unitig phase blocks in each large component through the other samples' unitigs, swapping stretches between its hap1 and hap2 chains; not for --part_phase samples or --haploid_ref chromosomes
 void GfaGapfill::join_primary_phase_blocks_(
     std::map<uint32_t, ChainRefs>& components,
     std::unordered_map<const Chain*, uint64_t>& chain_lengths,
-    const std::unordered_map<uint32_t, uint8_t>& component_sexchr,
+    const std::unordered_set<uint32_t>& haploid_chr_components,
     std::deque<Chain>& rebuilt_chains
 ) const {
     // ------------------------------------------------ Large components: the chains to pair, all the primary's chains, the voters ------------------------------------------------
@@ -54,7 +54,7 @@ void GfaGapfill::join_primary_phase_blocks_(
                 if (chain_lengths.at(chain) >= params_.min_contig) chains[hap].push_back(chain);
             }
         }
-        if (std::max(bp[0], bp[1]) <= params_.dedup_len || chains[0].empty() || chains[1].empty() || part_phase_.count(chains[0].front()->sample) || component_sexchr.contains(id)) continue;
+        if (std::max(bp[0], bp[1]) <= params_.dedup_len || chains[0].empty() || chains[1].empty() || part_phase_.count(chains[0].front()->sample) || haploid_chr_components.contains(id)) continue;
         index_of.emplace(id, ids.size());
         ids.push_back(id);
         large.push_back(std::move(chains));

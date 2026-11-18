@@ -42,32 +42,6 @@ std::string boundary_table_row(
 
 }  // namespace
 
-std::vector<std::string> format_table(const std::vector<std::vector<std::string>>& rows, const char* align) {
-    const size_t columns = rows[0].size();
-    std::vector<size_t> width(columns, 0), body(columns, 0);  // widest cell, widest cell below the header
-    for (size_t r = 0; r < rows.size(); ++r) {
-        for (size_t k = 0; k < columns; ++k) {
-            width[k] = std::max(width[k], rows[r][k].size());
-            if (r > 0) body[k] = std::max(body[k], rows[r][k].size());
-        }
-    }
-    std::string border = "  +";
-    for (size_t k = 0; k < columns; ++k) border += std::string(width[k] + 2, '-') + '+';
-    std::vector<std::string> lines{border};
-    for (size_t r = 0; r < rows.size(); ++r) {
-        std::string line = "  |";
-        for (size_t k = 0; k < columns; ++k) {
-            const size_t size = rows[r][k].size(), space = width[k] - size;
-            const size_t before = r == 0 ? space / 2 : align[k] == 'l' ? 0 : align[k] == 'r' ? space : (width[k] - body[k]) / 2 + body[k] - size;
-            line += ' ' + std::string(before, ' ') + rows[r][k] + std::string(space - before, ' ') + " |";
-        }
-        lines.push_back(line);
-        if (r == 0) lines.push_back(border);
-    }
-    lines.push_back(border);
-    return lines;
-}
-
 std::string format_mb(int64_t bp, bool round_up) {
     return format_decimal((round_up ? std::ceil(bp / 1e4) : std::floor(bp / 1e4)) / 100, 2);
 }
@@ -90,12 +64,12 @@ std::vector<std::string> format_contig_moves(const std::vector<ContigMove>& move
 
     // ------------------------------------------------ Table ------------------------------------------------
     static const char* const actions[] = {"moved", "trimmed", "removed"};
-    std::vector<std::vector<std::string>> rows{{"Component", "Action", "Contig", "Start (Mb)", "End (Mb)", "New name"}};
+    std::vector<std::vector<std::string>> rows;
     for (const auto& [component, start, lead, i] : order) {
         const ContigMove& move = moves[i];
         rows.push_back({std::to_string(component), actions[static_cast<size_t>(move.action)], move.contig, format_mb(move.begin, false), format_mb(move.end, true), move.new_name});
     }
-    return format_table(rows, "nlrrrr");
+    return format_table({"Component", "Action", "Contig", "Start (Mb)", "End (Mb)", "New name"}, rows, "cccccc", "nlrrrr");
 }
 
 void GfaGapfillDebugger::path(

@@ -33,7 +33,6 @@
 #include "../include/gfa_msreads.hpp"
 #include "../include/gfa_msfix.hpp"
 #include "../include/aligner.hpp"
-#include "../include/sexchr_kmers.hpp"
 #include "../include/CommandRunner.hpp"
 
 using namespace wfa;
@@ -205,9 +204,7 @@ void run_collapse(int argc, char** argv, const std::string& command_line)
         if (!G.paths().empty()) G.rebuild_component_paths();
 
         if (ctg_mode && is_last_iter) {
-            BubbleOpts repeat_bubble_options = build_bubble_options(cfg);
-            repeat_bubble_options.keep_nested = false;
-            G.normalize_repeat_paths(cfg.collapse, std::move(repeat_bubble_options));
+            if (cfg.collapse.repeat_mask_max_period > 0) G.normalize_repeat_paths(cfg.collapse, build_bubble_options(cfg));
             if (!cfg.collapse.keep_ends) G.trim_unshared_ends();
         }
 
@@ -329,6 +326,7 @@ void run_gapfill(int argc, char** argv, const std::string& command_line)
         misassemblies = preliminary.prepare_misassemblies();
 
         if (misassemblies.empty()) {
+            preliminary.prepare_haplotypes();
             auto finder = find_gapfill_bubbles(preliminary);
             const size_t filled = preliminary.gapfill(finder->get_bubbles());
             const std::vector<GfaGapfill::VcfOutput> vcf_outputs = preliminary.save_samples(
@@ -389,6 +387,7 @@ void run_gapfill(int argc, char** argv, const std::string& command_line)
         G.load_from_GFA({input});
         G.build_component_index(false);
         G.build_topo_index(false);
+        G.prepare_haplotypes();
         auto finder = find_gapfill_bubbles(G);
         const size_t filled = G.gapfill(finder->get_bubbles());
         const std::vector<GfaGapfill::VcfOutput> vcf_outputs = G.save_samples(
@@ -625,13 +624,6 @@ void run_split(int argc, char** argv, const std::string& command_line)
     );
 }
 
-void run_sexkmers(int argc, char** argv, const std::string& command_line)
-{
-    AppConfig cfg = main_sexkmers(argc, argv);
-    cfg.sexkmers.threads = static_cast<uint32_t>(cfg.global.threads);
-    write_sexchr_kmers(cfg.sexkmers, command_line);
-}
-
 }  // namespace
 
 int run_command(
@@ -710,10 +702,6 @@ int run_command(
     }
     if (subcommand == "split") {
         run_split(argc, argv, command_line);
-        return 0;
-    }
-    if (subcommand == "sexkmers") {
-        run_sexkmers(argc, argv, command_line);
         return 0;
     }
 

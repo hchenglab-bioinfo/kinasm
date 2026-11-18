@@ -2,6 +2,7 @@
 
 #include "gfa_collapser.hpp"
 
+#include <array>
 #include <cstdint>
 #include <string>
 #include <unordered_map>
@@ -14,6 +15,8 @@ class CtgRepeatNormalizer;
 /* ================================================================================================================
  *                                        CTG COLLAPSER START
  * ================================================================================================================ */
+uint64_t compute_n50(std::vector<uint64_t> lengths);
+
 class GfaCtgCollapser : public GfaCollapser {
 public:
     using GfaCollapser::GfaCollapser;
@@ -42,8 +45,8 @@ public:
 
     void rebuild_component_paths();
 
-    // Normalize repeat-only bubbles from the final contig P-lines.
-    size_t normalize_repeat_paths(const CollapseOpts& options, BubbleOpts bubble_options);
+    // Give the contigs in bubbles inside tandem repeats the alleles of the first --repeat_sample sample with both haplotypes through them
+    void normalize_repeat_paths(const CollapseOpts& options, BubbleOpts bubble_options);
 
     // Trim the ends of contigs under --ctg_min_len that no other contig walks
     void trim_unshared_ends();
@@ -267,17 +270,12 @@ public:
         BubbleOpts bubble_options
     );
 
-    size_t run();
+    void run();
 
 private:
     struct Occurrence {
         uint32_t path{0};
         uint32_t pos{0};
-    };
-
-    struct PathAnnotation {
-        std::vector<uint8_t> repeat;
-        bool valid{false};
     };
 
     struct Edit {
@@ -287,30 +285,34 @@ private:
     };
 
     struct Candidate {
-        uint64_t length{0};
         std::vector<Edit> edits;
         std::vector<uint64_t> alternative_edges;
         std::vector<NodeId> removed_nodes;
-        std::vector<NodeId> template_nodes;
-        std::vector<uint32_t> sample_ids;
+        std::vector<NodeId> kept_nodes;
     };
 
     GfaCtgCollapser& graph_;
     const uint32_t min_repeat_len_;
     const uint32_t max_repeat_period_;
     const uint32_t max_repeat_mismatch_;
+    const std::vector<std::string> repeat_sample_;
     BubbleOpts bubble_options_;
 
-    std::vector<PathAnnotation> annotations_;
+    std::vector<std::array<uint32_t, 2>> repeat_haps_;
+    std::vector<uint32_t> mate_haps_;
+    std::vector<uint32_t> path_haps_;
+    std::vector<std::vector<uint8_t>> annotations_;
     std::unordered_map<Vertex, std::vector<Occurrence>> starts_;
     std::vector<uint32_t> path_occurrences_;
 
-    PathAnnotation annotate_path_(size_t path_id) const;
+    void rank_repeat_samples_();
+    std::vector<uint8_t> annotate_path_(size_t path_id) const;
     void annotate_paths_();
     void index_bubble_starts_(const std::vector<GfaBubble::Bubble>& bubbles);
     std::vector<uint8_t> find_repeat_sharing_bubbles_(const std::vector<GfaBubble::Bubble>& bubbles) const;
+    uint8_t find_phase_(uint32_t path_id, uint32_t begin, uint32_t end, const std::array<uint32_t, 2>& template_haps) const;
     bool build_candidate_(const GfaBubble::Bubble& bubble, Candidate& candidate) const;
-    size_t apply_candidates_(std::vector<Candidate> candidates);
+    void apply_candidates_(std::vector<Candidate> candidates);
 };
 /* ================================================================================================================
  *                                       CTG REPEAT NORMALIZER END

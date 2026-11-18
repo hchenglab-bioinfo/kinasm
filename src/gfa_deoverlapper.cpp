@@ -2353,15 +2353,8 @@ NodeId GfaDeoverlapper::materialized_segment_(SegReplace::Seg interval) const {
 void GfaDeoverlapper::rewrite_paths_(const SegReplace::Expander& expander) {
     ThreadPool pool(alignment_options_.align.threads);
     pool.parallel_for(paths_.size(), [&](size_t p) {
-        GfaPath& source = paths_[p];
-        GfaPath path;
-        path.name = std::move(source.name);
-        path.trimmed_bp = source.trimmed_bp;
-        path.trimmed_end_bp = source.trimmed_end_bp;
-        path.contig = std::move(source.contig);
-        path.contig_edits = std::move(source.contig_edits);
-        path.utg_blocks = std::move(source.utg_blocks);
-        for (Vertex vertex : source.vertices) {
+        std::vector<Vertex> vertices;
+        for (Vertex vertex : paths_[p].vertices) {
             const NodeId sid = vertex.node();
             if (sid >= nodes_.size()) continue;
             const uint32_t whole[2]{0, nodes_[sid].length};
@@ -2378,12 +2371,12 @@ void GfaDeoverlapper::rewrite_paths_(const SegReplace::Expander& expander) {
                         std::exit(1);
                     }
                     const Vertex step(mapped, SegReplace::Interval::is_reverse(interval));
-                    if (!path.vertices.empty() && path.vertices.back() == step) continue;
-                    path.vertices.push_back(step);
+                    if (!vertices.empty() && vertices.back() == step) continue;
+                    vertices.push_back(step);
                 }
             }
         }
-        source = std::move(path);
+        paths_[p].vertices.swap(vertices);
     });
     std::erase_if(paths_, [](const GfaPath& path) { return path.vertices.empty(); });
 }

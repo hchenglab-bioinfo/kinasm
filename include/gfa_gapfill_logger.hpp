@@ -15,9 +15,6 @@ struct ContigMove {
     int64_t begin{0}, end{0};
 };
 
-// A bordered log table from its rows, the header first and centred; align gives each column below: 'l' left, 'r' right, 'n' numbers right-aligned and centred as a block
-std::vector<std::string> format_table(const std::vector<std::vector<std::string>>& rows, const char* align);
-
 // bp as Mb with two decimals, rounded down (a start) or up (an end)
 std::string format_mb(int64_t bp, bool round_up);
 

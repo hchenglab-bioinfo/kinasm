@@ -101,6 +101,7 @@ public:
 
     size_t gapfill(const std::vector<GfaBubble::Bubble>& bubbles);
     std::vector<MisassemblyContig> prepare_misassemblies();
+    void prepare_haplotypes();
     void set_misassemblies(const std::vector<MisassemblyContig>& records, const std::unordered_set<std::string>& relocated);
     std::vector<VcfOutput> save_samples(const std::string& prefix, const std::string& command_line);
     void print_summary(size_t selected) const;
@@ -140,7 +141,9 @@ protected:
         bool guessed{false};  // laid after the others at a guessed place: no shared node ties it to them
         int32_t relocation{-1};  // relocation record id
         uint8_t trio_parent{0};  // trio parent of its sequence (1 father, 2 mother, 0 none), the only parent it is filled from
-        uint8_t sexchr{0};  // built-in k-mer label: 0 none, 1 chrX, 2 chrY
+        uint32_t haploid_chr{0};  // a carrier's contig: its --haploid_ref record, 1-based (odd on hap1, even on hap2); 0 none
+        uint32_t ref_chr{0};  // the --haploid_ref record most of it lies on, in any sample: a bridge of another record never fills it
+        bool haploid_shared{false};  // most of it ties records of both haplotypes (e.g. PAR): placed by the copies around it
         std::vector<Vertex> vertices;  // oriented path nodes
         std::vector<std::pair<Vertex, uint32_t>> vertex_index;  // oriented vertex -> its index on the path, sorted
         std::vector<uint32_t> bubble_positions;  // bubble node positions
@@ -205,7 +208,8 @@ protected:
             LOW_PHASE,           // --part_phase: the bridges do not carry the haplotype of both contigs (--phase_prob, --phase_guides)
             USED_END,            // left/right end already used
             COORDINATE_CONFLICT, // overlaps an already selected connection
-            CYCLE                // would create a loop
+            CYCLE,               // would create a loop
+            HAPLOID_CONFLICT     // would join contigs of two --haploid_ref chromosomes
         };
 
         uint32_t left{UINT32_MAX}, right{UINT32_MAX}, bridge{UINT32_MAX}; // left -> bridge -> right
@@ -218,7 +222,7 @@ protected:
         bool over_limits{false};  // cuts more than --max_discard or fills more than --max_gap: dropped after the --part_phase guides are counted
         std::shared_ptr<FillPath> fill; // final node-level gap sequence
         double phase_score{0.5}; // haplotype support
-        double phase_prob{1.0}; // --part_phase: the share of phase sites agreeing with the bridge at the weaker end; 1 where not counted (other samples, a male's chrX or chrY)
+        double phase_prob{1.0}; // --part_phase: the share of phase sites agreeing with the bridge at the weaker end; 1 where not counted (other samples, a --haploid_ref chromosome)
         Status status{PENDING}; // selection result
     };
 
@@ -289,6 +293,7 @@ protected:
         uint8_t min_mapq{30};
         std::string preset{"asm5"};
     } mm2_;
+    static constexpr uint64_t CHUNK_BP = 20'000'000;  // the longest piece of a contig mapped at once
 
     std::vector<uint8_t> bubble_nodes_;
     std::unordered_set<std::string> full_phase_;  // samples phased along the whole genome (--full_phase), e.g. trio-binned
@@ -300,16 +305,13 @@ protected:
     std::vector<Fragment> fragments_;
     std::unordered_map<std::string, std::string> moved_names_;  // contig moved onto the other haplotype -> its new name
     std::unordered_set<uint32_t> haploid_components_;  // components where a haploid chromosome was moved onto one haplotype
-    std::vector<std::array<uint32_t, 2>> node_sexchr_bp_;  // node -> bp covered by the built-in chrX-only and chrY-only k-mers
-    std::unordered_set<std::string> male_samples_;  // samples with --haploid_xy bp of chrY
+    std::vector<std::pair<uint32_t, uint32_t>> path_haploid_chrs_;  // P line -> haploid_chr and ref_chr of its contig, from prepare_haplotypes() for gapfill()
     std::vector<std::vector<Vertex>> duplicate_walks_;  // the copies the haploid duplicate removal gave up, along the layout
     std::unordered_map<uint32_t, uint64_t> backbone_bp_;  // component -> backbone path length
     std::map<std::string, std::array<std::vector<Chain>, 2>> sample_chains_;  // sample -> haplotype -> chains
     std::vector<GapRecord> records_;
     std::vector<RelocationRecord> relocations_;
-    std::vector<MisassemblyContig> misassemblies_;
     std::unordered_map<std::string, uint32_t> misassembly_index_;
-    std::unordered_set<std::string> relocated_misassemblies_;
 
     // ================================================= Clear state =================================================
     void clear_state_();
@@ -318,13 +320,12 @@ protected:
     void index_bubble_nodes_(const std::vector<GfaBubble::Bubble>& bubbles);
     void build_fragments_();
     void build_graph_order_();
-    void find_male_samples_();
-    uint8_t label_sexchr_(const std::vector<Vertex>& vertices, uint64_t length) const;
+    void label_haploid_contigs_();
     void move_misplaced_contigs_();
     void move_contig_(Fragment& fragment, uint8_t to);
     void retag_moved_contigs_(size_t first, size_t last, const std::vector<size_t>& moved);
     int64_t locate_short_contig_(const Fragment& contig) const;
-    void remove_duplicate_copies_(size_t first, size_t last, uint32_t to_id, bool sexchr_group, std::vector<ContigMove>& moves);
+    void remove_duplicate_copies_(size_t first, size_t last, bool carrier, std::vector<ContigMove>& moves);
     void index_link_sources_();
     void assign_trio_parents_();
     static bool parse_path_name_(const std::string& name, std::string& sample, uint8_t& hap);
@@ -371,8 +372,7 @@ protected:
 
     // ================================================= Select the primary chains =================================================
     PrimarySelection select_primary_chains_() const;
-    std::pair<uint8_t, uint8_t> label_component_sexchr_(const ChainRefs& pair, const std::unordered_map<const Chain*, uint64_t>& chain_lengths) const;
-    ChainRefs place_small_primary_chains_(std::map<uint32_t, ChainRefs>& components, const std::unordered_map<const Chain*, uint64_t>& chain_lengths, const std::unordered_map<uint32_t, uint8_t>& component_sexchr) const;
+    ChainRefs place_small_primary_chains_(std::map<uint32_t, ChainRefs>& components, const std::unordered_map<const Chain*, uint64_t>& chain_lengths, const std::unordered_set<uint32_t>& haploid_chr_components) const;
 
     // ================================================= Join the primary's phase blocks =================================================
     // A hap1 and a hap2 chain of the primary and their anchors: nodes the sample walks twice in the component, once on each chain, in one direction and order
@@ -391,7 +391,7 @@ protected:
     struct PhaseSite;
     struct PhaseSites;
     struct PhaseSwap;
-    void join_primary_phase_blocks_(std::map<uint32_t, ChainRefs>& components, std::unordered_map<const Chain*, uint64_t>& chain_lengths, const std::unordered_map<uint32_t, uint8_t>& component_sexchr, std::deque<Chain>& rebuilt_chains) const;
+    void join_primary_phase_blocks_(std::map<uint32_t, ChainRefs>& components, std::unordered_map<const Chain*, uint64_t>& chain_lengths, const std::unordered_set<uint32_t>& haploid_chr_components, std::deque<Chain>& rebuilt_chains) const;
     std::vector<PhasePair> pair_chains_(const ChainRefs& chains, const std::unordered_map<NodeId, uint32_t>& occurrences) const;
     bool span_locus_(const std::vector<PhasePair>& pairs, const Chain* holder, uint8_t holder_hap, uint64_t begin, uint64_t end) const;
     PhaseSites find_phase_sites_(const ChainRefs& chains, const std::vector<const Chain*>& all_chains) const;
@@ -410,6 +410,7 @@ protected:
     std::string fragment_sequence_(const Fragment& fragment, uint32_t begin, uint32_t end) const;
     std::string fragment_subsequence_(const Fragment& fragment, uint64_t begin, uint64_t end) const;
     uint64_t chain_length_(const Chain& chain) const;
+    uint32_t chain_haploid_chr_(const Chain& chain) const;
     static uint64_t ng50_(std::vector<uint64_t> lengths, uint64_t component_bp);
 };
 
