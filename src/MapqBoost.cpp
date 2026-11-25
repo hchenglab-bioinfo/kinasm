@@ -784,6 +784,7 @@ int MapqBooster::run(const std::string& input_file, const std::string& output_fi
 
     while (true) {
         int ret = sam_read1(in.get(), hdr.get(), rec.get());
+        if (ret < -1) { error_stream() << "Read error: " << input_path << "\n"; std::exit(3); }
         if (ret < 0) break;
 
         tracker.hit();
@@ -838,6 +839,7 @@ int MapqBooster::run(const std::string& input_file, const std::string& output_fi
 
     log_stream() << "  - Alignments written: " << st.written << "\n";
     log_stream() << "  - Alignments with a new MAPQ: " << st.changed << "\n";
+    if (sam_close(out.release()) != 0) { error_stream() << "Write error: " << output_path << "\n"; std::exit(3); }
 
     return 0;
 }

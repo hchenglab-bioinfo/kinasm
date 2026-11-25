@@ -1,6 +1,7 @@
 #pragma once
 #include <iostream>
 #include <chrono>
+#include <cstdio>
 #include <ctime>
 #include <string>
 #include <vector>
@@ -16,6 +17,7 @@ inline std::ostream& output_stream() { return std::cout; }
 namespace logger_detail {
 inline const auto start_wall = std::chrono::steady_clock::now();
 inline const std::clock_t start_cpu = std::clock();
+inline const bool line_buffered = (std::setvbuf(stderr, nullptr, _IOLBF, BUFSIZ), std::cerr.unsetf(std::ios::unitbuf), true);
 
 inline std::string format_function(const char* function) {
     std::string text(function);
