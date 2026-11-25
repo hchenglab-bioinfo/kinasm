@@ -2,6 +2,12 @@
 
 Main work of this branch (v0.1.3 to v0.2): `collapse` gains CTG mode, which collapses the hap1/hap2 contigs of every sample into one graph. `msreads` then extracts the reads of the low-confidence and gap regions, the user co-assembles them, `msfix` brings the co-assemblies into the graph, and `gapfill` fills the contig gaps.
 
+## v0.2-r55 (one thread option for mapq_boost) (2026-11-24)
+
+### Removed (restore from v0.2-r54, commit 28c3c6e)
+
+- `mapq_boost --io_threads`: reading and writing SAM/BAM use the `-t` threads.
+
 ## v0.2-r54 (trusted repeat alleles and haploid FASTA) (2026-11-18)
 
 ### Changed

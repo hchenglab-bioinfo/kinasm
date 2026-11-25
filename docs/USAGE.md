@@ -178,7 +178,6 @@ liftasm mapq_boost -t 8 --name_check -m hap1_hap2.map -i reads.namesort.bam -o r
 | `--name_check` | stop if the input is not sorted by read name |
 | `--sub_ovlp_frac FLOAT` `[0.95]` | read overlap for two alignments to be compared |
 | `--lift_hops INT` `[8]` | most map records chained |
-| `--io_threads INT` `[4]` | input/output threads |
 | `-g FASTA -e MOTIF ... --rc` | restriction sites for Hi-C, Pore-C or CiFi reads; `^` marks the cut |
 
 ## `deoverlap`

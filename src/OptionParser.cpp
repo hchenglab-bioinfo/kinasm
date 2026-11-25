@@ -570,10 +570,6 @@ static void validate_and_print(int argc, char** argv, AppConfig& cfg) {
                 cfg.global.threads >= 1,
                 "-t/--threads must be >= 1"
             );
-            ensure(
-                cfg.global.IOthreads >= 1,
-                "--io_threads must be >= 1"
-            );
             if ((!cfg.ressit.genome_file.empty() || cfg.ressit.enzymes.size() > 0)) {
                 ensure(!cfg.ressit.genome_file.empty(), "-g/--genome is required");
                 ensure(!cfg.ressit.enzymes.empty(), "-e/--enzyme is required");
@@ -2668,7 +2664,6 @@ void help_mapq_boost(std::ostream& out, char** argv, bool advanced) {
 
     hp.section("General options");
     hp.line("-t, --threads", "INT", "number of threads [" + std::to_string(GlobalOpts().threads) + "]");
-    hp.line("--io_threads", "INT", "threads for reading and writing SAM/BAM [" + std::to_string(GlobalOpts().IOthreads) + "]");
     if (advanced) hp.line("-d, --debug", "", "debug mode (forces threads=1)");
     hp.line("-h, --help", "", "show basic options");
     hp.line("-H, --advanced", "", "show advanced options");
@@ -2716,7 +2711,6 @@ AppConfig main_mapq_boost(int argc, char** argv) {
         {"rc",              no_argument,       nullptr, 4001},
 
         {"threads",         required_argument, nullptr, 't'},
-        {"io_threads",      required_argument, nullptr, 5001},
         {"debug",           no_argument,       nullptr, 'd'},
         {"help",            no_argument,       nullptr, 'h'},
         {"advanced",        no_argument,       nullptr, 'H'},
@@ -2846,10 +2840,6 @@ AppConfig main_mapq_boost(int argc, char** argv) {
 
             case 't': {
                 cfg.global.threads = std::max(1, parse_int_arg_(optarg, "--threads"));
-                break;
-            }
-            case 5001: {
-                cfg.global.IOthreads = std::max(1, parse_int_arg_(optarg, "--io_threads"));
                 break;
             }
             case 'd': {

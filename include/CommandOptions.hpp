@@ -18,7 +18,6 @@ struct GlobalOpts {
     int minimizerW = 30;
 
     int threads   = 4;
-    int IOthreads = 4;
     bool debug    = false;
 };
 
@@ -276,7 +275,6 @@ struct MapqBoostOpts {
     double close_as_eps = 0.01;
 
     int threads = 4;
-    int io_threads = 4;
 };
 
 struct LiftoverOpts {

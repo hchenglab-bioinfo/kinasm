@@ -234,20 +234,12 @@ static inline double query_overlap_frac(uint32_t b1, uint32_t e1, uint32_t b2, u
     return den ? (double)ov / (double)den : 0.0;
 }
 
-static MapqBoostOpts normalize_params(MapqBoostOpts params)
-{
-    if (params.batch == 0) params.batch = 20'000;
-    if (params.threads <= 0) params.threads = static_cast<int>(std::max(1u, std::thread::hardware_concurrency()));
-    params.io_threads = std::max(1, params.io_threads);
-    return params;
-}
-
 MapqBooster::MapqBooster(
     const coordmap::CoordMap& coormap_idx,
     const rsite::Index& rsite_idx,
     MapqBoostOpts params
 )
-    : coormap_idx_(coormap_idx), rsite_idx_(rsite_idx), params_(normalize_params(std::move(params)))
+    : coormap_idx_(coormap_idx), rsite_idx_(rsite_idx), params_(std::move(params))
 {}
 
 // Score formula:
@@ -708,7 +700,7 @@ int MapqBooster::run(const std::string& input_file, const std::string& output_fi
     htsFile* in_raw = sam_open(input_path.c_str(), "r");
     if (!in_raw) { error_stream() << input_path << ": No such file or directory\n"; std::exit(3); }
     std::unique_ptr<htsFile, void(*)(htsFile*)> in(in_raw, [](htsFile* f){ if (f) sam_close(f); });
-    hts_set_threads(in.get(), params_.io_threads);
+    if (params_.threads > 1) hts_set_threads(in.get(), params_.threads);
 
     sam_hdr_t* hdr_raw = sam_hdr_read(in.get());
     if (!hdr_raw) { error_stream() << "Header read failed"; std::exit(3); }
@@ -719,7 +711,7 @@ int MapqBooster::run(const std::string& input_file, const std::string& output_fi
     htsFile* out_raw = sam_open(output_path.c_str(), mode.c_str());
     if (!out_raw) { error_stream() << output_path << ": No such file or directory\n"; std::exit(3); }
     std::unique_ptr<htsFile, void(*)(htsFile*)> out(out_raw, [](htsFile* f){ if (f) sam_close(f); });
-    hts_set_threads(out.get(), params_.io_threads);
+    if (params_.threads > 1) hts_set_threads(out.get(), params_.threads);
 
     if (sam_hdr_write(out.get(), hdr.get()) < 0) { error_stream() << "Header write failed"; std::exit(3); }
 

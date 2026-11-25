@@ -420,7 +420,6 @@ void run_mapq_boost(int argc, char** argv, const std::string& command_line)
     }
 
     cfg.mapq_boost.threads = cfg.global.threads;
-    cfg.mapq_boost.io_threads = cfg.global.IOthreads;
     mapqboost::MapqBooster booster(coormap_idx, rsite_idx, cfg.mapq_boost);
 
     booster.run(cfg.mapq_boost.input_file, cfg.mapq_boost.output_file);
