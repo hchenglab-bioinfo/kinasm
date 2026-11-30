@@ -1,5 +1,6 @@
 #include "../include/GZ_chunk_reader.hpp"
 #include "../include/logger.hpp"
+#include "../include/ThreadPool.hpp"
 
 #include <cstring>
 #include <htslib/bgzf.h>
@@ -11,7 +12,7 @@ GzChunkReader::GzChunkReader(const std::string& file_path, uint32_t threads)
         error_stream() << file_path_ << ": No such file or directory\n";
         std::exit(1);
     }
-    if (threads > 1) bgzf_mt(file_, static_cast<int>(threads), 0);
+    if (threads > 1) bgzf_mt(file_, std::min<uint32_t>(threads, HTS_MAX_THREADS), 0);
 }
 
 GzChunkReader::~GzChunkReader() {

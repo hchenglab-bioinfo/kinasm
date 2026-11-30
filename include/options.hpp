@@ -8,7 +8,7 @@ namespace opt {
 struct ChainOpts {
     uint16_t k;
     uint16_t w;
-    uint16_t threads;
+    int      threads;
 
     int bw;             // diagonal bandwidth
     int max_skip;       // MAX_SKIP
@@ -51,7 +51,7 @@ struct AnchorOpts {
 struct ExtendOpts {
     uint16_t k;
     uint16_t w;
-    uint16_t threads;
+    int      threads;
 
     uint32_t flank_pad;               // Extra sequence (bp) to include beyond chain ends for flank SW
     int      match;                   // Match score for WFA
@@ -77,7 +77,7 @@ struct ExtendOpts {
 struct AlignOpts {
     uint16_t k;
     uint16_t w;
-    uint16_t threads;
+    int      threads;
     uint32_t buffer_size;
     uint32_t queue_cap;
 
@@ -92,7 +92,7 @@ struct InitParams {
     double sec_pri_ratio{0.8};
     int sec_pri_num{5};
     bool out_paf{false};
-    uint16_t threads{4};
+    int threads{4};
 };
 
 struct AlignmentOptions {

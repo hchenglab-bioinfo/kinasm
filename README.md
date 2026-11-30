@@ -19,7 +19,7 @@ For a family with trio-binned children, run `collapse` with `--repeat_mask 0,0,0
 liftasm requires Linux, GCC 12.2 or newer, CMake 3.20 or newer, zlib, bzip2, liblzma, and POSIX threads. `libcurl` is optional.
 
 ```bash
-git clone https://github.com/duzezhen/liftasm.git
+git clone https://github.com/hchenglab-bioinfo/liftasm.git
 cd liftasm
 git submodule update --init --recursive
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
@@ -168,7 +168,7 @@ Only alignments with MAPQ at most 3 are raised, to at most 60 (`--mapq_low`, `--
 
 ## Help and documentation
 
-`liftasm <command> -h` shows the main options of a command, and `-H` shows all of them. [`docs/USAGE.md`](docs/USAGE.md) explains each command and the options worth changing.
+`liftasm <command> -h` shows the main options of a command, and `-H` shows all of them. The [liftasm documentation](https://liftasm.readthedocs.io) explains each command and the options worth changing.
 
 ## Limitations
 

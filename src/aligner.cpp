@@ -72,7 +72,7 @@ void Alignmenter::align(
             error_stream() << read << ": No such file or directory\n";
             std::exit(1);
         }
-        if (alignParams_.threads > 1) bgzf_mt(fq, alignParams_.threads, 0);
+        if (alignParams_.threads > 1) bgzf_mt(fq, std::min(alignParams_.threads, HTS_MAX_THREADS), 0);
         kseq_t* ks = kseq_init(fq);
 
         while (kseq_read(ks) >= 0) {

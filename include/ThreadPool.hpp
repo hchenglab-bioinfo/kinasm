@@ -1,5 +1,6 @@
 #pragma once
 #include <algorithm>
+#include <cstdlib>
 #include <vector>
 #include <thread>
 #include <future>
@@ -15,6 +16,8 @@
 #include <shared_mutex>
 #include "BlockingQueue.hpp"
 
+constexpr int HTS_MAX_THREADS = 32;
+
 class ThreadPool {
 public:
     explicit ThreadPool(size_t n_threads = std::thread::hardware_concurrency(), size_t queue_capacity = 0)
@@ -22,8 +25,14 @@ public:
     {
         if (n_threads == 0) n_threads = 1;
         n_threads_ = n_threads;
-        for (size_t i = 0; i < n_threads_; ++i) {
-            workers_.emplace_back([this]{ this->worker_loop_(); });
+        try {
+            for (size_t i = 0; i < n_threads_; ++i) {
+                workers_.emplace_back([this]{ this->worker_loop_(); });
+            }
+        } catch (const std::exception& e) {
+            stop();
+            error_stream() << "failed to start " << n_threads_ << " threads: " << e.what() << '\n';
+            std::exit(1);
         }
     }
 

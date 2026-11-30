@@ -700,7 +700,7 @@ int MapqBooster::run(const std::string& input_file, const std::string& output_fi
     htsFile* in_raw = sam_open(input_path.c_str(), "r");
     if (!in_raw) { error_stream() << input_path << ": No such file or directory\n"; std::exit(3); }
     std::unique_ptr<htsFile, void(*)(htsFile*)> in(in_raw, [](htsFile* f){ if (f) sam_close(f); });
-    if (params_.threads > 1) hts_set_threads(in.get(), params_.threads);
+    if (params_.threads > 1) hts_set_threads(in.get(), std::min(params_.threads, HTS_MAX_THREADS));
 
     sam_hdr_t* hdr_raw = sam_hdr_read(in.get());
     if (!hdr_raw) { error_stream() << "Header read failed"; std::exit(3); }
@@ -711,7 +711,7 @@ int MapqBooster::run(const std::string& input_file, const std::string& output_fi
     htsFile* out_raw = sam_open(output_path.c_str(), mode.c_str());
     if (!out_raw) { error_stream() << output_path << ": No such file or directory\n"; std::exit(3); }
     std::unique_ptr<htsFile, void(*)(htsFile*)> out(out_raw, [](htsFile* f){ if (f) sam_close(f); });
-    if (params_.threads > 1) hts_set_threads(out.get(), params_.threads);
+    if (params_.threads > 1) hts_set_threads(out.get(), std::min(params_.threads, HTS_MAX_THREADS));
 
     if (sam_hdr_write(out.get(), hdr.get()) < 0) { error_stream() << "Header write failed"; std::exit(3); }
 

@@ -2,6 +2,17 @@
 
 Main work of this branch (v0.1.3 to v0.2): `collapse` gains CTG mode, which collapses the hap1/hap2 contigs of every sample into one graph. `msreads` then extracts the reads of the low-confidence and gap regions, the user co-assembles them, `msfix` brings the co-assemblies into the graph, and `gapfill` fills the contig gaps.
 
+## v0.2-r56 (thread start errors and htslib thread cap) (2026-11-29)
+
+### Changed
+
+- Threaded BGZF, SAM, BAM and CRAM I/O uses at most 32 threads per file. Before, all `-t` threads.
+- `docs/USAGE.md` is replaced by a Read the Docs site built from `docs/`.
+
+### Fixed
+
+- A command that cannot start its worker threads exits with an error (code 1). Before, it aborted.
+
 ## v0.2-r55 (mapq_boost threads and I/O errors, faster logs) (2026-11-24)
 
 ### Removed (restore from v0.2-r54, commit 28c3c6e)

@@ -1,5 +1,6 @@
 #include "../include/save.hpp"
 #include "../include/logger.hpp"
+#include "../include/ThreadPool.hpp"
 
 #include <htslib/bgzf.h>
 
@@ -14,7 +15,7 @@ SAVE::SAVE(const std::string& outFileName, uint32_t threads)
             error_stream() << outputFileName_ << ": No such file or directory\n";
             std::exit(1);
         }
-        if (threads > 1) bgzf_mt(bgzfO_, static_cast<int>(threads), 0);
+        if (threads > 1) bgzf_mt(bgzfO_, std::min<uint32_t>(threads, HTS_MAX_THREADS), 0);
     } else if (!outputFileName_.empty()) {
         fpO.open(outputFileName_, std::ios::out);
         if (!fpO) {

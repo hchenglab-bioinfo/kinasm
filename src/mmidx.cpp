@@ -549,7 +549,7 @@ void MinimizerIndex::count_depth(const std::vector<std::string>& reads)
             error_stream() << path << ": No such file or directory\n";
             std::exit(1);
         }
-        if (n_threads > 1) bgzf_mt(fp, static_cast<int>(n_threads), 0);
+        if (n_threads > 1) bgzf_mt(fp, std::min<size_t>(n_threads, HTS_MAX_THREADS), 0);
         kseq_t* ks = kseq_init(fp);
 
         std::unique_ptr<ReadBatch> batch = std::make_unique<ReadBatch>();
