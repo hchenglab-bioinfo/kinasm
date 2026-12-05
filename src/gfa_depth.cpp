@@ -1,20 +1,16 @@
 #include <cassert>
 #include <iostream>
-#include <zlib.h>
 
-#include "../include/progress_tracker.hpp"
-#include "../include/logger.hpp"
-#include "../include/gfa_depth.hpp"
-#include "../include/kseq.h"
-#include "../include/ThreadPool.hpp"
-#include "../include/save.hpp"
-#include "../include/options.hpp"
-
-KSEQ_INIT(gzFile, gzread)
+#include "progress_tracker.hpp"
+#include "logger.hpp"
+#include "gfa_depth.hpp"
+#include "ThreadPool.hpp"
+#include "save.hpp"
+#include "options.hpp"
 
 
 void GfaDepth::build_segment_offsets_(
-    std::vector<uint32_t>& seg_offsets,
+    std::vector<uint64_t>& seg_offsets,
     uint64_t& total_len
 ) {
     const size_t nseg = nodes_.size();
@@ -31,7 +27,7 @@ void GfaDepth::build_segment_offsets_(
 
 void GfaDepth::fill_pos_depth_from_index_(
     const mmidx::MinimizerIndex& GIndex,
-    const std::vector<uint32_t>& seg_offsets,
+    const std::vector<uint64_t>& seg_offsets,
     std::vector<uint16_t>& pos_depth,
     std::vector<uint32_t>& pos_freq
 ) {
@@ -59,7 +55,7 @@ void GfaDepth::fill_pos_depth_from_index_(
             const uint32_t off    = mmidx::offset(positions[j]);
             if (seg_id >= nseg) continue;
 
-            const uint32_t abs_pos = seg_offsets[seg_id] + off;
+            const uint64_t abs_pos = seg_offsets[seg_id] + off;
             if (abs_pos >= pos_depth.size()) continue;
 
             pos_depth[abs_pos] = depth;
@@ -69,7 +65,7 @@ void GfaDepth::fill_pos_depth_from_index_(
 }
 
 void GfaDepth::compute_segment_avg_depth_(
-    const std::vector<uint32_t>& seg_offsets,
+    const std::vector<uint64_t>& seg_offsets,
     const std::vector<uint16_t>& pos_depth,
     const std::vector<uint32_t>& pos_freq,
     std::vector<float>& seg_avg_depth
@@ -102,16 +98,16 @@ void GfaDepth::compute_segment_avg_depth_(
 
 void GfaDepth::write_kmer_depth_bed_(
     const std::string& out_file,
-    const std::vector<uint32_t>& seg_offsets,
+    const std::vector<uint64_t>& seg_offsets,
     const std::vector<uint16_t>& pos_depth,
     const std::vector<uint32_t>& pos_freq,
     const std::vector<float>&    seg_avg_depth
 ) {
-    SAVE saver(out_file, 10 * 1024 * 1024);  // 10MB buffer
+    SAVE saver(out_file);
     std::string line; line.reserve(1 * 1024 * 1024);
 
     // Header: average depth section
-    saver.save("## liftasm depth (from k-mer)\n");
+    saver.save("## kinasm depth (from k-mer)\n");
     saver.save("## Segment\tLength\tAvgDepth\n");
     for (size_t s = 0; s < nodes_.size(); ++s) {
         line.clear();
@@ -125,7 +121,7 @@ void GfaDepth::write_kmer_depth_bed_(
         saver.save(line);
     }
 
-    if (!base_depth_) return;
+    if (!params_.base_depth) return;
 
     // Base-level section: chrom  pos  depth  freq
     saver.save("## chrom\tpos\tdepth\tfreq\n");
@@ -152,7 +148,7 @@ bool GfaDepth::count_from_kmer(
     const mmidx::MinimizerIndex& GIndex,
     const std::string& out_file
 ) {
-    log_stream() << "Computing node depth from k-mer index ..." << "\n";
+    stage_stream() << "Computing node depth from read k-mers ..." << "\n";
 
     if (GIndex.size() == 0) {
         error_stream() << "k-mer index is empty. Please check the input GFA file for correctness.\n";
@@ -160,7 +156,7 @@ bool GfaDepth::count_from_kmer(
     }
 
     // 1) Build segment offsets
-    std::vector<uint32_t> seg_offsets;
+    std::vector<uint64_t> seg_offsets;
     uint64_t total_len = 0;
     build_segment_offsets_(seg_offsets, total_len);
 
@@ -193,18 +189,18 @@ bool GfaDepth::count_from_kmer(
 // ----------------------- count depth from GAF alignments -----------------------
 
 bool GfaDepth::pass_gaf_filters_(const kgaf::Record& rec) {
-    if (min_mapq_ > 0) {
-        if (rec.mapq < min_mapq_) return false;
+    if (params_.min_mapq > 0) {
+        if (rec.mapq < params_.min_mapq) return false;
     }
 
-    if (min_align_frac_ > 0.0) {
+    if (params_.min_frac > 0.0) {
         const uint64_t qlen  = rec.qlen;
         const uint64_t qs    = rec.qstart;
         const uint64_t qe    = rec.qend;
         if (qlen == 0) return false;
         const uint64_t aln   = (qe > qs ? (qe - qs) : 0);
         const double   frac  = static_cast<double>(aln) / static_cast<double>(qlen);
-        if (frac < min_align_frac_) return false;
+        if (frac < params_.min_frac) return false;
     }
 
     return true;
@@ -219,9 +215,8 @@ bool GfaDepth::build_concatenated_path_(
     if (steps.empty()) return false;
     P.reserve(steps.size());
     for (const auto& st : steps) {
-        auto it = name_to_id_map_.find(std::string(st.name));
-        if (it == name_to_id_map_.end()) return false;
-        const uint32_t sid  = (uint32_t)it->second;
+        const NodeId   sid  = node_id(st.name);
+        if (sid == NodeId::none()) return false;
         const uint32_t slen = nodes_[sid].length;
         P.push_back(Step{sid, slen, path_len, st.rev});
         path_len += slen;
@@ -234,7 +229,7 @@ bool GfaDepth::accumulate_cigar_(
     const std::vector<kgaf::CigarOp>& ops,
     const std::vector<Step>& P,
     const uint64_t path_len,
-    const std::vector<uint32_t>& seg_offsets,
+    const std::vector<uint64_t>& seg_offsets,
     std::vector<uint8_t>& coverage
 ) {
     if (P.empty() || ops.empty()) return false;
@@ -248,7 +243,7 @@ bool GfaDepth::accumulate_cigar_(
     }
     if (si < 0) return false;
 
-    uint32_t seg_id   = P[si].seg_id;
+    NodeId   seg_id   = P[si].seg_id;
     uint32_t seg_len  = P[si].seg_len;
     uint64_t step_beg = P[si].path_beg;
     bool     rev      = P[si].rev;
@@ -283,7 +278,7 @@ bool GfaDepth::accumulate_cigar_(
                 // map path-local positions to segment coordinates (consider reverse)
                 if (!rev) {
                     // forward: seg_pos increases with rpos_in_step
-                    uint32_t abs = seg_offsets[seg_id] + rpos_in_step;
+                    const uint64_t abs = seg_offsets[seg_id] + rpos_in_step;
                     uint8_t* p = coverage.data() + abs;
                     for (uint32_t k = 0; k < run; ++k) { uint8_t& v = p[k]; v = (v == 255 ? 255 : uint8_t(v + 1)); }
                 } else {
@@ -316,15 +311,15 @@ bool GfaDepth::accumulate_cigar_(
 
 void GfaDepth::write_gaf_depth_bed_(
     const std::string& out_file,
-    const std::vector<uint32_t>& seg_offsets,
+    const std::vector<uint64_t>& seg_offsets,
     const std::vector<uint8_t>& coverage
 ) {
     const size_t n = nodes_.size();
-    SAVE saver(out_file, 10 * 1024 * 1024);
+    SAVE saver(out_file);
     std::string line; line.reserve(256);
 
     // header like k-mer version
-    saver.save("## liftasm depth (from GAF)\n");
+    saver.save("## kinasm depth (from GAF)\n");
     saver.save("## Segment\tLength\tAvgDepth\n");
 
     // average depth per segment
@@ -346,7 +341,7 @@ void GfaDepth::write_gaf_depth_bed_(
         saver.save(line);
     }
 
-    if (!base_depth_) return;
+    if (!params_.base_depth) return;
 
     // run-length coverage per segment: chrom  start  depth
     saver.save("## chrom\tpos\tdepth\n");
@@ -372,21 +367,17 @@ void GfaDepth::write_gaf_depth_bed_(
 
 bool GfaDepth::count_from_gaf(const std::string& gaf_path, const std::string& out_file)
 {
-    log_stream() << "Computing node depth from GAF alignments ..." << "\n";
+    stage_stream() << "Computing node depth from GAF alignments ..." << "\n";
 
     // Build segment offsets
     const size_t n = nodes_.size();
-    std::vector<uint32_t> seg_offsets;
+    std::vector<uint64_t> seg_offsets;
     uint64_t total_len = 0;
     build_segment_offsets_(seg_offsets, total_len);
     std::vector<uint8_t> coverage(seg_offsets.back(), 0);
     
     // I/O
-    kgaf::ReaderAuto reader(gaf_path);
-    if (!reader.good()) {
-        error_stream() << gaf_path << ": No such file or directory\n";
-        std::exit(1);
-    }
+    kgaf::Reader reader(gaf_path, threads_);
 
     auto tracker = ProgressTracker::Every(30000);  // print every 30,000 reads
 
@@ -433,14 +424,14 @@ bool GfaDepth::count_from_gaf(const std::string& gaf_path, const std::string& ou
 
 void GfaDepth::write_A_depth_bed_(
     const std::string& out_file,
-    const std::vector<uint32_t>& seg_offsets,
+    const std::vector<uint64_t>& seg_offsets,
     const std::vector<uint32_t>& depth
 ) {
     const size_t n = nodes_.size();
-    SAVE saver(out_file, 10 * 1024 * 1024);
+    SAVE saver(out_file);
     std::string line; line.reserve(256);
 
-    saver.save("## liftasm depth (from GFA A-lines)\n");
+    saver.save("## kinasm depth (from GFA A-lines)\n");
     saver.save("## Segment\tLength\tAvgDepth\n");
 
     // average depth per segment
@@ -464,7 +455,7 @@ void GfaDepth::write_A_depth_bed_(
         saver.save(line);
     }
 
-    if (!base_depth_) return;
+    if (!params_.base_depth) return;
 
     // base-level depth per segment
     saver.save("## chrom\tpos\tdepth\n");
@@ -487,17 +478,17 @@ void GfaDepth::write_A_depth_bed_(
 
 bool GfaDepth::count_from_A(const std::string& out_file)
 {
-    log_stream() << "Computing node depth from GFA A-lines ..." << "\n";
+    stage_stream() << "Computing node depth from GFA A-lines ..." << "\n";
 
     // Segment offsets
-    std::vector<uint32_t> seg_offsets;
+    std::vector<uint64_t> seg_offsets;
     uint64_t total_len = 0;
     build_segment_offsets_(seg_offsets, total_len);
 
     std::vector<uint32_t> depth(total_len, 0);
 
     for (const auto& a : alignments_) {
-        const uint32_t seg_id = (uint32_t)a.unitig_node_id;
+        const NodeId seg_id = a.unitig_node_id;
         if (seg_id >= nodes_.size()) continue;
 
         const uint32_t seg_len = nodes_[seg_id].length;
@@ -513,7 +504,7 @@ bool GfaDepth::count_from_A(const std::string& out_file)
         uint32_t u_end = u_beg + aln_len;
         if (u_end > seg_len) u_end = seg_len;
 
-        const uint32_t base0 = seg_offsets[seg_id];
+        const uint64_t base0 = seg_offsets[seg_id];
         for (uint32_t p = u_beg; p < u_end; ++p) {
             depth[base0 + p] += 1;
         }

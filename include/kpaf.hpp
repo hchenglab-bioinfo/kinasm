@@ -4,7 +4,7 @@
 #include <string_view>
 #include <ostream>
 
-#include "kio.hpp"
+#include "GZ_chunk_reader.hpp"
 
 namespace paf {
 
@@ -120,11 +120,12 @@ static inline std::string cigar_swap(std::string_view cg) {
 
 class Reader {
 public:
-    explicit Reader(const std::string& path) : lr_(path) {}
+    explicit Reader(const std::string& path) : in_(path) {}
 
     bool next(Record& r) {
         std::string line;
-        while (lr_.getline(line)) {
+        while (in_.readLine(line)) {
+            if (!line.empty() && line.back() == '\r') line.pop_back();
             if (line.empty() || line[0] == '#') continue;
             return parse_line_(line, r);
         }
@@ -132,7 +133,7 @@ public:
     }
 
 private:
-    kio::LineReader lr_;
+    GzChunkReader in_;
 
     static bool parse_line_(const std::string& s, Record& r) {
         std::string_view v(s);

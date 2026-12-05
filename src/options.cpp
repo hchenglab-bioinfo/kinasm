@@ -1,22 +1,29 @@
-#include "../include/options.hpp"
+#include "options.hpp"
 #include <algorithm>
 
 namespace opt {
 
-void init_opts(uint16_t k, uint16_t w, double sec_pri_ratio, int sec_pri_num, bool outPAF, uint16_t t, ChainOpts& c, AnchorOpts& a, ExtendOpts& e, AlignOpts& al) {
-    al.k = k;
-    al.w = w;
-    al.threads = t;
+AlignmentOptions init_opts(const InitParams& params) {
+    AlignmentOptions options;
+    ChainOpts& c = options.chain;
+    AnchorOpts& a = options.anchor;
+    ExtendOpts& e = options.extend;
+    AlignOpts& al = options.align;
+
+    al.k = params.k;
+    al.w = params.w;
+    al.threads = params.threads;
     al.buffer_size = 10;
     al.queue_cap = 1e3;
-    al.sec_pri_ratio = sec_pri_ratio;
-    al.sec_pri_num = sec_pri_num;
-    al.outPAF = outPAF;
+    al.sec_pri_ratio = params.sec_pri_ratio;
+    al.sec_pri_num = params.sec_pri_num;
+    al.outPAF = params.out_paf;
 
-    c.k = k;
-    c.w = w;
-    c.threads = t;
+    c.k = params.k;
+    c.w = params.w;
+    c.threads = params.threads;
     c.mid_occ_frac = 2e-4f;
+    c.max_mid_occ = 500;
     c.q_occ_frac = 0.01f;
     c.bw = 500;
     c.max_skip = 25;
@@ -40,9 +47,9 @@ void init_opts(uint16_t k, uint16_t w, double sec_pri_ratio, int sec_pri_num, bo
     a.max_kept = 10;
     a.min_group_overlap_frac = 0.01f;
 
-    e.k = k;
-    e.w = w;
-    e.threads = t;
+    e.k = params.k;
+    e.w = params.w;
+    e.threads = params.threads;
     e.flank_pad = 30;
     e.match = 0;
     e.mismatch = 4;
@@ -55,11 +62,13 @@ void init_opts(uint16_t k, uint16_t w, double sec_pri_ratio, int sec_pri_num, bo
     e.hard_clip = false;
     e.dyn_rescue_enable = true;
     e.dyn_step_bp = 1e3;
-    e.dyn_zdrop = -1e3;
+    e.dyn_zdrop = 1e3;
     e.dyn_max_query_bp = 2e4;
     e.dyn_max_ref_bp = 2e4;
     e.dyn_min_gain = 15;
     e.dyn_max_steps = 20;
+
+    return options;
 }
 
 void Preset::map_ont(ChainOpts& c, AnchorOpts& a, ExtendOpts& e, AlignOpts& al) {
@@ -68,7 +77,7 @@ void Preset::map_ont(ChainOpts& c, AnchorOpts& a, ExtendOpts& e, AlignOpts& al) 
     e.min_qry_local_identity = 0.85f;
     e.min_ref_local_identity = 0.85f;
     e.min_qry_global_identity = 0.85f;
-    e.dyn_zdrop = -1000; e.gap_open = 16; e.gap_extend = 1;
+    e.dyn_zdrop = 1e3; e.gap_open = 16; e.gap_extend = 1;
     return;
 }
 
@@ -80,13 +89,13 @@ void Preset::map_hifi(ChainOpts& c, AnchorOpts& a, ExtendOpts& e, AlignOpts& al)
     e.gap_open = 6;
     e.gap_extend = 2;
     e.min_align_score = 200;
-    e.dyn_zdrop = -1000;
+    e.dyn_zdrop = 1e3;
     return;
 }
 
 void Preset::map_illumina(ChainOpts& c, AnchorOpts& a, ExtendOpts& e, AlignOpts& al) {
     c.bw = /*200*/10; c.chn_pen_gap = 4; c.gap_ext = 2;
-    e.dyn_zdrop = -100; e.gap_open = 4; e.gap_extend = 2;
+    e.dyn_zdrop = 100; e.gap_open = 4; e.gap_extend = 2;
     return;
 }
 
@@ -101,8 +110,6 @@ void Preset::map_asm_5(ChainOpts& c, AnchorOpts& a, ExtendOpts& e, AlignOpts& al
     c.min_sc      = 10;
     c.chn_pen_gap = 3.0f;
     c.chn_pen_skip= 0.0f;
-    c.mid_occ_frac = 1e-3f;
-
     c.is_cdna = 0; c.n_seg = 1;
 
     a.small_gap  = 1.5e4;
@@ -121,20 +128,20 @@ void Preset::map_asm_5(ChainOpts& c, AnchorOpts& a, ExtendOpts& e, AlignOpts& al
     e.dyn_max_query_bp    = 1.5e4;
     e.dyn_max_ref_bp      = 1.5e4;
     e.dyn_max_steps       = 250;
-    e.dyn_zdrop           = -1e3;
+    e.dyn_zdrop           = 5e3;
     e.min_qry_local_identity  = 0.80f;
     e.min_ref_local_identity  = 0.80f;
     e.min_qry_global_identity = 0.80f;
 
-    // e.max_wfa_bp  = 200'000;   // rseg+qseg > 200 kb 不跑 WFA，直接用 =/I/D 退化
-    // e.max_gap_wfa = 150'000;   // 单向 gap > 150 kb 直接 I/D，不跑 WFA
+    // e.max_wfa_bp  = 200'000;   // If rseg + qseg > 200 kb, do not run WFA; instead, directly fall back to using =/I/D.
+    // e.max_gap_wfa = 150'000;   // For unidirectional gaps > 150 kb, perform direct insertion/deletion (I/D) alignment without running WFA.
 
     al.sec_pri_num = 1;
 }
 
 void Preset::map_other(ChainOpts& c, AnchorOpts& a, ExtendOpts& e, AlignOpts& al) {
     c.bw = 500; c.chn_pen_gap = 5; c.gap_ext = 2;
-    e.dyn_zdrop = -1000; e.gap_open = 8; e.gap_extend = 1;
+    e.dyn_zdrop = 1e3; e.gap_open = 8; e.gap_extend = 1;
     return;
 }
 

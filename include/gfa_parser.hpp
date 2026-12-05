@@ -1,202 +1,176 @@
 #pragma once
-#include <string>
-#include <vector>
-#include <unordered_map>
-#include <iostream>
-#include <sstream>
 #include <cstdint>
-#include <stdexcept>
-#include <cmath>
-#include <limits>
-#include <functional>
-#include "bindings/cpp/WFAligner.hpp"
+#include <initializer_list>
+#include <ranges>
+#include <span>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+#include <variant>
+#include <vector>
 
-#include <iterator>
-#include <unordered_set>
-#include <utility>
-
-#include "CIGAR.hpp"
-#include "seq_utils.hpp"
 #include "gfa_parser_types.hpp"
-#include "seg_replace.hpp"
-#include "logger.hpp"
-#include "GZ_chunk_reader.hpp"
-#include "save.hpp"
-#include "get_time.hpp"
 
-#include <iomanip>
-#include <cstring>
-#include <stack>
-#include <queue>
+class SAVE;
+namespace gfa_name_check { class FileRenamePlan; }
 
+// A tag a GFA writer puts on its lines: the line type, the tag and what it holds
+struct GfaTagNote {
+    const char* line;
+    const char* tag;
+    const char* meaning;
+};
 
-/*============================================================*/
-/*                         GfaGraph                            */
-/*============================================================*/
+// GFA header lines: version, program, command line, then a comment for each tag the file uses
+std::string gfa_header(const std::string& command_line, std::initializer_list<GfaTagNote> tags);
+
+/* ================================================================================================================
+ *                                              GFA GRAPH START
+ * ================================================================================================================ */
 class GfaGraph {
 public:
-    friend class GfaBamLoader;
+    // ======== Load and save ========
+    void load_from_GFA(
+        const std::vector<std::string>& filenames,
+        const std::vector<std::string>& sample_names = {},
+        bool read_links = true,
+        const std::vector<uint32_t>& duplicate_groups = {}
+    );
+    void save_to_disk(const std::string& filename, bool write_paths, bool write_align, bool write_seq, const std::string& command_line = "") const;
+    void set_forbid_overlap(bool forbid) { forbid_overlap_ = forbid; }
+    void set_threads(uint32_t threads)   { threads_ = threads; }
+    uint32_t threads() const             { return threads_; }
 
-    GfaGraph();
-    ~GfaGraph();
+    // ======== Nodes ========
+    size_t node_count() const   { return nodes_.size(); }
+    size_t vertex_count() const { return nodes_.size() * 2; }
+    const GfaNode* find_node(NodeId node) const   { return node < nodes_.size() ? &nodes_[node] : nullptr; }
+    const std::string& node_name(NodeId node) const;
+    uint32_t node_length(NodeId node) const       { return node < nodes_.size() ? nodes_[node].length : 0; }
+    bool node_deleted(NodeId node) const          { return node < nodes_.size() ? nodes_[node].deleted : true; }
+    bool node_is_complex(NodeId node) const       { return node < nodes_.size() && !nodes_[node].deleted && nodes_[node].is_complex; }
+    const std::vector<uint32_t>& node_sample_ids(NodeId node) const;
+    NodeId node_id(std::string_view name) const;
+    std::vector<std::string> node_names() const;
+    std::string vertex_name(Vertex v) const       { return node_name(v.node()) + v.strand(); }
 
-    void load_from_GFA(const std::string& filename);  // Load GFA file into the graph structure
+    // ======== Arcs ========
+    const std::vector<GfaArc>& arcs() const { return arcs_; }
+    auto out_arcs(Vertex v) const { return arc_block_(v) | std::views::filter([](const GfaArc& arc) { return !arc.deleted; }); }
+    std::vector<const GfaArc*> in_arcs(Vertex v) const;
+    size_t count_links() const;
+    static std::string format_overlap_field(int32_t ov, int32_t ow);
 
-    /* ---------- accessors ---------- */
-    const GfaNode*                       getNode(uint64_t internal_id)              const { return internal_id < nodes_.size() ? &nodes_[internal_id] : nullptr; }
-    uint64_t                             getNodeInternalId(const std::string& name) const;
-    const std::string                    getNodeName(uint64_t internal_id)          const { return internal_id < nodes_.size() ? nodes_[internal_id].name : std::to_string(internal_id); }
-    const uint32_t                       getNodeLength(uint64_t internal_id)        const { return internal_id < nodes_.size() ? nodes_[internal_id].length : 0; }
-    const bool                           getNodeDeleted(uint64_t internal_id)       const { return internal_id < nodes_.size() ? nodes_[internal_id].deleted : true; }
-    const std::vector<GfaArc>&           getAllArcs()                               const { return arcs_; }
-    std::vector<size_t>                  getArcsIdxFromVertex(uint32_t v, bool skip_self = false)           const;  // indices of outgoing arcs per vertex, excluding deleted arcs
-    std::vector<const GfaArc*>           getArcsFromVertex(uint32_t v, bool skip_self = false)              const;  // outgoing arcs per vertex, excluding deleted arcs
-    std::vector<size_t>                  getArcsIdxToVertex(uint32_t v, bool skip_self = false)             const;  // indices of incoming arcs per vertex, excluding deleted arcs
-    std::vector<const GfaArc*>           getArcsToVertex(uint32_t v, bool skip_self = false)                const;  // incoming arcs per vertex, excluding deleted arcs
-    const std::vector<GfaPath>&          getPaths()                                 const { return paths_; }
-    const std::vector<GfaAlignment>&     getAlignments()                            const { return alignments_; }
-    size_t                               getNumNodes()                              const { return total_segments_; }
-    size_t                               getNumUniqLinks()                          const { return total_uniq_links_; }
-    size_t                               getNumPaths()                              const { return paths_.size(); }
-    size_t                               getNumAlignments()                         const { return alignments_.size(); }
-    size_t                               getTotalSegmentLength()                    const { return total_segment_length_; }
-    double                               getAveSegmentsLength()                     const { return total_segments_ ? static_cast<double>(total_segment_length_) / total_segments_ : 0.0f; }
-    uint32_t                             getMaxRank()                               const { return max_rank_; }
-    uint64_t                             getTotalDeg()                              const { return total_deg_; }
-    uint64_t                             getMaxDeg()                                const { return max_deg_; }
-    double                               getAveDeg()                                const { return arc_indexs_.size() ? static_cast<double>(total_deg_) / arc_indexs_.size() : 0.0f; }
-    ExpandedSeqs                         getSeqVec(uint32_t k = 0)                  const;
-    std::vector<std::string>             getAllSegmentNames()                       const;
+    // ======== Paths and reads ========
+    const std::vector<GfaPath>& paths() const           { return paths_; }
+    const std::vector<GfaAlignment>& alignments() const { return alignments_; }
 
-public:
-    /* ---------- setters ---------- */
-    void set_forbid_overlap(bool v) { forbid_overlap_ = v; }
+    // ======== Sequences ========
+    std::string get_oriented_sequence(Vertex v, uint32_t ow = 0, uint32_t len = UINT32_MAX) const;
+    std::string get_path_sequence(const std::vector<Vertex>& walk) const;
+    std::vector<uint32_t> get_path_overlaps(const std::vector<Vertex>& walk) const;
+    uint32_t get_arc_ow(Vertex from, Vertex to) const;
 
-    // Format overlap field ov/ow as in GFA
-    std::string format_overlap_field(int32_t ov, int32_t ow) const;
-    // Fetch oriented string (forward if ori=0; reverse-complement if ori=1)
-    std::string get_oriented_sequence(uint32_t vertex) const;
-    std::string get_path_sequence(const std::vector<uint32_t>& path) const;
+    // ======== Components and topology ========
+    void build_component_index(bool skip_complement = false);
+    const std::vector<uint32_t>& node_components() const { return node_components_; }
+    uint32_t node_component(NodeId node) const;
+    uint32_t component_size(uint32_t component) const;
 
-    // traversal helpers
-    // start_v -> vertex-id (segment<<1 | ori)
-    // void dfs_from(uint32_t start_v, const std::function<void(uint32_t)>& visit) const;
-    // void bfs_from(uint32_t start_v, const std::function<void(uint32_t)>& visit) const;
-    std::vector<PathSequence> walk_dfs(
-        uint32_t start_v,
-        bool to_direction,      // false=From, true=To
-        uint32_t max_paths=0,
-        uint32_t max_steps=0,
-        uint32_t max_bases=0
-    ) const;
+    void build_topo_index(bool skip_complement = false);
+    const std::vector<GfaTopoIndex>& topo_index() const { return topo_index_; }
+    uint32_t vertex_topo_rank(Vertex v) const;
+    bool vertex_in_cycle(Vertex v) const;
 
-    std::vector<PathSequence> walk_bfs(
-        uint32_t start_v,
-        bool to_direction,      // false=From, true=To
-        uint32_t max_paths=0,
-        uint32_t max_steps=0,
-        uint32_t max_bases=0
-    ) const;
-    
-    // Enumerate paths from `src` to `sink` using DFS up to `max_depth` and `max_paths`.
-    std::vector<std::vector<uint32_t>> enumerate_paths_DFS(
-        const uint32_t src, const uint32_t sink, const std::unordered_set<uint32_t>& region_set, 
-        const uint32_t max_depth, const uint32_t max_paths,
-        const bool skip_comp, bool& hit_limits,
-        const uint64_t DFS_guard
-    ) const;
+    void detect_complex_regions(uint16_t cx_branch_deg, uint16_t cx_hub_deg, uint32_t cx_min_nodes, uint32_t cx_min_branches, bool skip_complement = false);
+    void mark_nodes_complex(const std::vector<NodeId>& nodes);
 
-    bool is_connected_vertex(uint32_t v_from, uint32_t v_to, uint32_t step_cap = 200000) const;
-
-    bool shortest_distance_between_offsets(
-        uint32_t v_from, uint32_t off_from,
-        uint32_t v_to,   uint32_t off_to,
-        uint64_t& out_dist,
-        uint32_t step_cap = 200000
-    ) const;
-
-    /* ---------- debug ---------- */
-    void print_graph_stats() const;
-    void printArcList()      const;
-    void printArcIndex()     const;
-
-    // Save the graph to a disk. Optionally write P-lines and A-lines.
-    void save_to_disk(const std::string& filename, bool write_paths, bool write_align, bool write_seq) const;
+    // ======== Samples ========
+    const std::vector<std::string>& sample_names() const { return sample_id_to_name_; }
+    static void merge_sample_ids_into(std::vector<uint32_t>& dst, const std::vector<uint32_t>& src);
+    static void merge_variant_tags_into(GfaAux& dst, const GfaAux& src);
+    bool intersect_node_sample(NodeId a, NodeId b) const;
+    bool same_node_sample(NodeId a, NodeId b) const;
 
 protected:
-    /* ---------- graph properties ---------- */
+    // ======== Building, editing and writing ========
+    static std::string graph_header_(const std::string& command_line);
+
+    NodeId add_node_(const std::string& name, const std::string& sequence, const std::vector<uint32_t>& sample_ids = {});
+    bool delete_node_(NodeId node);
+    std::string slice_sequence_(NodeId node, uint32_t beg, uint32_t end, bool reverse) const;
+
+    GfaArc& add_arc_(Vertex from, Vertex to, int32_t ov, int32_t ow);
+    std::vector<size_t> out_arc_ids_(Vertex v, bool skip_self = false) const;
+    std::vector<size_t> in_arc_ids_(Vertex v, bool skip_self = false) const;
+
+    void rebuild_after_edits_();
+    void purge_deleted_arcs_();
+
+    void write_node_line_(SAVE& saver, const GfaNode& node, bool write_seq) const;
+    void write_link_line_(SAVE& saver, const GfaArc& arc) const;
+    void write_path_line_(SAVE& saver, const GfaPath& path) const;
+    void write_alignment_line_(SAVE& saver, const GfaAlignment& alignment) const;
+
+    uint32_t SN_id_or_add_(const std::string& name);
+    std::string sample_ids_to_csv_(const std::vector<uint32_t>& ids) const;
+
+    // ======== Graph data ========
+    std::vector<GfaNode> nodes_;
+    NodeNameMap name_to_id_map_;
+    std::unordered_map<std::string, NodeId> original_name_to_id_;
+    bool track_original_names_{false};
+    uint64_t total_node_length_{0};
+    uint32_t threads_{1};                                       // threads that read and parse the input lines and compress the .gz outputs
+
+    std::vector<std::string> sample_id_to_name_;                // sample id -> sample name (S line SN tags and -n/--name)
+    std::unordered_map<std::string, uint32_t> sample_name_to_id_;
+
+    std::vector<GfaArc> arcs_;                                  // sorted by source vertex after loading or rebuilding
+    std::vector<GfaAux> link_aux_;                              // tags of each link, indexed by GfaArc::link_id
+    std::vector<GfaPath> paths_;
+    std::vector<GfaAlignment> alignments_;
+
+private:
+    std::span<const GfaArc> arc_block_(Vertex v) const {
+        if (size_t(v.id()) + 1 >= arc_offsets_.size()) return {};
+        return {arcs_.data() + arc_offsets_[v.id()], arcs_.data() + arc_offsets_[v.id() + 1]};
+    }
+
+    struct LineBatch;
+    struct NodeRecord;
+    struct LinkRecord;
+    struct MissingNode;
+    using ParsedLine = std::variant<std::monostate, NodeRecord, LinkRecord, GfaPath, GfaAlignment, MissingNode>;
+
+    bool input_node_names_need_namespace_(const std::vector<std::string>& filenames, const std::vector<uint32_t>& duplicate_groups) const;
+    void load_gfa_file_(const std::string& filename, const gfa_name_check::FileRenamePlan& plan, const std::string& sample_name, bool read_links);
+    std::vector<ParsedLine> parse_batch_(const LineBatch& batch, const gfa_name_check::FileRenamePlan& plan) const;
+    ParsedLine parse_s_line_(std::string_view line) const;
+    ParsedLine parse_l_line_(std::string_view line, uint64_t line_no) const;
+    ParsedLine parse_p_line_(std::string_view line, uint64_t line_no) const;
+    ParsedLine parse_a_line_(std::string_view line, uint64_t line_no) const;
+    void add_parsed_lines_(std::vector<ParsedLine>& lines, const std::string& filename, const std::string& sample_name);
+    void add_node_record_(NodeRecord& node, const std::string& sample_name);
+    void add_link_record_(LinkRecord& link);
+    std::vector<uint32_t> parse_sample_csv_(std::string_view csv);
+
+    void finalize_();
+    void delete_empty_nodes_();
+    void sort_arcs_();
+    void index_arcs_();
+    void fill_missing_overlaps_();
+    void add_complement_arcs_();
+    void update_arc_lengths_();
+    void print_graph_stats_() const;
+
     bool forbid_overlap_{false};
     bool has_overlap_{false};
-
-    /* ---------- segments ---------- */
-    uint64_t                                   total_segments_{0};
-    uint64_t                                   total_segment_length_{0};
-    uint32_t                                   max_rank_{0};
-
-    /* ---------- alignment ---------- */
-    std::vector<GfaAlignment>                  alignments_;
-    uint64_t                                   total_alignments_{0};
-
-    /* ---------- nodes ---------- */
-    std::vector<GfaNode>                       nodes_;
-    std::unordered_map<std::string, uint64_t>  name_to_id_map_;
-
-    /* ---------- arcs & links ---------- */
-    std::vector<GfaArc>                        arcs_;  // e.g., 1->2, 1->3, 2->4, 3->4
-    std::vector<uint64_t>                      arc_indexs_;  // arc_indexs_[v] = (start position in arcs_ << 32) | count
-    std::vector<GfaAux>                        link_aux_;
-    uint64_t                                   total_uniq_links_{0};
-    uint64_t                                   total_deg_{0};
-    uint64_t                                   max_deg_{0};
-
-    /* ---------- paths ---------- */
-    std::vector<GfaPath>                       paths_;
-
-
-protected:
-    /* ---------- helpers ---------- */
-    // Get or add a segment by name, and return its ID
-    uint32_t get_or_add_segment(const std::string& name);
-    // Slice the sequence of a segment or return "*" if invalid
-    static std::string slice_seq_or_star_(const std::vector<GfaNode>& nodes, uint32_t seg_id, uint32_t beg, uint32_t end, bool is_rev);
-
-    // Add an arc to the graph, ensuring synchronization between arcs_ and link_aux_ vectors.
-    GfaArc* add_arc(uint32_t v, uint32_t w, int32_t ov, int32_t ow, int64_t link_id, bool comp_flag);
-
-    void finalize_();  // Finalize the graph after loading, including sorting arcs, building index, etc.
-
-    /* line parsers */
-    bool parseSLine(std::stringstream& ss);
-    bool parseLLine(std::stringstream& ss);
-    bool parsePLine(std::stringstream& ss);
-    bool parseALine(std::stringstream& ss);
-
-    /* ---------- finalize steps ---------- */
-    void fixNoSeg();     /* step 1 */
-    void arcSort();      /* step 2 */
-    void arcIndex();     /* step 3 */
-    void fixSemiArc();   /* step 4 */
-    void fixSymmAdd();   /* step 5 */
-    void fixArcLen();    /* step 6 */
-    void cleanup();      /* step 7 */
-    void countLinks();   /* step 8 */
-    void calculateDeg(); /* step 9 */
-
-    uint32_t add_segment(const std::string& name, const std::string& seq, bool name_check=true);  // Add a segment to the graph (S-line)
-    bool delete_segment(uint32_t seg_id);  // Delete a segment and all its incident arcs (both orientations).
-    void rebuild_after_edits();  // Deletion or Insertion
-
-    // Extend left from predecessors of incoming edges (suffix only), excluding start
-    PathSequence extend_left_from(
-        uint32_t start_vertex,
-        uint32_t min_bases,
-        uint32_t max_steps
-    ) const;
-
-    // Extend right from successors of outgoing edges (prefix only), excluding start
-    PathSequence extend_right_from(
-        uint32_t start_vertex,
-        uint32_t min_bases,
-        uint32_t max_steps
-    ) const;
+    std::vector<uint32_t> arc_offsets_;      // arcs_[arc_offsets_[v], arc_offsets_[v + 1]) leave vertex v
+    std::vector<uint32_t> node_components_;  // node -> component
+    std::vector<uint32_t> component_sizes_;  // component -> nodes
+    std::vector<GfaTopoIndex> topo_index_;   // vertex -> SCC and graph order
 };
+/* ================================================================================================================
+ *                                               GFA GRAPH END
+ * ================================================================================================================ */

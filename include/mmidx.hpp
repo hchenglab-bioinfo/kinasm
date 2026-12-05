@@ -8,17 +8,15 @@
 #include <cmath>
 
 #include "mmidx_types.hpp"
+#include "gfa_parser_types.hpp"
 #include "seq_utils.hpp"
 #include "options.hpp"
 #include "logger.hpp"
 
-class GfaGraph;
-
 /*
  * 
  * Usage:
- *   std::vector<std::pair<std::string,std::string_view>> name_seqs = vector<sequence_name, sequence>
- *   mmidx::MinimizerIndex idx(name_seqs, k, w, threads);
+ *   mmidx::MinimizerIndex idx(sequences, alignment_options);
  *   idx.build();
  *   std::vector<mmidx::MinimizerIndex::Seed> seeds;
  *   idx.collect_seeds(read, seeds);
@@ -26,28 +24,21 @@ class GfaGraph;
  *   auto anchorChains = idx.build_anchor_blocks(seeds, chains, read.size(), k);
  */
 
+class GfaGraph;
+
 namespace mmidx {
 
-/* ----------------------------- class ----------------------------- */
+ExpandedSeqs collect_node_sequences(const GfaGraph& graph, uint32_t k = 0);
+
 class MinimizerIndex {
 public:
-    /* build the minimizer index */
-    MinimizerIndex(
-        const std::vector<std::string>& names, 
-        const std::vector<std::string_view>& seqs, 
-        const std::vector<std::vector<std::string>>& right_seqs,
-        opt::ChainOpts& chainOpts, 
-        const opt::AnchorOpts& anchorOpts
-    );
+    MinimizerIndex(const ExpandedSeqs& sequences, opt::AlignmentOptions& options);
 
-    /* build minimizer table */
-    // void build_mm();
     void build_mm(bool expand_right = false);
 
-    /*  High-frequency minimizer filtering */
+    //  High-frequency minimizer filtering
     uint32_t calc_max_occ(float f) const;
 
-    // ----------------------- seeding -----------------------
     // false = all seeds; true = only seeds on the same strand as the read
     std::vector<MM128> collect_seeds(std::string_view read, bool keep_same_strand_only = false) const;
 
@@ -55,7 +46,7 @@ public:
     void sort_seeds_by_ref(std::vector<MM128>& seeds) const;
     void sort_seeds_by_qry(std::vector<MM128>& seeds) const;
 
-    /* k-mer exact query */
+    // K-mer query
     span_pos query(std::string_view kmer) const;
     span_pos lookup_hash(__uint128_t key) const;
     __uint128_t canonical_key(std::string_view s) const;
@@ -112,10 +103,6 @@ public:
 
     void print_index_stats() const;
 
-    void attach_graph(const GfaGraph* g) { graph_ = g; }
-    std::vector<AnchorChain> cross_segment_chaining(const std::vector<AnchorChain>& per_seg_chains) const;
-    void chain_dp_graph(const std::vector<MM128>& seeds, std::vector<MM128>& b_out, std::vector<Sc_Len>& u_out) const;
-
 public:
     /* getters */
     std::size_t k() const { return chainOpts_.k; }
@@ -125,8 +112,6 @@ public:
     const std::vector<uint32_t>&    offs()      const { return offs_; }
     const std::vector<pos_t>&       positions() const { return positions_; }
     const std::vector<uint16_t>&    depths()    const { return depths_; }
-
-    const GfaGraph* graph_{nullptr};
 
 private:
     struct Cand    { uint64_t hash; uint32_t off; __uint128_t key; uint8_t dir; };
@@ -209,12 +194,6 @@ private:
 
     // ----------------------- Merge anchor with overlapping coordinates -----------------------
     void anchors_coordinate_merge_(std::vector<Anchor>& anchors) const;
-
-
-    int32_t score_transition_seg_(const SegNode& A, const SegNode& B) const;
-    inline bool is_connected_vertex_(uint32_t v_from, uint32_t v_to) const;
-    // Graph-aware seed scoring: same segment uses mm_comput_sc_, cross-segment uses graph API
-    int32_t mm_comput_sc_graph_(const MM128* ai, const MM128* aj) const;
 };
 
 } // namespace mmidx

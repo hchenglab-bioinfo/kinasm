@@ -24,13 +24,10 @@ jobs:
             build-essential \
             cmake \
             pkg-config \
-            libomp-dev || true
-          sudo apt-get install -y --no-install-recommends \
             zlib1g-dev \
             libbz2-dev \
             liblzma-dev \
-            libcurl4-openssl-dev \
-            libssl-dev
+            libcurl4-openssl-dev
 
       - name: Configure
         run: |
@@ -43,4 +40,4 @@ jobs:
 
       - name: Run (sanity)
         run: |
-          ./build/liftasm --help || true
+          ./build/kinasm --help

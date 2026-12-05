@@ -1,44 +1,38 @@
 #pragma once
-/*-----------------------------------------------------------------------
- * Simple ThreadPool
- *
- * - Fixed number of worker threads (created in ctor).
- * - submit() enqueues a callable and returns std::future<R>.
- * - Graceful shutdown in destructor or explicit stop().
- * - Bounded internal task queue with back-pressure:
- *     * Default queue capacity = 2 * n_threads (if user doesn't specify).
- *     * If user provides queue_capacity > 0, use that instead.
- *
- * 2025-10-24: Added queue capacity (bounded task queue) and default
- *             capacity = 2 * n_threads.
- *---------------------------------------------------------------------*/
+#include <algorithm>
+#include <cstdlib>
 #include <vector>
 #include <thread>
 #include <future>
+#include <exception>
 #include <functional>
 #include <atomic>
-#include <iostream>     // for default error printing
-#include <type_traits>  // for std::invoke_result_t
-#include <utility>      // for std::forward
-#include <stdexcept>    // for std::runtime_error
+#include "logger.hpp"
+#include <type_traits>
+#include <utility>
+#include <stdexcept>
+#include <memory>
+#include <mutex>
+#include <shared_mutex>
 #include "BlockingQueue.hpp"
+
+constexpr int HTS_MAX_THREADS = 32;
 
 class ThreadPool {
 public:
-    /*-------------------------------------------------------------------
-     * Constructor
-     * - n_threads: number of worker threads. If 0, it becomes 1.
-     * - queue_capacity:
-     *     * If 0 (default), capacity is set to 2 * n_threads.
-     *     * If > 0, use the provided capacity.
-     *------------------------------------------------------------------*/
     explicit ThreadPool(size_t n_threads = std::thread::hardware_concurrency(), size_t queue_capacity = 0)
         : tasks_(compute_capacity_(n_threads, queue_capacity))
     {
         if (n_threads == 0) n_threads = 1;
         n_threads_ = n_threads;
-        for (size_t i = 0; i < n_threads_; ++i) {
-            workers_.emplace_back([this]{ this->worker_loop_(); });
+        try {
+            for (size_t i = 0; i < n_threads_; ++i) {
+                workers_.emplace_back([this]{ this->worker_loop_(); });
+            }
+        } catch (const std::exception& e) {
+            stop();
+            error_stream() << "failed to start " << n_threads_ << " threads: " << e.what() << '\n';
+            std::exit(1);
         }
     }
 
@@ -51,13 +45,6 @@ public:
     ThreadPool& operator=(const ThreadPool&) = delete;
     ThreadPool& operator=(ThreadPool&&)      = delete;
 
-    /*-------------------------------------------------------------------
-     * submit(F&& f, Args&&... args)
-     * - Enqueue a callable; returns std::future<R> where
-     *   R = std::invoke_result_t<F, Args...>.
-     * - If the queue is full, this call blocks until a slot becomes
-     *   available or stop() is called (which triggers shutdown).
-     *------------------------------------------------------------------*/
     template<class F, class... Args>
     auto submit(F&& f, Args&&... args)
         -> std::future<std::invoke_result_t<F,Args...>>
@@ -72,16 +59,41 @@ public:
         );
         std::future<R> fut = task->get_future();
 
-        // This push blocks if the internal queue is full.
         tasks_.push([task]{ (*task)(); });
 
         return fut;
     }
 
-    /*-------------------------------------------------------------------
-     * stop()
-     * - Explicit shutdown; idempotent.
-     *------------------------------------------------------------------*/
+    template<class F>
+    void parallel_for(size_t count, F&& function) {
+        if (count == 0) return;
+
+        std::atomic<size_t> next{0};
+        const size_t worker_count = std::min(count, n_threads_);
+        std::vector<std::future<void>> futures;
+        futures.reserve(worker_count);
+
+        for (size_t worker = 0; worker < worker_count; ++worker) {
+            futures.emplace_back(submit([&next, count, &function] {
+                while (true) {
+                    const size_t index = next.fetch_add(1, std::memory_order_relaxed);
+                    if (index >= count) return;
+                    std::invoke(function, index);
+                }
+            }));
+        }
+
+        std::exception_ptr error;
+        for (auto& future : futures) {
+            try {
+                future.get();
+            } catch (...) {
+                if (!error) error = std::current_exception();
+            }
+        }
+        if (error) std::rethrow_exception(error);
+    }
+
     void stop() {
         bool expected = false;
         if (!stopped_.compare_exchange_strong(expected, true)) {
@@ -93,20 +105,11 @@ public:
         }
     }
 
-    /*-------------------------------------------------------------------
-     * Introspection helpers
-     *------------------------------------------------------------------*/
     size_t get_pending()    const { return tasks_.size(); }
     size_t thread_count()   const { return n_threads_; }
     size_t queue_capacity() const { return tasks_.capacity(); }
 
 private:
-    /*-------------------------------------------------------------------
-     * compute_capacity_(n_threads, user_cap)
-     * - Ensures a valid thread count, then returns capacity:
-     *     * if user_cap == 0 -> 2 * n_threads (default)
-     *     * else -> user_cap
-     *------------------------------------------------------------------*/
     static size_t compute_capacity_(size_t& n_threads, size_t user_cap) {
         if (n_threads == 0) n_threads = 1;
         if (user_cap == 0) {
@@ -116,11 +119,6 @@ private:
         return user_cap;
     }
 
-    /*-------------------------------------------------------------------
-     * worker_loop_()
-     * - Workers repeatedly pop tasks; when the queue is shutdown and
-     *   empty, pop() returns std::nullopt and the worker exits.
-     *------------------------------------------------------------------*/
     void worker_loop_( ) {
         while (true) {
             auto opt = tasks_.pop();
@@ -128,9 +126,9 @@ private:
             try {
                 (*opt)();
             } catch (const std::exception& e) {
-                std::cerr << "[ThreadPool] Uncaught exception: " << e.what() << '\n';
+                error_stream() << "Uncaught exception: " << e.what() << '\n';
             } catch (...) {
-                std::cerr << "[ThreadPool] Unknown exception\n";
+                error_stream() << "Unknown exception\n";
             }
         }
     }

@@ -36,7 +36,7 @@ public:
         bool is_rev
     ) const {
         if (!(beg < end)) {
-            error_stream() << "require beg < end, got [" << beg << "," << end << ")\n";
+            error_stream() << "Node piece start must be smaller than its end, got [" << beg << "," << end << ")\n";
             std::exit(1);
         }
 
@@ -62,7 +62,7 @@ public:
         uint64_t total_len = 0;
         for (const auto& p : pieces) total_len += p.len;
         if (end > total_len) {
-            error_stream() << "slice exceeds base length: " + base + " (length=" + std::to_string(total_len) + ")" + " slice=[" + std::to_string(beg) + "," + std::to_string(end) + ")";
+            error_stream() << "Node piece [" + std::to_string(beg) + "," + std::to_string(end) + ") goes past the end of " + base + " (" + std::to_string(total_len) + " bp)\n";
             std::exit(1);
         }
 
@@ -131,7 +131,7 @@ public:
             spans.insert(spans.end(), v.begin(), v.end());
         }
 
-        // Merge consecutive spans if they overlap or touch on the same root.
+        // Merge consecutive spans only when they are contiguous on the same root.
         // The merged span keeps the orientation (start/end ordering) of the first span in the group.
         std::vector<Span> merged;
         for (const auto& sp : spans) {
@@ -158,6 +158,16 @@ public:
         return render_many_(merged);
     }
 
+    /**
+     * @param name    path/segment name, possibly containing multiple range tokens
+     * @param is_rev  target direction; false for forward, true for reverse
+     *
+     * @return the normalized name in the requested direction. Each token is rewritten to match the target strand, and when is_rev == true the token order is also reversed.
+     *
+     * @example
+     *   force_name_dir("A:10-20;B:30-40", false) -> "A:10-20;B:30-40"
+     *   force_name_dir("A:10-20;B:30-40", true)  -> "B:40-30;A:20-10"
+     */
     std::string force_name_dir(const std::string& name, bool is_rev) const {
         if (name.empty()) return name;
 
@@ -241,7 +251,23 @@ public:
         return false;
     }
 
-    // utg000657l:1715746-1748768;utg001413l:68019-69627 -> [utg000657l:1715746-1748768, utg001413l:68019-69627]
+    /**
+     * @param base  composite range name, containing one or more tokens such as
+     *              "utg1:100-200;utg2:300-400" or "utg1:200-100+utg2:300-400"
+     *
+     * @return a list of Piece entries in input order, each storing root, normalized
+     *         interval [lo, hi], per-token direction flag, and span length (hi - lo).
+     *         Returns an empty vector if base does not look like a range name.
+     *         Aborts on malformed tokens in a composite string.
+     *
+     * @example
+     *   parse_composite_with_dir_("utg1:100-200")
+     *     -> [Piece{"utg1", 100, 200, false, 100}]
+     *
+     *   parse_composite_with_dir_("utg1:200-100;utg2:300-360")
+     *     -> [Piece{"utg1", 100, 200, true, 100},
+     *         Piece{"utg2", 300, 360, false, 60}]
+     */
     std::vector<Piece> parse_composite_with_dir(const std::string& base) const {
         return parse_composite_with_dir_(base);
     }
@@ -270,7 +296,21 @@ private:
         return toks;
     }
 
-    // Parse "root:lo-hi" or "root:hi-lo"; return lo,hi plus rev flag.
+    /**
+     * @param s     token in the form "root:lo-hi" or "root:hi-lo"
+     * @param root  parsed contig/unit name
+     * @param lo    smaller coordinate of the interval
+     * @param hi    larger coordinate of the interval
+     * @param rev   true if the token is written in reverse order (hi-lo)
+     *
+     * @return true if parsing succeeds; otherwise false.
+     *
+     * @example
+     *   parse_token_dir_("utg1:100-200", root, lo, hi, rev)
+     *     -> root="utg1", lo=100, hi=200, rev=false
+     *   parse_token_dir_("utg1:200-100", root, lo, hi, rev)
+     *     -> root="utg1", lo=100, hi=200, rev=true
+     */
     static inline bool parse_token_dir_(
         const std::string& s,
         std::string& root, uint64_t& lo, uint64_t& hi, bool& rev
@@ -290,8 +330,22 @@ private:
         return true;
     }
 
-    // Parse composite with per-token direction preserved.
-    // utg000657l:1715746-1748768;utg001413l:68019-69627 -> [utg000657l:1715746-1748768, utg001413l:68019-69627]
+    /**
+     * @param base  composite range name, containing one or more tokens such as "utg1:100-200;utg2:300-400" or "utg1:200-100+utg2:300-400"
+     *
+     * @return a list of Piece entries in input order, each storing root, normalized
+     *         interval [lo, hi], per-token direction flag, and span length (hi - lo).
+     *         Returns an empty vector if base does not look like a range name.
+     *         Aborts on malformed tokens in a composite string.
+     *
+     * @example
+     *   parse_composite_with_dir_("utg1:100-200")
+     *     -> [Piece{"utg1", 100, 200, false, 100}]
+     *
+     *   parse_composite_with_dir_("utg1:200-100;utg2:300-360")
+     *     -> [Piece{"utg1", 100, 200, true, 100},
+     *         Piece{"utg2", 300, 360, false, 60}]
+     */
     std::vector<Piece> parse_composite_with_dir_(const std::string& base) const {
         if (base.find(':') == std::string::npos) return {};
         // Single token
@@ -306,7 +360,7 @@ private:
         for (auto& tk : split_(base, delim)) {
             std::string r; uint64_t lo=0, hi=0; bool rev=false;
             if (!parse_token_dir_(tk, r, lo, hi, rev)) {
-                error_stream() << "invalid token: " + tk + " in composite name: " + base + "\n";
+                error_stream() << "Cannot read part " + tk + " of node name " + base + "\n";
                 std::exit(1);
             }
             out.push_back(Piece{std::move(r), lo, hi, rev, hi - lo});
@@ -334,15 +388,9 @@ private:
         uint64_t bH = std::max(b.start, b.end);
 
         const bool overlap = (std::max(aL, bL) < std::min(aH, bH));
-        if (overlap) {
-            error_stream()
-                << "overlapping spans on root '" << a.root
-                << "': [" << a.start << "," << a.end << ") vs ["
-                << b.start << "," << b.end << ")\n";
-            std::exit(1);
-        }
+        if (overlap) return false;
 
-        return a.end == b.start || a.start == b.end;
+        return a.end == b.start;
     }
 
     // Expand a full name into forward-path spans (respect per-token direction).

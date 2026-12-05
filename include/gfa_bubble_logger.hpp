@@ -1,0 +1,51 @@
+#pragma once
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+#include "gfa_parser.hpp"
+
+
+namespace GfaBubble {
+
+class HomologousPathEnumeratorLogger {
+public:
+    explicit HomologousPathEnumeratorLogger(const GfaGraph& graph);
+
+    void header(const std::vector<Vertex>& srcs) const;
+    void starts(const std::vector<Vertex>& starts) const;
+    void compressed_starts(size_t before, const std::vector<Vertex>& starts) const;
+
+    void similarity(
+        double min_first,
+        double max_first,
+        double min_second,
+        double max_second,
+        double min_hi,
+        double max_hi,
+        bool any_pair_good
+    ) const;
+
+    void return_reason(const std::string& reason) const;
+    void break_reason(const std::string& reason) const;
+    void sequence(const std::string& seq) const;
+
+    void kept(
+        const std::vector<Vertex>& starts,
+        const std::vector<Vertex>& ends,
+        const std::vector<uint64_t>& lens,
+        const std::vector<uint8_t>& keep
+    ) const;
+
+    void enumerate(
+        Vertex start,
+        Vertex end,
+        const std::vector<std::vector<Vertex>>& paths
+    ) const;
+
+private:
+    const GfaGraph& graph_;
+};
+
+} // namespace GfaBubble

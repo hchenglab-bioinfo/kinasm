@@ -3,23 +3,25 @@
  *------------------------------------------------------------------*/
 #include <cassert>
 #include <iostream>
-#include <zlib.h>
+#include <htslib/bgzf.h>
+#include <htslib/kseq.h>
 
-#include "../include/aligner.hpp"
-#include "../include/kseq.h"
+#include "aligner.hpp"
 
-KSEQ_INIT(gzFile, gzread)
+KSEQ_INIT(BGZF*, bgzf_read)
 
 namespace aligner {
 
 /*====================== 2. Alignmenter ============================*/
 Alignmenter::Alignmenter(
-    const mmidx::MinimizerIndex& GIndex,
-    const std::vector<std::string>& names,
-    const std::vector<std::string_view>& seqs,
-    const opt::ExtendOpts& extendOpts,
-    const opt::AlignOpts& alignParams
-) : GIndex_(GIndex), names_(names), seqs_(seqs), extendOpts_(extendOpts), alignParams_(alignParams) {}
+    const mmidx::MinimizerIndex& index,
+    const ExpandedSeqs& sequences,
+    const opt::AlignmentOptions& options
+) : GIndex_(index),
+    names_(sequences.names),
+    seqs_(sequences.seqs),
+    extendOpts_(options.extend),
+    alignParams_(options.align) {}
 
 /*------------------------------------------------------------------*
  * flush SAM buffer (under out_mtx_)
@@ -43,7 +45,6 @@ void Alignmenter::align(
     const std::string& outputFile, 
     const std::string& cmd
 ) {
-    // Log input files
     if (!reads.empty()) {
         std::string all = std::accumulate(
             std::next(reads.begin()), reads.end(), reads[0],
@@ -51,51 +52,42 @@ void Alignmenter::align(
                 return a + ' ' + b;
             }
         );
-        log_stream() << "Aligning reads from: " << all << "\n";
+        stage_stream() << "Aligning reads from " << all << " ...\n";
     }
 
-    // Open output file and write header if needed
-    SAVE saver(outputFile);
+    SAVE saver(outputFile, alignParams_.threads);
     if (!alignParams_.outPAF) {
         saver.save(seedExtend::format_sam_header(names_, seqs_, cmd));
     }
 
-    // ThreadPool with bounded internal queue.
-    // If alignParams_.queue_cap == 0, ThreadPool defaults to 2 * threads.
     ThreadPool pool(alignParams_.threads, alignParams_.queue_cap);
 
-    // We collect futures to ensure all tasks are finished before final flush.
     std::vector<std::future<void>> futs;
     futs.reserve(1024);
 
-    // Producer: read sequencing reads and submit one task per record.
-    // submit() will block when the pool's internal queue is full, providing back-pressure.
-    auto tracker = ProgressTracker::Every(30000);  // print every 30,000 reads
+    auto tracker = ProgressTracker::Every(30000);
     for (const auto& read : reads) {
-        gzFile fq = gzopen(read.c_str(), "r");
+        BGZF* fq = bgzf_open(read.c_str(), "r");
         if (!fq) {
             error_stream() << read << ": No such file or directory\n";
             std::exit(1);
         }
+        if (alignParams_.threads > 1) bgzf_mt(fq, std::min(alignParams_.threads, HTS_MAX_THREADS), 0);
         kseq_t* ks = kseq_init(fq);
 
         while (kseq_read(ks) >= 0) {
             tracker.hit();  // update progress
 
-            // Materialize record strings and move them into the task.
             std::string name(ks->name.s, ks->name.l);
             std::string seq (ks->seq.s , ks->seq.l);
             std::string qual;
             if (ks->qual.l > 0) qual.assign(ks->qual.s, ks->qual.l);
             else                qual.assign(ks->seq.l, 'I');
 
-            // Submit one task per read. This lambda owns its strings (moved in).
             futs.emplace_back(pool.submit(
                 [this, &saver, name = std::move(name), seq = std::move(seq), qual = std::move(qual)]() mutable {
-                    // 1) Run the per-read pipeline
                     auto aligns = produce_read(name, seq);
 
-                    // 2) Buffer output (SAM/PAF) under out_mtx_ and periodic flush
                     {
                         std::lock_guard<std::mutex> lk(out_mtx_);
                         out_buf_.push_back({std::move(aligns), std::move(seq), std::move(qual)});
@@ -109,11 +101,10 @@ void Alignmenter::align(
         }
 
         kseq_destroy(ks);
-        gzclose(fq);
+        bgzf_close(fq);
     }
     tracker.finish();  // finish progress
 
-    // Wait for all tasks to finish
     for (auto& f : futs) f.get();
     pool.stop();
 
@@ -123,79 +114,12 @@ void Alignmenter::align(
         flush_buffer(alignParams_, saver, out_buf_, names_, seqs_);
     }
 }
-// void Alignmenter::align(
-//     const std::vector<std::string>& reads, 
-//     const std::string& outputFile, 
-//     const std::string& cmd
-// ) {
-//     if (!reads.empty()) {
-//         std::string all = std::accumulate(
-//             std::next(reads.begin()), reads.end(), reads[0],
-//             [](const std::string &a, const std::string &b){
-//                 return a + ' ' + b;
-//             }
-//         );
-//         log_stream() << "Aligning reads from: " << all << "\n";
-//     }
-
-//     /* ---------- open output file ---------- */
-//     SAVE saver(outputFile);
-//     if (!alignParams_.outPAF) saver.save(seedExtend::format_sam_header(names_, seqs_, cmd));
-
-//     /* ---------- ThreadPool ---------- */
-//     ThreadPool pool(alignParams_.threads);
-//     std::vector<std::future<void>> futs;
-//     for (uint16_t t = 0; t < alignParams_.threads; ++t)
-//         futs.emplace_back(pool.submit([this, &saver]{ this->worker_loop(saver); }));
-
-//     /* ---------- producer: read sequencing reads and push jobs ---------- */
-//     auto tracker = ProgressTracker::Every(30000);  // print every 30,000 reads
-//     for (const auto& read : reads) {
-//         gzFile fq = gzopen(read.c_str(), "r");
-//         if (!fq) {
-//             error_stream() << "'" << read << "': No such file or directory.\n";
-//             std::exit(1);
-//         }
-//         kseq_t* ks = kseq_init(fq);
-//         while (kseq_read(ks) >= 0) {
-//             tracker.hit();  // update progress
-//             auto rec = std::make_unique<ReadRec>();
-//             rec->name.assign(ks->name.s, ks->name.l);
-//             rec->seq.assign(ks->seq.s , ks->seq.l);
-//             if (ks->qual.l > 0) rec->qual.assign(ks->qual.s, ks->qual.l);
-//             else rec->qual.assign(ks->seq.l, 'I');
-
-//             std::unique_lock<std::mutex> lk(read_mtx_);
-//             read_cv_prod_.wait(lk, [&]{ return read_q_.size() < alignParams_.queue_cap; });
-//             read_q_.push(std::move(rec));
-//             lk.unlock();
-//             read_cv_cons_.notify_one();
-//         }
-//         kseq_destroy(ks); gzclose(fq);
-//     }
-//     tracker.finish();  // finish progress
-
-//     // notify consumer threads that producer is done
-//     producer_done_.store(true, std::memory_order_release);
-//     read_cv_cons_.notify_all();
-
-//     /* ---------- wait workers ---------- */
-//     for (auto& f : futs) f.get();
-//     pool.stop();
-
-//     /* ---------- final flush ---------- */
-//     {
-//         std::lock_guard<std::mutex> lk(out_mtx_);
-//         flush_buffer(alignParams_, saver, out_buf_, names_, seqs_);
-//     }
-// }
 
 /*====================== 4. Worker loop ============================*/
 void Alignmenter::worker_loop(SAVE& saver)
 {
     for (;;) {
         std::unique_ptr<ReadRec> rec;
-        /* ---- blocking pop ---- */
         {
             std::unique_lock<std::mutex> lk(read_mtx_);
             read_cv_cons_.wait(lk, [&]{
@@ -208,10 +132,8 @@ void Alignmenter::worker_loop(SAVE& saver)
             read_cv_prod_.notify_one();
         }
 
-        /* ---- pipeline ---- */
         auto aligns = produce_read(rec->name, rec->seq);
 
-        /* ---- buffer ---- */
         {
             std::lock_guard<std::mutex> lk(out_mtx_);
             out_buf_.push_back({std::move(aligns), std::move(rec->seq), std::move(rec->qual)});

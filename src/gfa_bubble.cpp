@@ -1,57 +1,123 @@
-#include "../include/gfa_bubble.hpp"
-#include "../include/progress_tracker.hpp"
-#include "../include/ThreadPool.hpp"
+#include "gfa_bubble.hpp"
+#include "gfa_bubble_annotation.hpp"
+#include "gfa_origin.hpp"
+#include "progress_tracker.hpp"
+#include "ThreadPool.hpp"
 
+#include <filesystem>
+#include <iomanip>
+#include <iterator>
 #include <numeric>
+#include <cmath>
+#include <set>
 
 namespace GfaBubble {
 
-GfaBubbleFinder::GfaBubbleFinder(
-    const GfaGraph& g, std::size_t md, std::size_t mp, uint64_t dfs_guard, 
-        uint16_t cx_depth, uint32_t cx_nodes, uint32_t cx_branches, int cx_deg_branch, int cx_deg_hub, int cx_deg_cap, 
-        double path_diff, bool sc, bool keep_nested, uint32_t thread)
-    : graph_(g), max_depth_(md), max_paths_(mp), dfs_guard_(dfs_guard), 
-    cx_depth_(cx_depth), cx_nodes_(cx_nodes), cx_branches_(cx_branches), cx_deg_branch_(cx_deg_branch), cx_deg_hub_(cx_deg_hub), cx_deg_cap_(cx_deg_cap), 
-    path_diff_(path_diff), skip_comp_(sc), keep_nested_(keep_nested), thread_(thread)
-{
-    const uint32_t V = static_cast<uint32_t>(graph_.getNumNodes() * 2);
-    reach_buf_.assign(V, UNVIS_FLAG_);
-    complex_flag_.assign(V, UNKNOWN_FLAG_);
+static std::vector<uint32_t> common_samples(
+    const GfaGraph& graph,
+    Vertex first,
+    Vertex second
+) {
+    const auto& a = graph.node_sample_ids(first.node());
+    const auto& b = graph.node_sample_ids(second.node());
+
+    std::vector<uint32_t> out;
+    out.reserve(std::min(a.size(), b.size()));
+    std::set_intersection(a.begin(), a.end(), b.begin(), b.end(), std::back_inserter(out));
+    return out;
 }
 
-bool GfaBubbleFinder::is_strict_source_(uint32_t v, std::vector<uint32_t>& tgt) const
+static bool node_is_vcf_variant(const GfaGraph& graph, NodeId sid)
+{
+    const GfaNode* node = graph.find_node(sid);
+    if (!node || graph.node_deleted(sid)) return false;
+
+    const uint8_t* tag = GfaAuxParser::find_aux_tag(node->aux.aux_data, "VT");
+    return tag && *tag == 'Z' && *(tag + 1) != '\0';
+}
+
+// A record on contig sequence the graph edited: it has no place on the original contig
+static bool is_on_edited_stretch(const ReferencePath& path, const VcfRecord& record)
+{
+    return !path.contig_edits.empty() && path_to_contig_range(path, record.pos - 1 - path.trimmed_bp, record.end - path.trimmed_bp).edited;
+}
+
+static bool is_haplotype_sample(const GfaGraph& graph, uint32_t sample)
+{
+    if (sample >= graph.sample_names().size()) return false;
+    const std::string& name = graph.sample_names()[sample];
+    if (is_coassembly_name(name)) return false;  // co-assemblies are no samples
+    const size_t marker = name.rfind(".hap");
+    return marker != std::string::npos && marker + 4 < name.size() &&
+        std::all_of(name.begin() + marker + 4, name.end(), [](unsigned char c) {
+            return std::isdigit(c);
+        });
+}
+
+// The options with --max_paths auto (0) resolved: two haplotypes per sample of the graph (SN <sample>.hap<N>, co-assemblies left out), at least 20
+static BubbleOpts resolve_max_paths(const GfaGraph& graph, BubbleOpts params)
+{
+    if (params.max_paths != 0) return params;
+    std::unordered_set<std::string> samples;
+    for (const std::string& name : graph.sample_names()) {
+        if (!is_coassembly_name(name)) samples.insert(name.substr(0, name.rfind(".hap")));
+    }
+    params.max_paths = static_cast<uint16_t>(std::clamp<size_t>(2 * samples.size(), 20, UINT16_MAX));
+    return params;
+}
+
+GfaBubbleFinder::GfaBubbleFinder(const GfaGraph& graph, BubbleOpts params)
+    : params_(resolve_max_paths(graph, std::move(params))), graph_(graph), path_walker_(graph),
+      mm_opt_{/*k=*/params_.homo_k, /*w=*/params_.homo_w, /*seek_reverse=*/false, /*seed=*/0x8a5cd789635d2dffULL}
+{}
+
+std::vector<Vertex> GfaBubbleFinder::trim_path_cluster_anchors(const std::vector<Vertex>& path, Type type) {
+    if (type == Type::SameSource) {
+        if (path.size() <= 1) return {};
+        return std::vector<Vertex>(path.begin() + 1, path.end());
+    }
+
+    if (type == Type::Normal) {
+        if (path.size() <= 2) return {};
+        return std::vector<Vertex>(path.begin() + 1, path.end() - 1);
+    }
+
+    return path;
+}
+
+bool GfaBubbleFinder::is_strict_source_(Vertex vtx, std::vector<Vertex>& tgt) const
 {
     tgt.clear();
     tgt.reserve(8);
 
-    std::unordered_set<uint32_t> seen_seg; seen_seg.reserve(8);
+    std::unordered_set<NodeId> seen_seg; seen_seg.reserve(8);
 
-    for (const GfaArc* a : graph_.getArcsFromVertex(v)) {
-        if (!a || a->get_del() || (skip_comp_ && a->get_comp())) continue;
-        uint32_t w = a->get_target_vertex_id();
-        uint32_t seg = NodeHandle::get_segment_id(w);
+    for (const GfaArc& a : graph_.out_arcs(vtx)) {
+        if (params_.skip_complement && a.complement) continue;
+        Vertex w = a.target;
+        NodeId seg = w.node();
         if (!seen_seg.insert(seg).second) continue;
-        if (w == v) continue;
+        if (w == vtx) continue;
         tgt.push_back(w);
     }
 
     return tgt.size() >= 2;
 }
 
-bool GfaBubbleFinder::is_strict_sink_(uint32_t v, uint32_t w) const {
-    auto leads_uniquely_to = [&](uint32_t u, uint32_t target, int MAX) -> bool {
+bool GfaBubbleFinder::is_strict_sink_(Vertex v, Vertex w) const {
+    auto leads_uniquely_to = [&](Vertex u, Vertex target, int MAX) -> bool {
         if (u == target) return true;
         for (int step = 0; step < MAX; ++step) {
-            uint32_t next = UINT32_MAX;
+            Vertex next = Vertex::none();
             int fanout = 0;
-            for (const GfaArc* a : graph_.getArcsFromVertex(u)) {
-                if (!a || a->get_del() || (skip_comp_ && a->get_comp())) continue;
-                uint32_t t = a->get_target_vertex_id();
+            for (const GfaArc& a : graph_.out_arcs(u)) {
+                if (params_.skip_complement && a.complement) continue;
+                Vertex t = a.target;
                 if (t == u) continue;
                 if (++fanout > 1) return false;
                 next = t;
             }
-            if (fanout == 0) return false;
+            if (fanout == 0) return true;  // Dead end (0.1.3-r12 2026/06/29)
             u = next;
             if (u == target) return true;
         }
@@ -60,17 +126,17 @@ bool GfaBubbleFinder::is_strict_sink_(uint32_t v, uint32_t w) const {
 
     constexpr int MAX_TUNNEL_STEPS = 4;
 
-    for (const GfaArc* in : graph_.getArcsToVertex(w)) {
-        if (!in || in->get_del() || (skip_comp_ && in->get_comp())) continue;
-        const uint32_t pv = in->get_source_vertex_id();
+    for (const GfaArc* in : graph_.in_arcs(w)) {
+        if (params_.skip_complement && in->complement) continue;
+        const Vertex pv = in->source;
         if (pv == w || pv == v) continue;
 
         int outdeg = 0;
         bool all_funnel_to_w = true;
 
-        for (const GfaArc* a : graph_.getArcsFromVertex(pv)) {
-            if (!a || a->get_del() || (skip_comp_ && a->get_comp())) continue;
-            uint32_t x = a->get_target_vertex_id();
+        for (const GfaArc& a : graph_.out_arcs(pv)) {
+            if (params_.skip_complement && a.complement) continue;
+            Vertex x = a.target;
             if (x == pv) continue;
             ++outdeg;
 
@@ -86,225 +152,88 @@ bool GfaBubbleFinder::is_strict_sink_(uint32_t v, uint32_t w) const {
     return true;
 }
 
-void GfaBubbleFinder::mark_nodes_complex_(const std::vector<uint32_t>& nodes)
+void GfaBubbleFinder::collect_strict_sources_tips_()
 {
-    const uint32_t V = static_cast<uint32_t>(complex_flag_.size() * 2);
+    sources_.clear();
+    tips_.clear();
+
+    const uint32_t V = static_cast<uint32_t>(graph_.vertex_count());
     if (V == 0) return;
 
-    std::lock_guard<std::mutex> lk(complex_mtx_);
-    for (uint32_t x : nodes) {
-        if (x >= V) continue;
-        complex_flag_[x] = COMPLEX_FLAG_;
-    }
-}
-void GfaBubbleFinder::mark_nodes_simple_(const std::vector<uint32_t>& nodes)
-{
-    const uint32_t V = static_cast<uint32_t>(complex_flag_.size() * 2);
-    if (V == 0) return;
+    sources_.reserve(V / 16 + 8);
+    tips_.reserve(V / 32 + 4);
 
-    std::lock_guard<std::mutex> lk(complex_mtx_);
-    for (uint32_t x : nodes) {
-        if (x >= V) continue;
-        if (complex_flag_[x] == UNKNOWN_FLAG_) {
-            complex_flag_[x] = SIMPLE_FLAG_;
-        }
-    }
-}
+    std::vector<Vertex> target_vtxs;
+    target_vtxs.reserve(16);
 
-bool GfaBubbleFinder::is_complex_source_(
-    uint32_t v,
-    const std::vector<uint32_t>& seed_buf
-) {
-    const uint32_t V = static_cast<uint32_t>(graph_.getNumNodes() * 2);
-    if (complex_flag_.size() != V) return false;
+    for (uint32_t vid = 0; vid < V; ++vid) {
+        const Vertex v = Vertex::from_id(vid);
+        const NodeId sid = v.node();
+        if (graph_.node_deleted(sid)) continue;
 
-    auto get_flag = [&](uint32_t x) -> uint8_t {
-        if (x >= V) return UNKNOWN_FLAG_;
-        std::lock_guard<std::mutex> lk(complex_mtx_);
-        return complex_flag_[x];
-    };
-    auto is_marked_complex = [&](uint32_t x) -> bool {
-        return get_flag(x) == COMPLEX_FLAG_;
-    };
-    auto is_marked_simple = [&](uint32_t x) -> bool {
-        return get_flag(x) == SIMPLE_FLAG_;
-    };
-
-    // Count the total degreeof u
-    auto total_deg = [&](uint32_t u) -> int {
-        int deg = 0;
-
-        const auto& out_arcs = graph_.getArcsFromVertex(u);
-        for (const GfaArc* a : out_arcs) {
-            if (!a || a->get_del() || (skip_comp_ && a->get_comp())) continue;
-            uint32_t w = a->get_target_vertex_id();
-            if (w == u) continue;
-            ++deg;
-            if (deg >= cx_deg_cap_) return deg;
+        // Single-node (Chromosome-like)
+        if (graph_.component_size(graph_.node_component(sid)) == 1) {
+            sources_.emplace_back(v);
+            continue;
         }
 
-        return deg;
-    };
-
-    // 0. Use cached flags
-    if (is_marked_complex(v)) return true;
-
-    bool any_seed_complex = false;
-    bool all_seed_simple  = !seed_buf.empty();
-    for (uint32_t s : seed_buf) {
-        if (is_marked_complex(s)) {
-            any_seed_complex = true;
-            break;
-        }
-        if (!is_marked_simple(s)) {
-            all_seed_simple = false;
-        }
-    }
-    if (any_seed_complex) return true;
-    if (all_seed_simple)  return false;
-
-    // 1. Quick hub screen: src or any seed with total_deg>=DEG_HUB is complex
-    {
-        if (total_deg(v) >= cx_deg_hub_) {
-            mark_nodes_complex_({v});
-            return true;
-        }
-        for (uint32_t s : seed_buf) {
-            if (total_deg(s) >= cx_deg_hub_) {
-                mark_nodes_complex_({v, s});
-                return true;
+        target_vtxs.clear();
+        if (!is_strict_source_(v, target_vtxs)) {
+            if (target_vtxs.empty()) {
+                tips_.emplace_back(v);
             }
+            continue;
         }
+        if (target_vtxs.size() < 2 || target_vtxs.size() > 64) continue;
+
+        sources_.emplace_back(v);
     }
 
-    // 2. Local BFS: count nodes / branching nodes
-    std::queue<std::pair<uint32_t,uint16_t>> q; // (vertex, depth)
-    std::unordered_set<uint32_t> visited;
-    visited.reserve(256);
+    log_stream() << "  - Possible bubble starts: " << sources_.size() << " (dead ends: " << tips_.size() << ")\n";
 
-    std::vector<uint32_t> local_nodes;
-    local_nodes.reserve(256);
-
-    auto push_node = [&](uint32_t x, uint16_t d) {
-        if (!visited.insert(x).second) return;
-        q.emplace(x, d);
-        local_nodes.push_back(x);
-    };
-
-    push_node(v, 0);
-    for (uint32_t s : seed_buf) {
-        if (s == v) continue;
-        push_node(s, 0);
-    }
-
-    std::size_t branching_nodes = 0;
-
-    while (!q.empty()) {
-        auto [u, d] = q.front();
-        q.pop();
-
-        // Too many nodes; local region is large, mark complex
-        if (visited.size() > cx_nodes_) {
-            mark_nodes_complex_(local_nodes);
-            return true;
-        }
-
-        int deg = total_deg(u);
-        if (deg >= cx_deg_branch_) {
-            ++branching_nodes;
-            if (branching_nodes > cx_branches_) {
-                mark_nodes_complex_(local_nodes);
-                return true;
-            }
-        }
-
-        // Depth limit
-        if (d >= cx_depth_) continue;
-
-        // Expand one layer (outgoing only to avoid double-counting in)
-        const auto& arcs = graph_.getArcsFromVertex(u);
-        for (const GfaArc* a : arcs) {
-            if (!a || a->get_del() || (skip_comp_ && a->get_comp())) continue;
-            uint32_t w = a->get_target_vertex_id();
-            if (w == u) continue;
-
-            if (is_marked_complex(w)) {
-                local_nodes.push_back(w);
-                mark_nodes_complex_(local_nodes);
-                return true;
-            }
-
-            push_node(w, static_cast<uint16_t>(d + 1));
-        }
-    }
-
-    mark_nodes_simple_(local_nodes);
-    return false;
+    return;
 }
 
 void GfaBubbleFinder::find_bubbles()
 {
-    log_stream() << "Detecting bubbles ...\n";
+    stage_stream() << "Finding bubbles (at most " << params_.max_paths << " paths each) ...\n";
     bubbles_.clear();
+    bubble_branch_pairs_ = {};
 
-    const uint32_t V = static_cast<uint32_t>(graph_.getNumNodes() * 2);
-    if (V == 0) return;
-
-    // 1. Collect strict sources and tips
-    std::vector<uint32_t> sources;
-    sources.reserve(V / 16 + 8);
-
-    std::vector<uint32_t> tips;
-    tips.reserve(V / 32 + 4);
-
-    {
-        std::vector<uint32_t> tmp;
-        tmp.reserve(16);
-
-        for (uint32_t v = 0; v < V; ++v) {
-            if (graph_.getNodeDeleted(NodeHandle::get_segment_id(v))) continue;
-            // 1.1 TIP
-            const auto& outs = graph_.getArcsFromVertex(v);
-            bool has_out = false;
-            for (const GfaArc* a : outs) {
-                if (!a || a->get_del() || (skip_comp_ && a->get_comp())) continue;
-                uint32_t w = a->get_target_vertex_id();
-                if (w == v) continue;
-                has_out = true;
-                break;
-            }
-            if (!has_out) {
-                tips.push_back(v);
-            }
-
-            // 1.2 strict source
-            tmp.clear();
-            if (!is_strict_source_(v, tmp)) continue;
-            if (tmp.size() > 64) continue;
-            sources.push_back(v);
-        }
+    // Identify sources and tips
+    if (sources_.empty() || tips_.empty()) {
+        collect_strict_sources_tips_();
+    }
+    if (sources_.empty() || tips_.empty()) {
+        warning_stream() << "  ! No possible bubble starts or no dead ends found; skipping bubble detection\n";
+        return;
     }
 
-    log_stream() << "   - strict sources: " << sources.size() << ", tips: " << tips.size() << "\n";
+    const uint32_t V = static_cast<uint32_t>(graph_.vertex_count());
+    if (V == 0) return;
 
-    const uint64_t bfs_limit = static_cast<uint64_t>(std::min<std::size_t>(max_depth_ ? max_depth_ : 64, UINT64_MAX));
+    const uint64_t bfs_limit = static_cast<uint64_t>(std::min<std::size_t>(params_.max_depth ? params_.max_depth : 64, UINT64_MAX));
 
-    // 2. Closed bubbles from strict sources
-    auto pair_key = [](uint32_t s0, uint32_t s1) -> uint64_t {
+    // Closed bubbles from strict sources
+    auto pair_key = [](NodeId s0, NodeId s1) -> uint64_t {
         if (s0 > s1) std::swap(s0, s1);
         return (static_cast<uint64_t>(s0) << 32) | static_cast<uint64_t>(s1);
     };
 
-    const unsigned threads = std::max(1u, thread_);
+    const unsigned threads = std::max(1u, params_.threads);
     ThreadPool pool(threads);
 
     std::vector<std::future<Bubble>> futs;
-    futs.reserve(sources.size());
+    futs.reserve(sources_.size());
 
-    for (uint32_t src : sources) {
+    ProgressTracker prog(sources_.size());
+
+    for (Vertex src : sources_) {
         futs.emplace_back(
             pool.submit([&, src]() -> Bubble {
-                return detect_closed_bubble_from_source_(src, bfs_limit);
+                Bubble bubble = detect_closed_bubble_from_source_(src, bfs_limit);
+                prog.hit();
+                return bubble;
             })
         );
     }
@@ -312,18 +241,16 @@ void GfaBubbleFinder::find_bubbles()
     std::unordered_set<uint64_t> seen_pair;
     seen_pair.reserve(2048);
 
-    ProgressTracker prog(futs.size());
     for (auto &f : futs) {
-        prog.hit();
         Bubble bb = f.get();
         const auto &paths = bb.get_paths();
         if (paths.empty()) continue;
 
-        uint32_t src  = bb.get_source();
-        uint32_t sink = bb.get_sink();
+        Vertex src  = bb.get_source();
+        Vertex sink = bb.get_sink();
 
-        uint32_t s0 = NodeHandle::get_segment_id(src);
-        uint32_t s1 = NodeHandle::get_segment_id(sink);
+        NodeId s0 = src.node();
+        NodeId s1 = sink.node();
         uint64_t key = pair_key(s0, s1);
 
         if (!seen_pair.insert(key).second) continue;
@@ -333,182 +260,465 @@ void GfaBubbleFinder::find_bubbles()
 
     pool.stop();
 
-    // 3. Open bubbles from tips
-    if (tips.size() >= 2) {
-        find_open_bubbles_from_tips_(tips);
-    }
+    log_stream() << "  - Bubbles found: " << bubbles_.size() << "\n";
 
-    // 4. Post-processing
-    if (!keep_nested_) filter_nonlocal_bubbles_();
-    log_stream() << "   - Total bubbles detected: " << bubbles_.size() << "\n";
+    // Post-processing
+    if (!params_.keep_nested) filter_nested_bubbles();
+    else bubble_branch_pairs_ = build_bubble_branch_pairs_();
+
+    std::sort(bubbles_.begin(), bubbles_.end(),
+        [](const Bubble& a, const Bubble& b) {
+            if (a.get_len() != b.get_len()) return a.get_len() > b.get_len();
+            return a.get_paths().size() > b.get_paths().size();
+        }
+    );
 }
 
-Bubble GfaBubbleFinder::detect_closed_bubble_from_source_(uint32_t v, uint64_t bfs_limit)
-{
-    Bubble bb;
-
-    auto vtx_name = [&](uint32_t x) -> std::string {
-        uint32_t sid = NodeHandle::get_segment_id(x);
-        bool     rv  = NodeHandle::get_is_reverse(x);
-        return graph_.getNodeName(sid) + (rv ? "-" : "+");
+bool GfaBubbleFinder::find_common_nearest_sink_(
+    Vertex source,
+    const std::vector<Vertex>& seeds,
+    uint64_t bfs_limit,
+    Vertex& best_sink,
+    std::unordered_set<Vertex>& region_set
+) {
+    auto log_indent = [&](int level) -> std::string {
+        return std::string(level * 2, ' ');
     };
 
-    debug_stream() << "[bubble-src] start from " << vtx_name(v) << "\n";
+    auto is_source_segment = [&](Vertex v) -> bool {
+        return v.node() == source.node();
+    };
 
-    // 1) Collect seeds
-    std::vector<uint32_t> seed_buf;
-    seed_buf.reserve(16);
-    if (!is_strict_source_(v, seed_buf)) return bb;
-    if (seed_buf.size() > 64) {
-        debug_stream() << "  - too many seeds (" << seed_buf.size() << ") at " << vtx_name(v) << ", skip.\n";
-        return bb;
-    }
+    auto is_valid_sink_candidate = [&](Vertex v) -> bool {
+        if (v == source) return false;
+        if (v.node() == source.node()) return false;
+        return is_strict_sink_(source, v);
+    };
 
-    const int16_t seeds_cnt = static_cast<int16_t>(seed_buf.size());
+    best_sink = Vertex::none();
+    uint32_t best_sink_depth = 0;
+
+    const int16_t seeds_cnt = static_cast<int16_t>(seeds.size());
     if (seeds_cnt < 2) {
-        debug_stream() << "  - seeds_cnt<2 at " << vtx_name(v) << ", skip.\n";
-        return bb;
+        if (DEBUG_ENABLED) {
+            debug_stream() << log_indent(2) << "seed count < 2 in sink finder, skip\n";
+        }
+        return false;
     }
 
-    // 2) Complexity filter
-    if (is_complex_source_(v, seed_buf)) {
-        debug_stream() << "  - local region too complex, skip source " << vtx_name(v) << "\n";
-        return bb;
-    }
-
-    // 3) meet_mask: vertex -> bitmask of branches
-    const bool use_mask = (seeds_cnt > 1 && seeds_cnt <= 64);
-    const uint64_t FULL = use_mask
-        ? (seeds_cnt == 64 ? ~0ULL : ((1ULL << seeds_cnt) - 1))
-        : 0ULL;
-
-    std::unordered_map<uint32_t, uint64_t> meet_mask;
-    meet_mask.reserve(128);
-
-    // 4) Local nodes for this source (limit DFS enumeration)
-    std::unordered_set<uint32_t> local_nodes;
-    local_nodes.reserve(256);
-
-    // 5) Multi-source BFS queue: (vertex, branch_id, depth)
-    std::queue<std::tuple<uint32_t,int16_t,uint16_t>> q;
-
-    // 6) visited on (vertex, branch)
-    std::unordered_set<uint64_t> visited;
-    visited.reserve(seeds_cnt * 32);
-
-    auto encode_state = [](uint32_t node, int16_t br) -> uint64_t {
-        return (static_cast<uint64_t>(node) << 8) | static_cast<uint64_t>(static_cast<uint8_t>(br));
+    struct SinkStat {
+        uint32_t seen_count = 0;
+        uint32_t sum_depth  = 0;
+        uint32_t max_depth  = 0;
     };
 
-    // 7) Initialize seeds
-    for (int16_t b = 0; b < seeds_cnt; ++b) {
-        uint32_t w = seed_buf[static_cast<std::size_t>(b)];
+    std::queue<std::tuple<Vertex, int16_t, uint32_t>> q;
+    std::unordered_set<uint64_t> visited;
+    visited.reserve(static_cast<std::size_t>(seeds_cnt) * 32);
 
-        if (use_mask && b < 64) {
-            uint64_t &m = meet_mask[w];
-            m |= (1ULL << b);
+    std::vector<std::unordered_set<Vertex>> branch_sink_seen(static_cast<std::size_t>(seeds_cnt));
+
+    std::unordered_map<Vertex, SinkStat> sink_stats;
+    sink_stats.reserve(128);
+
+    std::vector<uint32_t> branch_active(static_cast<std::size_t>(seeds_cnt), 0);  // 0-inactive, 1-active
+
+    auto encode_state = [](Vertex v, int16_t br) -> uint64_t {
+        return (static_cast<uint64_t>(v.id()) << 8) | static_cast<uint64_t>(static_cast<uint8_t>(br));
+    };
+
+    uint32_t best_max_depth = UINT32_MAX;
+    uint32_t best_sum_depth = UINT32_MAX;
+
+    for (int16_t b = 0; b < seeds_cnt; ++b) {
+        const Vertex w = seeds[static_cast<std::size_t>(b)];
+
+        if (is_source_segment(w)) {
+            if (DEBUG_ENABLED) {
+                debug_stream() << log_indent(2) << "seed " << b << ": " << graph_.vertex_name(w) << " returns to source segment, skip sink finder\n";
+            }
+            return false;
         }
 
-        uint64_t st = encode_state(w, b);
-        visited.insert(st);
+        visited.insert(encode_state(w, b));
+
         q.emplace(w, b, 0u);
+        ++branch_active[static_cast<std::size_t>(b)];
+        region_set.insert(w);
 
-        local_nodes.insert(w);
+        if (DEBUG_ENABLED) {
+            debug_stream() << log_indent(2) << "seed " << b << ": " << graph_.vertex_name(w) << "\n";
+        }
 
-        debug_stream() << "  [seed] src=" << vtx_name(v) << " seed_v=" << vtx_name(w) << " branch=" << b << "\n";
+        if (is_valid_sink_candidate(w)) {
+            auto& seen_set = branch_sink_seen[static_cast<std::size_t>(b)];
+            if (seen_set.insert(w).second) {
+                SinkStat& ss = sink_stats[w];
+                ++ss.seen_count;
+
+                if (DEBUG_ENABLED) {
+                    debug_stream() << log_indent(3) << "candidate sink: " << graph_.vertex_name(w) << "  depth=0" << "  branch_seen=" << ss.seen_count << "/" << seeds_cnt << "  max_depth=" << ss.max_depth << "  sum_depth=" << ss.sum_depth << "\n";
+                }
+
+                if (ss.seen_count == static_cast<uint32_t>(seeds_cnt)) {
+                    bool better = false;
+                    if (best_sink == Vertex::none()) {
+                        better = true;
+                    } else if (ss.max_depth < best_max_depth) {
+                        better = true;
+                    } else if (ss.max_depth == best_max_depth && ss.sum_depth < best_sum_depth) {
+                        better = true;
+                    }
+
+                    if (better) {
+                        best_sink = w;
+                        best_max_depth = ss.max_depth;
+                        best_sum_depth = ss.sum_depth;
+                        best_sink_depth = ss.max_depth;
+
+                        if (DEBUG_ENABLED) {
+                            debug_stream() << log_indent(4) << "update best sink: " << graph_.vertex_name(w) << "  best_max_depth=" << best_max_depth << "  best_sum_depth=" << best_sum_depth << "\n";
+                        }
+                    }
+                }
+            }
+        }
     }
 
-    bool     early_all_met      = false;
-    uint32_t global_sink        = UINT32_MAX;
-    uint32_t sink_depth_from_src = 0;
-
-    // 8) BFS: only find sink + local_nodes
     while (!q.empty()) {
         auto [cur, b, d] = q.front();
         q.pop();
 
-        debug_stream() << "    [BFS] src=" << vtx_name(v)
-                       << " cur=" << vtx_name(cur)
-                       << " depth=" << d
-                       << " branch=" << b
-                       << " qsize=" << q.size() << "\n";
+        --branch_active[static_cast<std::size_t>(b)];
+        bool branch_extended = false;
 
-        if (cur == v) continue;
-        if (d >= bfs_limit) {
-            debug_stream() << "      - reach bfs_limit at " << vtx_name(cur) << "\n";
-            return bb;
+        if (DEBUG_ENABLED) {
+            debug_stream() << log_indent(2) << "visit " << graph_.vertex_name(cur) << "  depth=" << d << "  branch=" << b << "  qsize=" << q.size() << "\n";
         }
 
-        const auto& arcs = graph_.getArcsFromVertex(cur);
+        if (is_source_segment(cur)) {
+            if (DEBUG_ENABLED) {
+                debug_stream() << log_indent(3) << "drop cyclic state: branch " << b << " reaches source segment at " << graph_.vertex_name(cur) << "\n";
+            }
+            continue;
+        }
 
-        for (const GfaArc* a : arcs) {
-            if (!a || a->get_del() || (skip_comp_ && a->get_comp())) continue;
-            uint32_t nxt = a->get_target_vertex_id();
+        if (d >= bfs_limit) {
+            if (DEBUG_ENABLED) {
+                debug_stream() << log_indent(3) << "reach bfs_limit at " << graph_.vertex_name(cur) << "\n";
+            }
+            break;
+        }
+
+        if (best_sink != Vertex::none() && static_cast<uint32_t>(d) > best_sink_depth) {
+            if (DEBUG_ENABLED) {
+                debug_stream() << log_indent(3) << "stop bfs early at depth=" << d << " because current best sink depth=" << best_sink_depth << "\n";
+            }
+            break;
+        }
+
+        for (const GfaArc& a : graph_.out_arcs(cur)) {
+            if (params_.skip_complement && a.complement) continue;
+
+            const Vertex nxt = a.target;
             if (nxt == cur) continue;
 
-            if (use_mask && b >= 0 && b < seeds_cnt) {
-                uint64_t &m = meet_mask[nxt];
-                m |= (1ULL << b);
+            const NodeId nxt_sid = nxt.node();
 
-                if (m == FULL && nxt != v) {
-                    debug_stream() << "      - src=" << vtx_name(v)
-                                   << "  cand_sink=" << vtx_name(nxt)
-                                   << "  depth=" << d
-                                   << "  seeds=" << seeds_cnt
-                                   << "  qsize=" << q.size() << "\n";
+            // Do not pass through source segment
+            if (nxt_sid == source.node()) {
+                if (DEBUG_ENABLED) {
+                    debug_stream() << log_indent(3) << "skip cyclic edge: " << graph_.vertex_name(cur) << " -> " << graph_.vertex_name(nxt) << " returns to source segment\n";
+                }
+                continue;
+            }
 
-                    if (!is_strict_sink_(v, nxt)) {
-                        debug_stream() << "        - not a strict sink\n";
-                    } else {
-                        debug_stream() << "    + accept as bubble: src="
-                                       << vtx_name(v) << " sink="
-                                       << vtx_name(nxt) << "\n";
-                        global_sink        = nxt;
-                        early_all_met      = true;
-                        sink_depth_from_src = static_cast<uint32_t>(d + 1);
-                        break;
+            const uint64_t st = encode_state(nxt, b);
+            if (!visited.insert(st).second) continue;
+
+            region_set.insert(nxt);
+            q.emplace(nxt, b, d + 1);
+            ++branch_active[static_cast<std::size_t>(b)];
+            branch_extended = true;
+
+            if (!is_valid_sink_candidate(nxt)) continue;
+
+            auto& seen_set = branch_sink_seen[static_cast<std::size_t>(b)];
+            if (!seen_set.insert(nxt).second) continue;
+
+            SinkStat& ss = sink_stats[nxt];
+            ++ss.seen_count;
+            ss.sum_depth += static_cast<uint32_t>(d + 1);
+            ss.max_depth = std::max(ss.max_depth, static_cast<uint32_t>(d + 1));
+
+            if (DEBUG_ENABLED) {
+                debug_stream() << log_indent(3) << "candidate sink: " << graph_.vertex_name(nxt) << "  depth=" << (d + 1) << "  branch_seen=" << ss.seen_count << "/" << seeds_cnt << "  max_depth=" << ss.max_depth << "  sum_depth=" << ss.sum_depth << "\n";
+            }
+
+            if (ss.seen_count == static_cast<uint32_t>(seeds_cnt)) {
+                bool better = false;
+                if (best_sink == Vertex::none()) {
+                    better = true;
+                } else if (ss.max_depth < best_max_depth) {
+                    better = true;
+                } else if (ss.max_depth == best_max_depth && ss.sum_depth < best_sum_depth) {
+                    better = true;
+                }
+
+                if (better) {
+                    best_sink = nxt;
+                    best_max_depth = ss.max_depth;
+                    best_sum_depth = ss.sum_depth;
+                    best_sink_depth = ss.max_depth;
+
+                    if (DEBUG_ENABLED) {
+                        debug_stream() << log_indent(4) << "update best sink: " << graph_.vertex_name(nxt) << "  best_max_depth=" << best_max_depth << "  best_sum_depth=" << best_sum_depth << "\n";
                     }
                 }
             }
-
-            uint64_t st2 = encode_state(nxt, b);
-            if (!visited.insert(st2).second) continue;
-
-            local_nodes.insert(nxt);
-            q.emplace(nxt, b, static_cast<uint16_t>(d + 1));
         }
 
-        if (early_all_met) break;
+        if (best_sink == Vertex::none() && !branch_extended && branch_active[static_cast<std::size_t>(b)] == 0 && DEBUG_ENABLED) {
+            debug_stream() << log_indent(3) << "branch " << b << " has no active nodes; keep scanning other branches for shared sinks\n";
+        }
     }
 
-    if (global_sink == UINT32_MAX) {
-        debug_stream() << "        - " << vtx_name(v) << " -> no closed sink found\n";
+    if (DEBUG_ENABLED && best_sink != Vertex::none()) {
+        debug_stream() << log_indent(2) << "selected sink: " << graph_.vertex_name(best_sink) << "  sink_depth=" << best_sink_depth << "\n";
+    }
+
+    return best_sink != Vertex::none();
+}
+
+std::vector<std::vector<Vertex>> GfaBubbleFinder::enumerate_bubble_paths_(
+    Vertex source,
+    Vertex sink,
+    const std::unordered_set<Vertex>& region_set,
+    uint32_t max_depth,
+    bool& hit_limits
+) const {
+    hit_limits = false;
+
+    // ------------------------------------------------ 1. Enumerate paths from P-lines in the GFA graph ------------------------------------------------
+    std::vector<std::vector<Vertex>> guided_paths;
+    if (!path_walker_.empty()) {
+        guided_paths = path_walker_.paths_between(source, sink, params_.max_paths);
+    }
+
+    // ------------------------------------------------ 2. If there are any nodes is from a VCF variant (don't have P-line), so use enumerate paths with sample guidance ------------------------------------------------
+    bool vcf_hit_limits = false;
+    for (auto& path : enumerate_vcf_paths_(source, sink, region_set, max_depth, vcf_hit_limits)) {
+        if (std::find(guided_paths.begin(), guided_paths.end(), path) == guided_paths.end()) {
+            guided_paths.push_back(std::move(path));
+        }
+    }
+    hit_limits = hit_limits || vcf_hit_limits;
+    if (guided_paths.size() >= 2) return guided_paths;
+
+    // ------------------------------------------------ 3. If don't have any guided paths, use the original graph walk ------------------------------------------------
+    const std::vector<uint32_t> samples = common_samples(graph_, source, sink);
+    if (samples.empty()) {
+        return GfaWalker(graph_).enumerate_paths_greedy_DFS(
+            source, sink, region_set, max_depth,
+            params_.max_paths, params_.skip_complement, hit_limits, params_.max_states, params_.stall_rounds
+        );
+    }
+
+    // // ------------------------------------------------ 4. Enumerate paths based on samples guided ------------------------------------------------
+    std::vector<std::vector<std::vector<Vertex>>> candidates;
+    candidates.reserve(samples.size());
+    size_t rounds = 0;
+
+    for (uint32_t sample : samples) {
+        bool sample_hit_limits = false;
+        candidates.push_back(GfaWalker(graph_).enumerate_paths_greedy_DFS(
+            source, sink, region_set, max_depth,
+            params_.max_paths, params_.skip_complement, sample_hit_limits, params_.max_states, params_.stall_rounds, sample
+        ));
+        hit_limits = hit_limits || sample_hit_limits;
+        rounds = std::max(rounds, candidates.back().size());
+    }
+
+    std::vector<std::vector<Vertex>> paths;
+    paths.reserve(params_.max_paths);
+
+    for (size_t rank = 0; rank < rounds; ++rank) {
+        for (const auto& sample_paths : candidates) {
+            if (rank >= sample_paths.size()) continue;
+            if (std::find(paths.begin(), paths.end(), sample_paths[rank]) != paths.end()) continue;
+
+            paths.push_back(sample_paths[rank]);
+            if (params_.max_paths > 0 && paths.size() >= params_.max_paths) {
+                return paths.size() >= 2 ? std::move(paths) : std::vector<std::vector<Vertex>>{};
+            }
+        }
+    }
+
+    if (paths.size() >= 2) return paths;
+
+    // ------------------------------------------------ 5. No guide produced a complete bubble; keep the original graph walk as ------------------------------------------------
+    bool legacy_hit_limits = false;
+    std::vector<std::vector<Vertex>> legacy = GfaWalker(graph_).enumerate_paths_greedy_DFS(
+        source, sink, region_set, max_depth,
+        params_.max_paths, params_.skip_complement, legacy_hit_limits, params_.max_states, params_.stall_rounds
+    );
+    hit_limits = hit_limits || legacy_hit_limits;
+    return legacy;
+}
+
+std::vector<std::vector<Vertex>> GfaBubbleFinder::enumerate_vcf_paths_(
+    Vertex source,
+    Vertex sink,
+    const std::unordered_set<Vertex>& region_set,
+    uint32_t max_depth,
+    bool& hit_limits
+) const {
+    hit_limits = false;
+
+    std::unordered_set<NodeId> variants;
+    std::vector<uint32_t> samples;
+    variants.reserve(4);
+    samples.reserve(4);
+
+    for (Vertex vertex : region_set) {
+        const NodeId sid = vertex.node();
+        if (vertex == source || vertex == sink || !node_is_vcf_variant(graph_, sid)) continue;
+        if (!variants.insert(sid).second) continue;
+
+        for (uint32_t sample : graph_.node_sample_ids(sid)) samples.push_back(sample);
+    }
+
+    std::sort(samples.begin(), samples.end());
+    samples.erase(std::unique(samples.begin(), samples.end()), samples.end());
+    if (variants.empty() || samples.empty()) return {};
+
+    const uint32_t variant_limit = static_cast<uint32_t>(variants.size()) + 1;
+    const uint32_t max_paths = params_.max_paths == 0 ? 0 : std::max<uint32_t>(params_.max_paths, variant_limit);
+
+    std::vector<std::vector<Vertex>> paths;
+    for (uint32_t sample : samples) {
+        bool sample_hit_limits = false;
+        std::vector<std::vector<Vertex>> sample_paths = GfaWalker(graph_).enumerate_paths_greedy_DFS(
+            source, sink, region_set, max_depth, max_paths, params_.skip_complement,
+            sample_hit_limits, params_.max_states, params_.stall_rounds, sample
+        );
+        hit_limits = hit_limits || sample_hit_limits;
+
+        for (auto& path : sample_paths) {
+            const bool has_variant = std::any_of(path.begin(), path.end(), [&](Vertex vertex) {
+                return variants.contains(vertex.node());
+            });
+            if (!has_variant || std::find(paths.begin(), paths.end(), path) != paths.end()) continue;
+            paths.push_back(std::move(path));
+        }
+    }
+    return paths;
+}
+
+Bubble GfaBubbleFinder::detect_closed_bubble_from_source_(Vertex v, uint64_t bfs_limit)
+{
+    Bubble bb;
+
+    auto bubble_len = [&](const Bubble& bb) -> uint64_t {
+        const NodeId src_seg  = bb.get_source().node();
+        const NodeId sink_seg = bb.get_sink().node();
+
+        std::unordered_set<NodeId> inner_segs;
+        inner_segs.reserve(128);
+
+        for (const auto& p : bb.get_paths()) {
+            for (Vertex v : p) {
+                const NodeId sid = v.node();
+                if (sid == src_seg || sid == sink_seg) continue;
+                inner_segs.insert(sid);
+            }
+        }
+
+        uint64_t len = 0;
+        for (NodeId sid : inner_segs) {
+            const GfaNode* node = graph_.find_node(sid);
+            if (!node || graph_.node_deleted(sid)) continue;
+            len += graph_.node_length(sid);
+        }
+        return len;
+    };
+
+    auto log_indent = [&](int level) -> std::string {
+        return std::string(level * 2, ' ');
+    };
+
+    if (DEBUG_ENABLED) {
+        debug_stream() << "Detect closed bubble\n";
+        debug_stream() << log_indent(1) << "source    : " << graph_.vertex_name(v) << "\n";
+        debug_stream() << log_indent(1) << "bfs_limit : " << bfs_limit << "\n";
+    }
+
+    // 1. Collect seeds
+    if (DEBUG_ENABLED) {
+        debug_stream() << log_indent(1) << "seed collection\n";
+    }
+
+    std::vector<Vertex> seed_buf;
+    seed_buf.reserve(16);
+
+    if (!is_strict_source_(v, seed_buf)) return bb;
+
+    const int16_t seeds_cnt = static_cast<int16_t>(seed_buf.size());
+    if (seeds_cnt < 2) {
+        if (DEBUG_ENABLED) {
+            debug_stream() << log_indent(2) << "seed count < 2, skip\n";
+        }
         return bb;
     }
 
-    const uint32_t sink = global_sink;
+    if (DEBUG_ENABLED) {
+        debug_stream() << log_indent(2) << "seed count: " << seeds_cnt << "\n";
+    }
 
-    // 9) Use BFS sink depth to limit DFS depth
-    uint32_t eff_max_depth = max_depth_;
+    // 2. Collect sink candidates (BFS)
+    std::unordered_set<Vertex> region_set;
+    region_set.reserve(256);
 
-    if (sink_depth_from_src > 0) {
-        uint32_t limit = sink_depth_from_src + DEPTH_MARGIN_;
+    Vertex sink = Vertex::none();
+
+    if (DEBUG_ENABLED) {
+        debug_stream() << log_indent(1) << "bfs to detect sink\n";
+    }
+
+    if (!find_common_nearest_sink_(v, seed_buf, bfs_limit, sink, region_set)) {
+        if (DEBUG_ENABLED) {
+            debug_stream() << log_indent(2) << "no closed sink found\n";
+        }
+        return bb;
+    }
+
+    // 3. Use BFS sink depth to limit DFS depth
+    uint32_t eff_max_depth = params_.max_depth;
+    if (region_set.size() > 0) {
+        uint32_t limit = region_set.size() + DEPTH_MARGIN_;
         if (eff_max_depth == 0 || eff_max_depth > limit) {
             eff_max_depth = limit;
         }
     }
 
-    debug_stream() << "  [bubble-final-closed] src=" << vtx_name(v)
-                   << " sink=" << vtx_name(sink)
-                   << "  bfs_sink_depth=" << sink_depth_from_src
-                   << "  eff_max_depth=" << eff_max_depth << "\n";
+    if (DEBUG_ENABLED) {
+        debug_stream() << log_indent(1) << "finalize bubble region\n";
+        debug_stream() << log_indent(2) << "sink           : " << graph_.vertex_name(sink) << "\n";
+        debug_stream() << log_indent(2) << "eff max depth  : " << eff_max_depth << "\n";
+        debug_stream() << log_indent(2) << "local nodes    : " << region_set.size() << "\n";
+    }
 
+    // 4. Resolve paths by P-line, fixed sample, or legacy DFS
     bool hit_limits = false;
-    auto paths = graph_.enumerate_paths_DFS(v, sink, local_nodes, eff_max_depth, max_paths_, skip_comp_, hit_limits, dfs_guard_);
+    auto paths = enumerate_bubble_paths_(
+        v, sink, region_set, eff_max_depth, hit_limits
+    );
 
-    debug_stream() << "  [bubble-final-closed] src=" << vtx_name(v)
-                   << " sink=" << vtx_name(sink)
-                   << "  paths=" << paths.size() << "\n\n";
+    if (DEBUG_ENABLED) {
+        debug_stream() << log_indent(1) << "enumerate paths\n";
+        debug_stream() << log_indent(2) << "path count : " << paths.size() << "\n";
+        debug_stream() << log_indent(2) << "hit limits : " << (hit_limits ? "true" : "false") << "\n";
+    }
 
     if (paths.empty()) return bb;
 
@@ -516,437 +726,3131 @@ Bubble GfaBubbleFinder::detect_closed_bubble_from_source_(uint32_t v, uint64_t b
     bb.set_sink(sink);
     bb.set_type(Type::Normal);
     bb.set_paths(std::move(paths));
+    bb.set_len(bubble_len(bb));
     return bb;
 }
 
-void GfaBubbleFinder::find_open_bubbles_from_tips_(const std::vector<uint32_t>& tip_nodes)
+void GfaBubbleFinder::filter_nested_bubbles()
 {
-    const uint32_t V = static_cast<uint32_t>(graph_.getNumNodes() * 2);
-    if (V == 0 || tip_nodes.size() < 2) return;
-
-    auto vtx_name = [&](uint32_t x) -> std::string {
-        uint32_t sid = NodeHandle::get_segment_id(x);
-        bool rv = NodeHandle::get_is_reverse(x);
-        return graph_.getNodeName(sid) + (rv ? "-" : "+");
-    };
-    auto sid_of = [&](uint32_t v) -> uint32_t { return NodeHandle::get_segment_id(v); };
-    auto pair_key = [](uint32_t s0, uint32_t s1) -> uint64_t {
-        if (s0 > s1) std::swap(s0, s1);
-        return (static_cast<uint64_t>(s0) << 32) | static_cast<uint64_t>(s1);
-    };
-    auto rev = [](uint32_t x) { return x ^ 1u; };
-
-    debug_stream() << "[open-tip] start detecting open bubbles from TIPs\n";
-
-    // ---------- 1) back-BFS to identify all nodes connected to the Tip and distances ---------- //
-    struct TipBackInfo {
-        uint32_t tip;
-        std::unordered_map<uint32_t, uint16_t> dist;
-    };
-
-    const unsigned threads = std::max(1u, thread_);
-    ThreadPool pool_back(threads);
-
-    std::vector<std::future<TipBackInfo>> futs;
-    futs.reserve(tip_nodes.size());
-
-    const uint16_t BACK_LIMIT = 1000;
-
-    for (uint32_t t : tip_nodes) {
-        futs.emplace_back(pool_back.submit([&, t]() -> TipBackInfo {
-            TipBackInfo info;
-            info.tip = t;
-
-            std::queue<std::pair<uint32_t, uint16_t>> q;
-            q.emplace(t, 0);
-            info.dist[t] = 0;
-
-            uint64_t states = 0;
-            while (!q.empty()) {
-                auto [cur, d] = q.front();
-                q.pop();
-
-                if (++states > dfs_guard_) break;
-                if (d >= BACK_LIMIT) continue;
-
-                const auto& ins = graph_.getArcsToVertex(cur);
-                for (const GfaArc* a : ins) {
-                    if (!a || a->get_del() || (skip_comp_ && a->get_comp())) continue;
-                    uint32_t u = a->get_source_vertex_id();
-                    if (u == cur) continue;
-
-                    uint16_t nd = static_cast<uint16_t>(d + 1);
-                    auto it = info.dist.find(u);
-                    if (it != info.dist.end() && it->second <= nd) continue;
-
-                    info.dist[u] = nd;
-                    q.emplace(u, nd);
-                }
-            }
-
-            debug_stream() << "  [TIP-BACK] tip=" << vtx_name(t) << " back_nodes=" << info.dist.size() << "\n";
-            return info;
-        }));
+    stage_stream() << "Removing bubbles nested inside other bubbles ...\n";
+    if (bubbles_.size() < 2) {
+        bubble_branch_pairs_ = build_bubble_branch_pairs_();
+        return;
     }
 
-    std::vector<TipBackInfo> back_infos;
-    back_infos.reserve(tip_nodes.size());
-    for (auto& f : futs) back_infos.push_back(f.get());
-    pool_back.stop();
-
-    const std::size_t N = back_infos.size();
-    if (N < 2) return;
-
-    const uint32_t OPEN_MAX_PATHS = (max_paths_ > 0) ? max_paths_ : 32;
-
-    // ---------- 2) Find nearest neighbor tip ---------- //
-    std::vector<int>      best_j(N, -1);
-    std::vector<uint32_t> best_src(N, UINT32_MAX);
-    std::vector<uint32_t> best_max(N, UINT32_MAX);
-    std::vector<uint32_t> best_sum(N, UINT32_MAX);
-
-    auto better = [](uint32_t mx1, uint32_t sm1, uint32_t mx2, uint32_t sm2) {
-        return (mx1 < mx2) || (mx1 == mx2 && sm1 < sm2);
+    struct BubbleNodes {
+        size_t bubble{0};
+        std::vector<NodeId> nodes;
     };
 
-    for (std::size_t i = 0; i < N; ++i) {
-        const auto& bi = back_infos[i];
+    std::vector<BubbleNodes> ordered;
+    ordered.reserve(bubbles_.size());
+    for (size_t i = 0; i < bubbles_.size(); ++i) {
+        BubbleNodes item;
+        item.bubble = i;
+        if (bubbles_[i].get_source() != Vertex::none()) {
+            item.nodes.push_back(bubbles_[i].get_source().node());
+        }
+        if (bubbles_[i].get_sink() != Vertex::none()) {
+            item.nodes.push_back(bubbles_[i].get_sink().node());
+        }
+        for (const auto& path : bubbles_[i].get_paths()) {
+            for (Vertex vertex : path) item.nodes.push_back(vertex.node());
+        }
+        std::sort(item.nodes.begin(), item.nodes.end());
+        item.nodes.erase(std::unique(item.nodes.begin(), item.nodes.end()), item.nodes.end());
+        ordered.push_back(std::move(item));
+    }
 
-        for (std::size_t j = 0; j < N; ++j) {
-            if (i == j) continue;
+    std::sort(ordered.begin(), ordered.end(), [this](const BubbleNodes& a, const BubbleNodes& b) {
+        if (a.nodes.size() != b.nodes.size()) return a.nodes.size() > b.nodes.size();
+        if (bubbles_[a.bubble].get_len() != bubbles_[b.bubble].get_len()) {
+            return bubbles_[a.bubble].get_len() > bubbles_[b.bubble].get_len();
+        }
+        return a.bubble < b.bubble;
+    });
 
-            if (is_complex_source_(bi.tip, {back_infos[j].tip})) continue;
+    std::unordered_map<NodeId, std::vector<uint32_t>> node_to_kept;
+    node_to_kept.reserve(ordered.size() * 4 + 16);
+    std::vector<BubbleNodes> kept_index;
+    kept_index.reserve(ordered.size());
+    std::vector<Bubble> kept;
+    kept.reserve(ordered.size());
 
-            const auto& bj = back_infos[j];
-
-            // iterate smaller map
-            const auto* small = &bi.dist;
-            const auto* large = &bj.dist;
-            if (small->size() > large->size()) std::swap(small, large);
-
-            uint32_t cand_src = UINT32_MAX;
-            uint32_t cand_mx  = UINT32_MAX;
-            uint32_t cand_sm  = UINT32_MAX;
-
-            for (const auto& kv : *small) {
-                uint32_t node = kv.first;
-                uint16_t d1   = kv.second;
-                auto it2 = large->find(node);
-                if (it2 == large->end()) continue;
-                uint16_t d2 = it2->second;
-
-                uint32_t mx = std::max<uint32_t>(d1, d2);
-                uint32_t sm = uint32_t(d1) + uint32_t(d2);
-
-                if (better(mx, sm, cand_mx, cand_sm)) {
-                    cand_mx  = mx;
-                    cand_sm  = sm;
-                    cand_src = node;
-                }
+    for (BubbleNodes& item : ordered) {
+        const std::vector<uint32_t>* candidates = nullptr;
+        for (NodeId node : item.nodes) {
+            const auto found = node_to_kept.find(node);
+            if (found == node_to_kept.end()) {
+                candidates = nullptr;
+                break;
             }
+            if (!candidates || found->second.size() < candidates->size()) candidates = &found->second;
+        }
 
-            if (cand_src == UINT32_MAX) continue;
-
-            if (best_j[i] < 0 || better(cand_mx, cand_sm, best_max[i], best_sum[i])) {
-                best_j[i]   = int(j);
-                best_src[i] = cand_src;
-                best_max[i] = cand_mx;
-                best_sum[i] = cand_sm;
+        bool nested = false;
+        if (candidates) {
+            for (uint32_t id : *candidates) {
+                const auto& container = kept_index[id].nodes;
+                if (container.size() >= item.nodes.size() &&
+                    std::includes(container.begin(), container.end(), item.nodes.begin(), item.nodes.end())) {
+                    nested = true;
+                    break;
+                }
             }
         }
+        if (nested) continue;
+
+        const uint32_t id = static_cast<uint32_t>(kept_index.size());
+        for (NodeId node : item.nodes) node_to_kept[node].push_back(id);
+        kept_index.push_back(std::move(item));
+        kept.push_back(std::move(bubbles_[kept_index.back().bubble]));
     }
 
-    // ---------- 3) perform DFS only on pairs that are nearest neighbor to each other ---------- //
-    ThreadPool pool_pairs(threads);
+    const size_t removed = bubbles_.size() - kept.size();
+    bubbles_ = std::move(kept);
+    log_stream() << "  - Nested bubbles removed: " << removed << "\n";
+    log_stream() << "  - Bubbles kept: " << bubbles_.size() << "\n";
 
-    struct PairResult {
-        uint64_t key{0};
-        Bubble   bubble;
-    };
-
-    std::vector<std::future<PairResult>> pair_futs;
-    pair_futs.reserve(N);
-
-    for (std::size_t i = 0; i < N; ++i) {
-        int j = best_j[i];
-        if (j < 0) continue;
-        if (std::size_t(j) <= i) continue;
-        if (best_j[j] != int(i)) continue;
-
-        pair_futs.emplace_back(pool_pairs.submit([&, i, j]() -> PairResult {
-            PairResult pr;
-
-            const auto& bi = back_infos[i];
-            const auto& bj = back_infos[j];
-
-            const uint32_t tip_i = bi.tip;
-            const uint32_t tip_j = bj.tip;
-
-            pr.key = pair_key(sid_of(tip_i), sid_of(tip_j));
-
-            const uint32_t mx = std::max(best_max[i], best_max[j]);
-            const uint32_t eff_max_depth = mx + DEPTH_MARGIN_;
-            const uint32_t common_src = best_src[i];
-
-            debug_stream() << "  [open-tip-pair] tips=(" << vtx_name(tip_i) << ", " << vtx_name(tip_j)
-                           << ") common_src=" << vtx_name(common_src)
-                           << " best_max=" << mx << " best_sum=" << std::min(best_sum[i], best_sum[j])
-                           << " depth=" << eff_max_depth << "\n";
-
-            // Enumerate paths using DFS
-            std::unordered_set<uint32_t> region;
-            region.reserve(bi.dist.size() + bj.dist.size() + 8);
-            for (const auto& kv : bi.dist) region.insert(rev(kv.first));
-            for (const auto& kv : bj.dist) region.insert(rev(kv.first));
-            region.insert(rev(common_src));
-            region.insert(rev(tip_i));
-            region.insert(rev(tip_j));
-
-            bool hit_limits = false;
-
-            auto paths_i = graph_.enumerate_paths_DFS(
-                rev(tip_i), rev(common_src), region, eff_max_depth, OPEN_MAX_PATHS, skip_comp_, hit_limits, dfs_guard_
-            );
-            auto paths_j = graph_.enumerate_paths_DFS(
-                rev(tip_j), rev(common_src), region, eff_max_depth, OPEN_MAX_PATHS, skip_comp_, hit_limits, dfs_guard_
-            );
-
-            if (hit_limits) mark_nodes_complex_({common_src, tip_i, tip_j});
-
-            if (paths_i.empty() && paths_j.empty()) return pr;
-
-            std::vector<std::vector<uint32_t>> all_paths;
-            all_paths.reserve(paths_i.size() + paths_j.size());
-            for (auto& p : paths_i) all_paths.emplace_back(std::move(p));
-            for (auto& p : paths_j) all_paths.emplace_back(std::move(p));
-
-            pr.bubble.set_source(common_src);
-            pr.bubble.set_sink(common_src);
-            pr.bubble.set_type(Type::Tip);
-            pr.bubble.set_paths(std::move(all_paths));
-            return pr;
-        }));
-    }
-
-    std::vector<PairResult> pair_results;
-    pair_results.reserve(pair_futs.size());
-    for (auto& f : pair_futs) pair_results.push_back(f.get());
-    pool_pairs.stop();
-
-    // ---------- 4) Record the result ---------- //
-    std::unordered_set<uint64_t> seen_tip_pairs;
-    seen_tip_pairs.reserve(pair_results.size() * 2 + 8);
-
-    for (auto& pr : pair_results) {
-        if (pr.key == 0) continue;
-        if (pr.bubble.get_paths().empty()) continue;
-        if (!seen_tip_pairs.insert(pr.key).second) continue;
-        bubbles_.emplace_back(std::move(pr.bubble));
-    }
-
-    debug_stream() << "[open-tip] done. bubbles now=" << bubbles_.size() << "\n";
+    bubble_branch_pairs_ = build_bubble_branch_pairs_();
 }
 
-// cluster paths by node-length symmetric-difference ratio, pick longest rep per cluster
-std::vector<std::vector<uint32_t>> GfaBubbleFinder::pick_representative_paths(
-    const std::vector<std::vector<uint32_t>>& paths
-) const {
-    std::vector<std::vector<uint32_t>> reps;
-    if (paths.empty()) return reps;
-    if (paths.size() == 1) { reps.push_back(paths[0]); return reps; }
 
-    // 1) build per-path profile: sid -> total_bp, and total length
-    std::vector<std::unordered_map<uint32_t, uint32_t>> prof(paths.size());
-    std::vector<uint64_t> plen(paths.size(), 0);
+GfaBubble::BubbleBranchPairs_ GfaBubbleFinder::build_bubble_branch_pairs_() const
+{
+    stage_stream() << "Listing the nodes of each bubble ...\n";
 
-    for (size_t i = 0; i < paths.size(); ++i) {
-        auto& mp = prof[i];
-        mp.reserve(paths[i].size() * 2 + 8);
+    GfaBubble::BubbleBranchPairs_ used;
+    used.seg_to_groups.reserve(bubbles_.size() * 8 + 16);
 
-        uint64_t L = 0;
-        for (uint32_t vtx : paths[i]) {
-            uint32_t sid = NodeHandle::get_segment_id(vtx);
-            uint32_t w   = graph_.getNodeLength(sid);
-            mp[sid] += w;
-            L += w;
+    uint32_t group_id = 0;
+    uint64_t total_nodes = 0;
+
+    auto add_bubble_group = [&](const std::vector<NodeId>& segs) {
+        if (segs.size() < 2) return;
+
+        const uint32_t gid = group_id++;
+
+        for (NodeId sid : segs) {
+            used.seg_to_groups[sid].push_back(gid);
+            ++total_nodes;
         }
-        plen[i] = L;
-    }
-
-    // 2) sort indices by length desc (so first in cluster is naturally the rep = longest)
-    std::vector<size_t> order(paths.size());
-    std::iota(order.begin(), order.end(), 0);
-    std::sort(order.begin(), order.end(), [&](size_t a, size_t b){ return plen[a] > plen[b]; });
-
-    // 3) greedy clustering on reps
-    std::vector<size_t> rep_ids; // store index of representative path per cluster
-    rep_ids.reserve(paths.size());
-
-    auto diff_ratio = [&](size_t ia, size_t ib) -> double {
-        const uint64_t A = plen[ia], B = plen[ib];
-        if (A == 0 || B == 0) return 1.0;
-
-        const auto& ma = prof[ia];
-        const auto& mb = prof[ib];
-
-        // intersection = sum(min(bpA[sid], bpB[sid])) over common sids
-        uint64_t inter = 0;
-        const auto& sm = (ma.size() <= mb.size()) ? ma : mb;
-        const auto& lg = (ma.size() <= mb.size()) ? mb : ma;
-
-        for (const auto& kv : sm) {
-            auto it = lg.find(kv.first);
-            if (it != lg.end()) inter += (uint64_t)std::min(kv.second, it->second);
-        }
-
-        const uint64_t uni = A + B - inter;
-        return uni ? (1.0 - (double)inter / (double)uni) : 0.0;
     };
 
-    for (size_t idx : order) {
-        if (plen[idx] == 0) continue;
+    for (const auto& bb : bubbles_) {
+        const Vertex first_vtx = bb.get_source();
+        const Vertex last_vtx  = bb.get_sink();
+        const auto& paths = bb.get_paths();
 
-        bool placed = false;
-        for (size_t r : rep_ids) {
-            if (diff_ratio(idx, r) <= path_diff_) {
-                placed = true; // belong to this cluster; rep already longest, no need update
+        std::vector<NodeId> all_segs;
+        all_segs.reserve(paths.size() * 4 + 2);
+
+        std::unordered_set<NodeId> seen_all;
+        seen_all.reserve(paths.size() * 8 + 8);
+
+        auto add_all_seg = [&](Vertex vtx) {
+            if (vtx == Vertex::none()) return;
+
+            const NodeId sid = vtx.node();
+            if (seen_all.insert(sid).second) {
+                all_segs.push_back(sid);
+            }
+        };
+
+        add_all_seg(first_vtx);
+        add_all_seg(last_vtx);
+
+        for (const auto& p : paths) {
+            for (Vertex vtx : p) {
+                add_all_seg(vtx);
+            }
+        }
+
+        add_bubble_group(all_segs);
+    }
+
+    for (auto& kv : used.seg_to_groups) {
+        auto& xs = kv.second;
+        std::sort(xs.begin(), xs.end());
+        xs.erase(std::unique(xs.begin(), xs.end()), xs.end());
+    }
+
+    log_stream() << "  - Bubbles listed: " << group_id << " (" << total_nodes << " nodes; a node shared by several bubbles counted for each)\n";
+
+    return used;
+}
+
+
+void GfaBubbleFinder::save_bubble_as_gfa(
+    const std::string& output_file,
+    const uint32_t min_bubble_len,
+    const uint32_t min_bubble_nodes,
+    bool write_seq,
+    const std::string& command_line
+) const {
+    BubbleWriter(graph_, bubbles_, homologous_paths_).save_gfa(
+        output_file, min_bubble_len, min_bubble_nodes, write_seq, command_line
+    );
+}
+
+std::vector<MosaicSite> GfaBubbleFinder::save_bubble_as_vcf(
+    const std::string& output_prefix,
+    const std::vector<ReferencePath>& reference_paths,
+    const std::unordered_map<std::string, std::string>& child_parents
+) const {
+    return BubbleWriter(graph_, bubbles_, homologous_paths_).save_vcf(output_prefix, reference_paths, params_, child_parents);
+}
+
+void GfaBubbleFinder::print_bubbles() const
+{
+    for (const auto& bb : bubbles_) {
+        NodeId s_seg = bb.get_source().node();
+        NodeId t_seg = bb.get_sink().node();
+
+        const std::string src  = graph_.vertex_name(bb.get_source());
+        const std::string sink = graph_.vertex_name(bb.get_sink());
+
+        std::unordered_set<NodeId> inner_segs;
+        inner_segs.reserve(16);
+
+        std::size_t total_bp = 0;
+        for (const auto& p : bb.get_paths()) {
+            for (Vertex vtx : p) {
+                NodeId seg = vtx.node();
+                if (seg == s_seg || seg == t_seg) continue;
+                if (!inner_segs.insert(seg).second) continue;
+
+                const GfaNode* node = graph_.find_node(seg);
+                if (!node || graph_.node_deleted(seg)) continue;
+                total_bp += graph_.node_length(seg);
+            }
+        }
+
+        log_stream() << "Bubble: source=" << src << " sink=" << sink << "\n";
+        log_stream() << "  - Total Nodes Length: " << total_bp << "\n";
+        log_stream() << "  - Total Nodes Count: " << inner_segs.size() << "\n";
+        log_stream() << "  - type: " << bb.get_type() << "\n";
+
+        const auto& ps = bb.get_paths();
+        std::string path_str;
+        for (size_t i = 0; i < ps.size(); ++i) {
+            path_str = "  - path[" + std::to_string(i) + "]: ";
+            for (Vertex vtx : ps[i]) {
+                path_str += graph_.vertex_name(vtx) + ' ';
+            }
+            log_stream() << path_str << "\n";
+        }
+    }
+}
+
+
+std::vector<Vertex> GfaBubbleFinder::collect_sources_for_homo_() const
+{
+    stage_stream() << "Selecting start nodes for homologous paths ...\n";
+
+    const uint32_t V = static_cast<uint32_t>(graph_.vertex_count());
+
+    std::vector<Vertex> sources;
+    sources.reserve(V);
+
+    for (uint32_t vid = 0; vid < V; ++vid) {
+        Vertex v = Vertex::from_id(vid);
+        const NodeId sid = v.node();
+
+        if (graph_.node_deleted(sid)) continue;
+
+        const uint32_t len = graph_.node_length(sid);
+        if (len >= params_.diff_src_len) {
+            sources.push_back(v);
+        }
+    }
+
+    if (DEBUG_ENABLED) {
+        for (Vertex source : sources) {
+            debug_stream() << "  - source: " << graph_.vertex_name(source) << " " << graph_.node_length(source.node()) << "\n";
+        }
+    }
+
+    log_stream() << "  - Start nodes (both strands counted): " << sources.size() << "\n";
+
+    return sources;
+}
+
+std::vector<minimizerdna::Sketch> GfaBubbleFinder::build_source_mm_library_(
+    const std::vector<Vertex>& sources
+) const
+{
+    stage_stream() << "Computing minimizers of start nodes ...\n";
+
+    const uint32_t V = static_cast<uint32_t>(graph_.vertex_count());
+    std::vector<minimizerdna::Sketch> node_sketches(V);
+
+    const unsigned threads = std::max(1u, params_.threads);
+    ThreadPool pool(threads);
+
+    std::vector<std::future<std::pair<uint32_t, minimizerdna::Sketch>>> futs;
+    futs.reserve(sources.size());
+
+    ProgressTracker prog(sources.size());
+
+    for (Vertex v : sources) {
+        futs.emplace_back(
+            pool.submit([&, v]() -> std::pair<uint32_t, minimizerdna::Sketch> {
+                const uint32_t vid = v.id();
+                const NodeId sid = v.node();
+
+                if (vid >= node_sketches.size()) {
+                    prog.hit();
+                    return {vid, minimizerdna::Sketch{}};
+                }
+
+                if (graph_.node_deleted(sid)) {
+                    prog.hit();
+                    return {vid, minimizerdna::Sketch{}};
+                }
+
+                const std::string seq = graph_.get_oriented_sequence(v);
+                if (seq.empty() || seq == "*") {
+                    prog.hit();
+                    return {vid, minimizerdna::Sketch{}};
+                }
+
+                const minimizerdna::MinimizerBuilder mzb(mm_opt_);
+                auto result = std::make_pair(vid, mzb.build(seq));
+                prog.hit();
+                return result;
+            })
+        );
+    }
+
+    size_t valid = 0;
+
+    for (auto& f : futs) {
+        auto [vid, sk] = f.get();
+
+        if (vid < node_sketches.size()) {
+            if (!sk.empty()) ++valid;
+            node_sketches[vid] = std::move(sk);
+        }
+    }
+
+    pool.stop();
+
+    log_stream() << "  - Start nodes: " << sources.size() << "\n";
+    log_stream() << "  - Start nodes with minimizers: " << valid << "\n";
+
+    return node_sketches;
+}
+
+std::vector<NodeGroupEntry> GfaBubbleFinder::cluster_sources_by_mm_(
+    const std::vector<Vertex>& sources,
+    const std::vector<minimizerdna::Sketch>& node_sketches
+) const
+{
+    stage_stream() << "Grouping similar start nodes ...\n";
+
+    struct SourceRef {
+        Vertex vtx{Vertex::none()};
+        uint32_t len{0};
+        uint32_t comp{UINT32_MAX};
+    };
+
+
+    // Collect valid source nodes
+    std::vector<SourceRef> refs;
+    refs.reserve(sources.size());
+
+    std::unordered_set<Vertex> seen_vertices;
+    seen_vertices.reserve(sources.size() * 2 + 1);
+
+    for (Vertex src : sources) {
+        const uint32_t vid = src.id();
+        const NodeId sid = src.node();
+
+        if (vid >= node_sketches.size()) continue;
+        if (node_sketches[vid].empty()) continue;
+        if (graph_.node_deleted(sid)) continue;
+        if (!seen_vertices.insert(src).second) continue;
+
+        const uint32_t len = graph_.node_length(sid);
+
+        const uint32_t comp = graph_.node_component(sid);
+        if (comp == UINT32_MAX) continue;
+
+        refs.push_back(SourceRef{src, len, comp});
+    }
+
+
+    // Sort sources by length
+    std::sort(refs.begin(), refs.end(), [](const SourceRef& a, const SourceRef& b) {
+            if (a.len != b.len) return a.len > b.len;
+            return a.vtx < b.vtx;
+        }
+    );
+
+    const size_t n = refs.size();
+    std::vector<NodeGroupEntry> groups;
+
+    if (n < 2) {
+        log_stream() << "  - Groups of similar start nodes: 0\n";
+        return groups;
+    }
+
+
+    // Build the minimizer inverted index
+    std::unordered_map<uint64_t, std::vector<uint32_t>> postings;
+
+    size_t total_minimizers = 0;
+    for (const SourceRef& ref : refs) {
+        total_minimizers += node_sketches[ref.vtx.id()].size();
+    }
+
+    postings.reserve(std::min<size_t>(total_minimizers, n * 128 + 1024));
+
+    for (uint32_t i = 0; i < n; ++i) {
+        const auto& sketch = node_sketches[refs[i].vtx.id()];
+
+        for (uint64_t hash : sketch.vals) {
+            postings[hash].push_back(i);
+        }
+    }
+
+
+    // Buffers for clustering
+    std::vector<uint32_t> shared_count(n, 0);
+    std::vector<uint32_t> touched;
+    touched.reserve(1024);
+
+    std::vector<uint8_t> used(n, 0);
+
+    ProgressTracker prog(n);
+
+    groups.reserve(n / 2 + 1);
+
+
+    // Cluster sources using greedy anchors
+    for (uint32_t i = 0; i < n; ++i) {
+        prog.hit();
+
+        if (used[i]) continue;
+
+        used[i] = 1;
+        touched.clear();
+
+        const SourceRef& a = refs[i];
+        const auto& sketch_a = node_sketches[a.vtx.id()];
+
+        if (params_.diff_sim <= 0.0) {
+            for (uint32_t j = i + 1; j < n; ++j) {
+                if (used[j]) continue;
+                if (refs[j].comp == a.comp) continue;
+
+                shared_count[j] = 0;
+                touched.push_back(j);
+            }
+        } else {
+            for (uint64_t hash : sketch_a.vals) {
+                const auto it = postings.find(hash);
+                if (it == postings.end()) continue;
+
+                for (uint32_t j : it->second) {
+                    if (j <= i || used[j]) continue;
+
+                    if (refs[j].comp == a.comp) {
+                        continue;
+                    }
+
+                    if (shared_count[j]++ == 0) {
+                        touched.push_back(j);
+                    }
+                }
+            }
+        }
+
+        // Keep the best hit from each connected component
+        struct BestHit {
+            uint32_t idx{UINT32_MAX};
+            uint32_t shared{0};
+            uint32_t len{0};
+            double similarity{0.0};
+        };
+
+        std::unordered_map<uint32_t, BestHit> best_by_component;
+        best_by_component.reserve(touched.size() + 1);
+
+        for (uint32_t j : touched) {
+            const uint32_t shared = shared_count[j];
+            shared_count[j] = 0;
+
+            if (used[j]) continue;
+
+            const SourceRef& b = refs[j];
+            const auto& sketch_b = node_sketches[b.vtx.id()];
+
+            if (params_.diff_sim > 0.0) {
+                const size_t min_size = std::min(sketch_a.size(), sketch_b.size());
+                const size_t required_shared = static_cast<size_t>(std::ceil(params_.diff_sim * double(min_size)));
+                if (shared < required_shared) continue;
+            }
+
+            const size_t min_size = std::min(sketch_a.size(), sketch_b.size());
+            const double similarity = min_size == 0 ? 0.0 : static_cast<double>(shared) / static_cast<double>(min_size);
+
+            if (similarity < params_.diff_sim) continue;
+
+            BestHit hit;
+            hit.idx = j;
+            hit.shared = shared;
+            hit.len = b.len;
+            hit.similarity = similarity;
+
+            auto it = best_by_component.find(b.comp);
+
+            if (it == best_by_component.end()) {
+                best_by_component.emplace(b.comp, hit);
+                continue;
+            }
+
+            const BestHit& old = it->second;
+
+            const bool better =
+                hit.similarity > old.similarity ||
+                (hit.similarity == old.similarity && hit.shared > old.shared) ||
+                (hit.similarity == old.similarity && hit.shared == old.shared && hit.len > old.len) ||
+                (hit.similarity == old.similarity && hit.shared == old.shared && hit.len == old.len && hit.idx < old.idx);
+
+            if (better) it->second = hit;
+        }
+
+        // Rank
+        if (best_by_component.empty()) continue;
+
+        std::vector<BestHit> hits;
+        hits.reserve(best_by_component.size());
+
+        for (const auto& [comp, hit] : best_by_component) {
+            (void)comp;
+            hits.push_back(hit);
+        }
+
+        std::sort(
+            hits.begin(), hits.end(), [](const BestHit& x, const BestHit& y) {
+                if (x.similarity != y.similarity) {
+                    return x.similarity > y.similarity;
+                }
+                if (x.shared != y.shared) {
+                    return x.shared > y.shared;
+                }
+                if (x.len != y.len) {
+                    return x.len > y.len;
+                }
+                return x.idx < y.idx;
+            }
+        );
+
+        // Build source group
+        NodeGroupEntry group;
+        group.vtxs.reserve(hits.size() + 1);
+        group.vtxs.push_back(a.vtx);
+
+        double min_similarity = 1.0;
+
+        for (const BestHit& hit : hits) {
+            if (hit.idx == UINT32_MAX || used[hit.idx]) continue;
+
+            used[hit.idx] = 1;
+            group.vtxs.push_back(refs[hit.idx].vtx);
+
+            min_similarity = std::min(min_similarity, hit.similarity);
+        }
+
+        if (group.vtxs.size() >= 2) {
+            group.min_similarity = min_similarity;
+            groups.emplace_back(std::move(group));
+        }
+    }
+
+    log_stream() << "  - Groups of similar start nodes: " << groups.size() << "\n";
+
+    if (DEBUG_ENABLED) {
+        for (const NodeGroupEntry& group : groups) {
+            std::string group_str;
+            group_str += "  - group sim=" + std::to_string(group.min_similarity) + ":";
+
+            for (Vertex v : group.vtxs) {
+                group_str += " " + graph_.vertex_name(v);
+            }
+
+            debug_stream() << group_str << "\n";
+        }
+    }
+
+    return groups;
+}
+
+std::vector<NodeGroupEntry> GfaBubbleFinder::dedup_adjacent_source_groups_(
+    std::vector<NodeGroupEntry> groups
+) const
+{
+    stage_stream() << "Removing start node groups right next to another group ...\n";
+
+    struct SourcePosition {
+        uint32_t comp{UINT32_MAX};
+        uint32_t rank{UINT32_MAX};
+        Vertex vertex{Vertex::none()};
+    };
+
+    struct RankedGroup {
+        size_t index{0};
+        std::vector<SourcePosition> positions;
+        bool valid{true};
+    };
+
+    std::vector<RankedGroup> ranked;
+    ranked.reserve(groups.size());
+
+    for (size_t i = 0; i < groups.size(); ++i) {
+        RankedGroup item;
+        item.index = i;
+        item.positions.reserve(groups[i].vtxs.size());
+
+        for (Vertex v : groups[i].vtxs) {
+            SourcePosition pos{
+                graph_.node_component(v.node()),
+                graph_.vertex_topo_rank(v),
+                v
+            };
+            if (pos.comp == UINT32_MAX || pos.rank == UINT32_MAX) item.valid = false;
+            item.positions.push_back(pos);
+        }
+
+        std::sort(item.positions.begin(), item.positions.end(),
+            [](const SourcePosition& a, const SourcePosition& b) {
+                if (a.comp != b.comp) return a.comp < b.comp;
+                if (a.rank != b.rank) return a.rank < b.rank;
+                return a.vertex < b.vertex;
+            }
+        );
+
+        ranked.emplace_back(std::move(item));
+    }
+
+    std::sort(ranked.begin(), ranked.end(), [](const RankedGroup& a, const RankedGroup& b) {
+        return std::lexicographical_compare(
+            a.positions.begin(), a.positions.end(), b.positions.begin(), b.positions.end(),
+            [](const SourcePosition& x, const SourcePosition& y) {
+                if (x.comp != y.comp) return x.comp < y.comp;
+                if (x.rank != y.rank) return x.rank < y.rank;
+                return x.vertex < y.vertex;
+            }
+        );
+    });
+
+    std::vector<NodeGroupEntry> deduped;
+    deduped.reserve(groups.size());
+    const RankedGroup* previous = nullptr;
+
+    for (const RankedGroup& current : ranked) {
+        bool adjacent = previous && previous->valid && current.valid && previous->positions.size() == current.positions.size();
+
+        if (adjacent) {
+            for (size_t i = 0; i < current.positions.size(); ++i) {
+                const SourcePosition& prev = previous->positions[i];
+                const SourcePosition& curr = current.positions[i];
+
+                if (curr.comp != prev.comp || curr.rank < prev.rank || curr.rank - prev.rank > 1) {
+                    adjacent = false;
+                    break;
+                }
+            }
+        }
+
+        if (!adjacent) deduped.emplace_back(std::move(groups[current.index]));
+        previous = &current;
+    }
+
+    log_stream() << "  - Groups kept: " << deduped.size() << " (removed " << groups.size() - deduped.size() << ")\n";
+
+    return deduped;
+}
+
+std::vector<HomoTask_> GfaBubbleFinder::build_homo_tasks_(
+    std::vector<NodeGroupEntry> groups
+) const
+{
+    stage_stream() << "Preparing homologous path searches ...\n";
+
+    std::vector<HomoTask_> tasks;
+    tasks.reserve(sources_.size() + groups.size());
+
+    auto has_sequence = [&](Vertex v) {
+        const GfaNode* node = graph_.find_node(v.node());
+        return node && !node->deleted && !node->sequence.empty() && node->sequence != "*";
+    };
+
+    for (Vertex src : sources_) {
+        std::unordered_set<NodeId> usable_starts;
+        for (const GfaArc& arc : graph_.out_arcs(src)) {
+            if (params_.skip_complement && arc.complement) continue;
+            const Vertex start = arc.target;
+            if (start != src && has_sequence(start)) usable_starts.insert(start.node());
+            if (usable_starts.size() >= 2) break;
+        }
+        if (usable_starts.size() < 2) continue;
+
+        tasks.push_back(HomoTask_{
+            Type::SameSource,
+            graph_.vertex_topo_rank(src),
+            src,
+            {src}
+        });
+    }
+
+    for (NodeGroupEntry& group : groups) {
+        group.vtxs.erase(
+            std::remove_if(group.vtxs.begin(), group.vtxs.end(), [&](Vertex v) { return !has_sequence(v); }),
+            group.vtxs.end()
+        );
+        if (group.vtxs.size() < 2) continue;
+
+        uint32_t best_rank = UINT32_MAX;
+        Vertex best_vertex = Vertex::none();
+
+        for (Vertex v : group.vtxs) {
+            const uint32_t rank = graph_.vertex_topo_rank(v);
+
+            if (rank < best_rank || (rank == best_rank && v < best_vertex)) {
+                best_rank = rank;
+                best_vertex = v;
+            }
+        }
+
+        tasks.push_back(HomoTask_{
+            Type::DiffSource,
+            best_rank,
+            best_vertex,
+            std::move(group.vtxs)
+        });
+    }
+
+    std::sort(tasks.begin(), tasks.end(), [](const HomoTask_& a, const HomoTask_& b) {
+        if (a.topo_rank != b.topo_rank) return a.topo_rank < b.topo_rank;
+        if (a.type != b.type) return a.type == Type::SameSource;
+        return a.tie_vertex < b.tie_vertex;
+    });
+
+    if (DEBUG_ENABLED) {
+        debug_stream() << "  - Homo tasks:\n";
+
+        for (size_t i = 0; i < tasks.size(); ++i) {
+            const HomoTask_& task = tasks[i];
+            std::ostringstream oss;
+            oss << "    task[" << i << "] type="
+                << (task.type == Type::SameSource ? "Same" : "Diff")
+                << " topo_rank=" << task.topo_rank
+                << " tie_id=" << task.tie_vertex.id()
+                << " srcs:";
+
+            for (Vertex v : task.srcs) {
+                oss << " " << graph_.vertex_name(v);
+            }
+
+            debug_stream() << oss.str() << "\n";
+        }
+    }
+
+    log_stream() << "  - Searches: " << tasks.size() << " (one per branching node and per group of similar start nodes)\n";
+    return tasks;
+}
+
+void GfaBubbleFinder::sort_and_dedup_homologous_paths_(
+    const HomologousParam& same_params,
+    const HomologousParam& diff_params
+)
+{
+    HomologousPathDeduplicator dedup(
+        graph_,
+        same_params,
+        diff_params
+    );
+
+    dedup.run(homologous_paths_);
+}
+
+void GfaBubbleFinder::filter_diff_source_context_()
+{
+    struct Anchor {
+        size_t path_id{0};
+        uint64_t source_pair{0};
+        std::array<uint32_t, 2> components{};
+        std::array<Vertex, 2> sources{};
+        std::array<Vertex, 2> starts{};
+        std::array<Vertex, 2> ends{};
+    };
+
+    const uint32_t context_bp = params_.diff_len;
+    if (context_bp == 0 || homologous_paths_.empty()) return;
+
+    bool has_diff_source = false;
+    for (const HomologousPath& hp : homologous_paths_) {
+        if (hp.type == Type::DiffSource) {
+            has_diff_source = true;
+            break;
+        }
+    }
+    if (!has_diff_source) return;
+
+    const uint32_t vertex_count = static_cast<uint32_t>(graph_.vertex_count());
+    std::vector<Vertex> order;
+    order.reserve(vertex_count);
+
+    for (uint32_t vid = 0; vid < vertex_count; ++vid) {
+        const Vertex v = Vertex::from_id(vid);
+        if (!graph_.node_deleted(v.node())) order.push_back(v);
+    }
+
+    std::sort(order.begin(), order.end(), [this](Vertex a, Vertex b) {
+        const uint32_t rank_a = graph_.vertex_topo_rank(a);
+        const uint32_t rank_b = graph_.vertex_topo_rank(b);
+        return rank_a != rank_b ? rank_a < rank_b : a < b;
+    });
+
+    std::vector<uint32_t> suffix_bp(vertex_count, 0);
+    for (auto it = order.rbegin(); it != order.rend(); ++it) {
+        const Vertex v = *it;
+        if (graph_.vertex_in_cycle(v)) {
+            suffix_bp[v.id()] = context_bp;
+            continue;
+        }
+
+        uint64_t best = 0;
+        for (const GfaArc& arc : graph_.out_arcs(v)) {
+            if (params_.skip_complement && arc.complement) continue;
+
+            const Vertex w = arc.target;
+            if (w.id() >= vertex_count) continue;
+
+            const uint32_t length = graph_.node_length(w.node());
+            const uint32_t overlap = graph_.get_arc_ow(v, w);
+            const uint64_t step = length - std::min(length, overlap);
+            best = std::max(best, step + suffix_bp[w.id()]);
+            if (best >= context_bp) break;
+        }
+        suffix_bp[v.id()] = static_cast<uint32_t>(std::min<uint64_t>(best, context_bp));
+    }
+
+    std::vector<Anchor> anchors;
+    std::unordered_map<uint64_t, std::vector<size_t>> component_pairs;
+
+    for (size_t path_id = 0; path_id < homologous_paths_.size(); ++path_id) {
+        const HomologousPath& hp = homologous_paths_[path_id];
+        if (hp.type != Type::DiffSource || hp.sources.size() < 2) continue;
+        if (hp.starts.size() != hp.sources.size() || hp.ends.size() != hp.sources.size()) continue;
+
+        for (size_t i = 0; i + 1 < hp.sources.size(); ++i) {
+            for (size_t j = i + 1; j < hp.sources.size(); ++j) {
+                const uint32_t component_i = graph_.node_component(hp.sources[i].node());
+                const uint32_t component_j = graph_.node_component(hp.sources[j].node());
+                if (component_i == UINT32_MAX || component_j == UINT32_MAX || component_i == component_j) continue;
+
+                Anchor anchor;
+                anchor.path_id = path_id;
+                size_t first = i;
+                size_t second = j;
+                if (component_i > component_j) std::swap(first, second);
+
+                anchor.components = {
+                    graph_.node_component(hp.sources[first].node()),
+                    graph_.node_component(hp.sources[second].node())
+                };
+                anchor.sources = {hp.sources[first], hp.sources[second]};
+                anchor.starts = {hp.starts[first], hp.starts[second]};
+                anchor.ends = {hp.ends[first], hp.ends[second]};
+
+                const NodeId source_a = std::min(
+                    hp.sources[first].node(), hp.sources[second].node()
+                );
+                const NodeId source_b = std::max(
+                    hp.sources[first].node(), hp.sources[second].node()
+                );
+                anchor.source_pair = (uint64_t(source_a) << 32) | source_b;
+
+                const uint64_t key = (uint64_t(anchor.components[0]) << 32) | anchor.components[1];
+                component_pairs[key].push_back(anchors.size());
+                anchors.push_back(anchor);
+            }
+        }
+    }
+
+    std::vector<uint8_t> rejected(homologous_paths_.size(), 0);
+    size_t current_path = SIZE_MAX;
+    std::unordered_map<uint64_t, bool> source_pair_supported;
+
+    auto finish_path = [&]() {
+        if (current_path == SIZE_MAX) return;
+        for (const auto& pair : source_pair_supported) {
+            if (!pair.second) {
+                rejected[current_path] = 1;
                 break;
             }
         }
-        if (!placed) rep_ids.push_back(idx);
-    }
+        source_pair_supported.clear();
+    };
 
-    // 4) output representative paths (longest of each cluster)
-    reps.reserve(rep_ids.size());
-    for (size_t r : rep_ids) reps.push_back(paths[r]);
-    return reps;
+    for (size_t anchor_id = 0; anchor_id < anchors.size(); ++anchor_id) {
+        const Anchor& anchor = anchors[anchor_id];
+        if (anchor.path_id != current_path) {
+            finish_path();
+            current_path = anchor.path_id;
+        }
+
+        const uint64_t key = (uint64_t(anchor.components[0]) << 32) | anchor.components[1];
+        const std::vector<size_t>& peers = component_pairs.at(key);
+
+        const uint32_t left_a = suffix_bp[anchor.starts[0].flip().id()];
+        const uint32_t left_b = suffix_bp[anchor.starts[1].flip().id()];
+        const uint32_t right_a = suffix_bp[anchor.ends[0].id()];
+        const uint32_t right_b = suffix_bp[anchor.ends[1].id()];
+
+        bool left_supported = left_a < context_bp || left_b < context_bp;
+        bool right_supported = right_a < context_bp || right_b < context_bp;
+        const bool relative_reverse = anchor.sources[0].is_reverse() != anchor.sources[1].is_reverse();
+
+        auto check_peer = [&](size_t peer_id) {
+            const Anchor& peer = anchors[peer_id];
+            if ((peer.sources[0].is_reverse() != peer.sources[1].is_reverse()) != relative_reverse) return;
+
+            std::array<Vertex, 2> peer_starts = peer.starts;
+            std::array<Vertex, 2> peer_ends = peer.ends;
+            if (peer.sources[0].is_reverse() != anchor.sources[0].is_reverse()) {
+                for (size_t i = 0; i < 2; ++i) {
+                    const Vertex start = peer.ends[i].flip();
+                    peer_ends[i] = peer.starts[i].flip();
+                    peer_starts[i] = start;
+                }
+            }
+
+            const bool before =
+                graph_.vertex_topo_rank(peer_ends[0]) < graph_.vertex_topo_rank(anchor.starts[0]) &&
+                graph_.vertex_topo_rank(peer_ends[1]) < graph_.vertex_topo_rank(anchor.starts[1]);
+            const bool after =
+                graph_.vertex_topo_rank(peer_starts[0]) > graph_.vertex_topo_rank(anchor.ends[0]) &&
+                graph_.vertex_topo_rank(peer_starts[1]) > graph_.vertex_topo_rank(anchor.ends[1]);
+
+            left_supported = left_supported || before;
+            right_supported = right_supported || after;
+        };
+
+        // Anchors are appended in path order. Skip this path as one range
+        // instead of comparing every pair of its P-line occurrences.
+        auto own_begin = std::lower_bound(
+            peers.begin(), peers.end(), anchor.path_id,
+            [&](size_t peer_id, size_t path_id) {
+                return anchors[peer_id].path_id < path_id;
+            }
+        );
+        auto own_end = std::upper_bound(
+            own_begin, peers.end(), anchor.path_id,
+            [&](size_t path_id, size_t peer_id) {
+                return path_id < anchors[peer_id].path_id;
+            }
+        );
+
+        for (auto it = peers.begin(); it != own_begin && !(left_supported && right_supported); ++it) {
+            check_peer(*it);
+        }
+        for (auto it = own_end; it != peers.end() && !(left_supported && right_supported); ++it) {
+            check_peer(*it);
+        }
+
+        // One logical source may occur on several P-lines. Keep the pair when
+        // any occurrence combination has collinear context on both sides.
+        source_pair_supported[anchor.source_pair] |= left_supported && right_supported;
+    }
+    finish_path();
+
+    size_t next = 0;
+    size_t removed = 0;
+    for (size_t i = 0; i < homologous_paths_.size(); ++i) {
+        if (rejected[i]) {
+            const HomologousPath& path = homologous_paths_[i];
+            warning_stream() << "  ! Possible misassembly or repeat (case " << ++removed << ")\n";
+
+            for (size_t j = 0; j < path.sources.size(); ++j) {
+                std::ostringstream line;
+                line << std::fixed << std::setprecision(2)
+                     << "  !   Path " << j + 1 << ": "
+                     << graph_.vertex_name(path.sources[j])
+                     << " -> "
+                     << graph_.vertex_name(path.ends[j])
+                     << " (" << static_cast<double>(path.lens[j]) / 1'000'000.0 << " Mb)";
+                warning_stream() << line.str() << '\n';
+            }
+            continue;
+        }
+
+        if (next != i) homologous_paths_[next] = std::move(homologous_paths_[i]);
+        ++next;
+    }
+    homologous_paths_.resize(next);
+
+    log_stream() << "  - Removed as possible misassembly or repeat (no matching homologous paths on both sides): " << removed << '\n';
 }
 
-void GfaBubbleFinder::filter_nonlocal_bubbles_()
+void GfaBubbleFinder::find_homologous_paths()
 {
-    log_stream() << "Filtering non-local bubbles ...\n";
-
-    if (bubbles_.empty()) return;
-
-    std::vector<Bubble> kept; 
-    kept.reserve(bubbles_.size());
-
-    for (const Bubble& bb : bubbles_) {
-        // 1) Collect the set of vertices covered by this bubble, and the set of all sinks (the last vertex of each path)
-        std::unordered_set<uint32_t> segids; segids.reserve(128);
-        std::unordered_set<uint32_t> nodes; nodes.reserve(128);
-        std::unordered_set<uint32_t> all_sinks; all_sinks.reserve(8);
-        for (const auto& p : bb.get_paths()) {
-            for (uint32_t v : p) {
-                nodes.insert(v);
-                segids.insert(NodeHandle::get_segment_id(v));
-            }
-            if (!p.empty()) { all_sinks.insert(p.back()); }
+    bool has_sequence = false;
+    for (uint32_t sid = 0; sid < graph_.node_count(); ++sid) {
+        const GfaNode* node = graph_.find_node(NodeId(sid));
+        if (node && !node->deleted && !node->sequence.empty() && node->sequence != "*") {
+            has_sequence = true;
+            break;
         }
-        const uint32_t src  = bb.get_source();
-
-        // 2) Check if any internal node has outgoing/incoming edges to outside the bubble
-        bool leaky = false;
-        for (uint32_t u : nodes) {
-            if (u == src) continue;
-            if (all_sinks.count(u)) continue;
-            // 2a) outgoing edges: internal -> external
-            for (const GfaArc* a : graph_.getArcsFromVertex(u)) {
-                if (!a || a->get_del() || (skip_comp_ && a->get_comp())) continue;
-                uint32_t w = a->get_target_vertex_id();
-                if (graph_.getNodeDeleted(NodeHandle::get_segment_id(w))) continue;
-                if (w == u) continue;
-                if (!segids.count(NodeHandle::get_segment_id(w))) { leaky = true; break; }
-            }
-            if (leaky) break;
-
-            // 2b) incoming edges: external -> internal
-            for (const GfaArc* a : graph_.getArcsToVertex(u)) {
-                if (!a || a->get_del() || (skip_comp_ && a->get_comp())) continue;
-                uint32_t w = a->get_source_vertex_id();
-                if (graph_.getNodeDeleted(NodeHandle::get_segment_id(w))) continue;
-                if (w == u) continue;
-                if (!segids.count(NodeHandle::get_segment_id(w))) { leaky = true; break; }
-            }
-
-            if (leaky) break;
-        }
-
-        if (leaky) { continue; }
-        kept.emplace_back(bb);  // 'Locally independent' bubble
     }
 
-    // Replace with the kept bubbles
-    bubbles_.swap(kept);
+    if (!has_sequence) {
+        homologous_paths_.clear();
+        stage_stream() << "Finding homologous paths ...\n";
+        log_stream() << "  - Skipped: the graph has no node sequences\n";
+        log_stream() << "  - Homologous paths before removing duplicates: 0\n";
+        log_stream() << "  - Homologous paths kept: 0\n";
+        log_stream() << "  - Kept paths from the same start node: 0\n";
+        log_stream() << "  - Kept paths from different start nodes: 0\n";
+        return;
+    }
+
+    HomologousParam homo_sameSource_Param(
+        params_.diff_src_len,
+        params_.same_sim,
+        params_.same_len,
+        Type::SameSource
+    );
+    HomologousParam homo_diffSource_Param(
+        params_.diff_src_len,
+        params_.diff_sim,
+        params_.diff_len,
+        Type::DiffSource
+    );
+
+    // ------------------------------------------------ Collect and cluster sources ------------------------------------------------
+    std::vector<HomoTask_> tasks;
+    {
+        std::vector<Vertex> sources_for_homo = collect_sources_for_homo_();
+        std::vector<minimizerdna::Sketch> node_sketches = build_source_mm_library_(sources_for_homo);
+        std::vector<NodeGroupEntry> groups = cluster_sources_by_mm_(sources_for_homo, node_sketches);
+
+        groups = dedup_adjacent_source_groups_(std::move(groups));
+        tasks = build_homo_tasks_(std::move(groups));
+    }
+
+    // ------------------------------------------------ Detect homologous paths ------------------------------------------------
+    stage_stream() << "Finding homologous paths ...\n";
+
+    homologous_paths_.clear();
+    homologous_paths_.reserve(tasks.size());
+
+    ProgressTracker prog(tasks.size());
+
+    ThreadPool pool(std::max(1u, params_.threads));
+
+    std::vector<std::future<HomologousPath>> futs;
+    futs.reserve(tasks.size());
+
+    for (size_t task_id = 0; task_id < tasks.size(); ++task_id) {
+        futs.emplace_back(
+            pool.submit(
+                [&, task_id]() {
+                    const HomoTask_& task = tasks[task_id];
+                    const HomologousParam& params = task.type == Type::SameSource ? homo_sameSource_Param : homo_diffSource_Param;
+
+                    HomologousPath path = detect_homologous_paths_from_sources_(
+                        task.srcs,
+                        params,
+                        bubble_branch_pairs_
+                    );
+                    prog.hit();
+                    return path;
+                }
+            )
+        );
+    }
+
+    for (auto& f : futs) {
+        HomologousPath hp = f.get();
+
+        const size_t path_count = hp.paths.size();
+        if (path_count < 2) continue;
+        if (hp.sources.size() != path_count || hp.starts.size() != path_count ||
+            hp.ends.size() != path_count || hp.lens.size() != path_count) {
+            continue;
+        }
+
+        homologous_paths_.emplace_back(std::move(hp));
+    }
+
+    pool.stop();
+
+    // ------------------------------------------------ Sort and deduplicate ------------------------------------------------
+    const size_t before_dedup = homologous_paths_.size();
+
+    sort_and_dedup_homologous_paths_(
+        homo_sameSource_Param,
+        homo_diffSource_Param
+    );
+
+    filter_diff_source_context_();
+
+    uint64_t same_source_num = 0;
+    uint64_t diff_source_num = 0;
+
+    for (const HomologousPath& hp : homologous_paths_) {
+        if (hp.type == Type::SameSource) {
+            ++same_source_num;
+        } else if (hp.type == Type::DiffSource) {
+            ++diff_source_num;
+        }
+    }
+
+    log_stream() << "  - Homologous paths before removing duplicates: " << before_dedup << "\n";
+    log_stream() << "  - Homologous paths kept: " << homologous_paths_.size() << "\n";
+    log_stream() << "  - Kept paths from the same start node: " << same_source_num << "\n";
+    log_stream() << "  - Kept paths from different start nodes: " << diff_source_num << "\n";
+
+    label_path_clusters();
 }
 
-void GfaBubbleFinder::save_bubble_as_gfa(
-    const std::string& filename,
-    const uint32_t min_len,
-    const uint32_t min_num
-) const {
-    SAVE saver(filename);
-    std::ostringstream oss;
 
-    oss << "H\tVN:Z:1.0\tCreator:liftasm bubble\n";
-    saver.save(oss.str()); oss.str(""); oss.clear();
+/* ================================================================================================================
+ *                                         HOMOLOGOUS PATH ENUMERATION START
+ * ================================================================================================================ */
+HomologousPathEnumerator::HomologousPathEnumerator(
+    const GfaBubbleFinder& finder,
+    const std::vector<Vertex>& srcs,
+    const HomologousParam& params,
+    const BubbleBranchPairs_& bubble_pairs
+)
+    : finder_(finder),
+      graph_(finder.graph_),
+      log_(finder.graph_),
+      srcs_(srcs),
+      params_(params),
+      bubble_pairs_(bubble_pairs)
+{
+    max_depth_ = finder_.params_.max_depth * 10;
+    max_states_ = finder_.params_.max_states * 10;
+}
+
+HomologousPath HomologousPathEnumerator::run()
+{
+    out_.type = params_.type;
+
+    const uint32_t V = static_cast<uint32_t>(graph_.vertex_count());
+    if (srcs_.empty()) return out_;
+    if (V == 0 || srcs_.front().id() >= V) return out_;
+
+    log_.header(srcs_);
+
+    if (!prepare_starts_()) {
+        log_.return_reason("invalid starts size");
+        return out_;
+    }
+    out_.path_guided = use_p_paths_;
+
+    log_.starts(starts_);
+
+    if (!initialize_states_()) {
+        log_.return_reason("state initialization failed");
+        return out_;
+    }
+
+    bootstrap_();
+
+    bool any_pair_good = compute_pair_stats_(out_.min_hi_similarity, out_.max_hi_similarity);
+
+    if (!any_pair_good) {
+        log_.return_reason("no supported pairs");
+        return HomologousPath();
+    }
+
+    const size_t N = starts_.size();
+
+    std::vector<size_t> alive_idx;
+    std::vector<size_t> active_idx;
+    alive_idx.reserve(N);
+    active_idx.reserve(N);
+
+    std::vector<uint8_t> need_move(N, 0);
+    std::vector<uint8_t> still_supported(N, 0);
+    std::vector<uint8_t> can_move(N, 0);
+    std::vector<uint8_t> next_supported(N, 0);
+
+    std::vector<Vertex> next_vtxs(N, Vertex::none());
+    std::vector<uint64_t> next_bp(N, 0);
+
+    std::vector<std::unique_ptr<PathSketch>> next_sketch(N);
+    std::vector<std::unique_ptr<std::unordered_set<Vertex>>> next_visited(N);
+    std::vector<std::unique_ptr<std::unordered_set<NodeId>>> next_visited_seg(N);
+    std::vector<std::unique_ptr<std::vector<Vertex>>> next_walks(N);
+    std::vector<GfaPathWalker::Cursor> next_cursors(N);
+
+    uint32_t dfs_step = 0;
+    uint64_t dfs_states = 0;
+
+    // ------------------------------------------------ DFS exploration ------------------------------------------------
+    while (dfs_step < max_depth_) {
+        collect_alive_active_(alive_idx, active_idx);
+
+        if (alive_idx.size() < 2) {
+            log_.break_reason("alive < 2");
+            break;
+        }
+
+        if (active_idx.empty()) {
+            log_.break_reason("no movable");
+            break;
+        }
+
+        if (++dfs_states > max_states_) {
+            break;
+        }
+
+        std::fill(need_move.begin(), need_move.end(), 0);
+        std::fill(still_supported.begin(), still_supported.end(), 0);
+        std::fill(can_move.begin(), can_move.end(), 0);
+        std::fill(next_supported.begin(), next_supported.end(), 0);
+
+        for (size_t i = 0; i < N; ++i) {
+            next_vtxs[i] = Vertex::none();
+            next_bp[i] = 0;
+            next_sketch[i].reset();
+            next_visited[i].reset();
+            next_visited_seg[i].reset();
+            next_walks[i].reset();
+            next_cursors[i] = GfaPathWalker::Cursor{};
+        }
+
+        if (!plan_moves_(alive_idx, need_move, still_supported)) {
+            break;
+        }
+
+        if (all_active_paths_intersected_()) {
+            log_.break_reason("all active paths intersected");
+            break;
+        }
+
+        if (!extend_needed_paths_(
+                active_idx,
+                need_move,
+                can_move,
+                next_vtxs,
+                next_bp,
+                next_sketch,
+                next_visited,
+                next_visited_seg,
+                next_walks,
+                next_cursors
+            )
+        ) {
+            break;
+        }
+
+        collect_alive_active_(alive_idx, active_idx);
+
+        double next_min_hi = 1.0;
+        double next_max_hi = 0.0;
+
+        if (!evaluate_next_state_(
+                alive_idx,
+                can_move,
+                next_sketch,
+                next_supported,
+                next_min_hi,
+                next_max_hi
+            )
+        ) {
+            break;
+        }
+
+        commit_next_state_(
+            active_idx,
+            can_move,
+            next_vtxs,
+            next_bp,
+            next_sketch,
+            next_visited,
+            next_visited_seg,
+            next_walks,
+            next_cursors,
+            next_min_hi,
+            next_max_hi
+        );
+
+        // Paths that are not supported by any pair in the next state
+        kill_unsupported_(alive_idx, next_supported);
+
+        if (all_active_paths_intersected_()) {
+            log_.break_reason("all active paths intersected");
+            break;
+        }
+
+        ++dfs_step;
+    }
+
+    return emit_result_();
+}
+
+bool HomologousPathEnumerator::share_one_bubble_group_(const std::vector<Vertex>& vs) const
+{
+    std::vector<NodeId> segs;
+    segs.reserve(vs.size());
+
+    for (const Vertex& v : vs) {
+        segs.push_back(v.node());
+    }
+
+    std::sort(segs.begin(), segs.end());
+    segs.erase(std::unique(segs.begin(), segs.end()), segs.end());
+
+    if (segs.size() < 2) return false;
+
+    size_t base_i = SIZE_MAX;
+    size_t base_n = SIZE_MAX;
+
+    for (size_t i = 0; i < segs.size(); ++i) {
+        const auto it = bubble_pairs_.seg_to_groups.find(segs[i]);
+
+        if (it == bubble_pairs_.seg_to_groups.end() || it->second.empty()) {
+            return false;
+        }
+
+        if (it->second.size() < base_n) {
+            base_i = i;
+            base_n = it->second.size();
+        }
+    }
+
+    const std::vector<uint32_t>& base_groups = bubble_pairs_.seg_to_groups.at(segs[base_i]);
+
+    for (uint32_t gid : base_groups) {
+        bool ok = true;
+
+        for (size_t i = 0; i < segs.size(); ++i) {
+            if (i == base_i) continue;
+
+            const std::vector<uint32_t>& xs = bubble_pairs_.seg_to_groups.at(segs[i]);
+
+            if (!std::binary_search(xs.begin(), xs.end(), gid)) {
+                ok = false;
+                break;
+            }
+        }
+
+        if (ok) return true;
+    }
+
+    return false;
+}
+
+bool HomologousPathEnumerator::prepare_starts_()
+{
+    starts_.clear();
+    owners_.clear();
+    path_cursors_.clear();
+    required_samples_.clear();
+    use_p_paths_ = false;
+    use_fixed_samples_ = false;
+
+    std::vector<Vertex> raw_starts;
+    std::vector<Vertex> raw_owners;
+    raw_starts.reserve(std::max<size_t>(8, srcs_.size()));
+    raw_owners.reserve(std::max<size_t>(8, srcs_.size()));
+
+    const uint32_t V = static_cast<uint32_t>(graph_.vertex_count());
+
+    if (srcs_.size() == 1) {  // Same source
+        const Vertex src = srcs_.front();
+
+        if (graph_.node_deleted(src.node())) return false;
+
+        std::unordered_set<NodeId> seen_seg;
+        seen_seg.reserve(8);
+
+        for (const GfaArc& a : graph_.out_arcs(src)) {
+            if (finder_.params_.skip_complement && a.complement) continue;
+
+            Vertex w = a.target;
+            if (w == src) continue;
+            if (graph_.node_deleted(w.node())) continue;
+
+            const NodeId sid = w.node();
+            if (!seen_seg.insert(sid).second) continue;
+
+            raw_starts.push_back(w);
+            raw_owners.push_back(src);
+        }
+
+        if (raw_starts.size() >= 2 && share_one_bubble_group_(raw_starts)) {
+            log_.return_reason("bubble branch group hit");
+            return false;
+        }
+    } else {  // Different sources
+        std::unordered_set<NodeId> seen_seg;
+        seen_seg.reserve(srcs_.size() * 2 + 8);
+
+        for (const Vertex& s : srcs_) {
+            if (s.id() >= V) continue;
+            if (graph_.node_deleted(s.node())) continue;
+            if (!seen_seg.insert(s.node()).second) continue;
+
+            raw_starts.push_back(s);
+            raw_owners.push_back(s);
+        }
+    }
+
+    if (raw_starts.size() < 2) return false;
+
+    auto has_two_groups = [&]() {
+        std::unordered_set<NodeId> groups;
+        groups.reserve(starts_.size());
+
+        for (size_t i = 0; i < starts_.size(); ++i) {
+            const Vertex anchor = params_.type == Type::SameSource ? starts_[i] : owners_[i];
+            groups.insert(anchor.node());
+        }
+        return groups.size() >= 2;
+    };
+
+    // With real P-lines, every state follows one exact oriented contig occurrence.
+    if (!finder_.path_walker_.empty()) {
+        for (size_t i = 0; i < raw_starts.size(); ++i) {
+            for (const GfaPathWalker::Cursor& cursor : finder_.path_walker_.locate(raw_starts[i])) {
+                if (params_.type == Type::SameSource &&
+                    !finder_.path_walker_.preceded_by(cursor, raw_owners[i])) {
+                    continue;
+                }
+
+                starts_.push_back(raw_starts[i]);
+                owners_.push_back(raw_owners[i]);
+                path_cursors_.push_back(cursor);
+                required_samples_.push_back(UINT32_MAX);
+            }
+        }
+
+        use_p_paths_ = true;
+        if (has_two_groups()) return true;
+
+        starts_.clear();
+        owners_.clear();
+        path_cursors_.clear();
+        required_samples_.clear();
+        use_p_paths_ = false;
+    }
+
+    // Without P-lines, duplicate each graph start by its fixed SN label.
+    for (size_t i = 0; i < raw_starts.size(); ++i) {
+        std::vector<uint32_t> samples;
+        if (params_.type == Type::SameSource) {
+            samples = common_samples(
+                graph_, raw_owners[i], raw_starts[i]
+            );
+        } else {
+            samples = graph_.node_sample_ids(raw_starts[i].node());
+        }
+
+        for (uint32_t sample : samples) {
+            starts_.push_back(raw_starts[i]);
+            owners_.push_back(raw_owners[i]);
+            path_cursors_.emplace_back();
+            required_samples_.push_back(sample);
+        }
+    }
+
+    if (!starts_.empty()) {
+        use_fixed_samples_ = true;
+        if (has_two_groups()) return true;
+
+        starts_.clear();
+        owners_.clear();
+        path_cursors_.clear();
+        required_samples_.clear();
+        use_fixed_samples_ = false;
+    }
+
+    // Legacy greedy walk is used only when the graph has no usable P or SN evidence.
+    starts_ = std::move(raw_starts);
+    owners_ = std::move(raw_owners);
+    path_cursors_.resize(starts_.size());
+    required_samples_.assign(starts_.size(), UINT32_MAX);
+    return true;
+}
+
+bool HomologousPathEnumerator::initialize_states_()
+{
+    // ------------------------------------------------ Initialize path states ------------------------------------------------
+    const size_t N = starts_.size();
+    if (N < 2) return false;
+    if (owners_.size() != N || path_cursors_.size() != N || required_samples_.size() != N) return false;
+
+    cur_.assign(N, Vertex::none());
+    ends_.assign(N, Vertex::none());
+    acc_bp_.assign(N, 0);
+    active_.assign(N, PATH_ACTIVE);
+    keep_.assign(N, 0);
+    reached_end_.assign(N, 0);
+
+    visited_.clear();
+    visited_seg_.clear();
+    walks_.clear();
+
+    visited_.resize(N);
+    visited_seg_.resize(N);
+    walks_.resize(N);
+
+    // ------------------------------------------------ Bloom filter initialization ------------------------------------------------
+    fastbloom::BloomOptions bloom_opt;
+    bloom_opt.bits = finder_.params_.homo_bits;
+    bloom_opt.hashes = finder_.params_.homo_hashes;
+    bloom_opt.use_simd = true;
+
+    sketches_.clear();
+    sketches_.reserve(N);
+
+    intersection_scan_pos_.clear();
+    paths_intersected_.clear();
+    if (params_.type == Type::SameSource) {
+        intersection_scan_pos_.assign(N, 0);
+        paths_intersected_.assign(N * N, 0);
+    }
+
+    for (size_t i = 0; i < N; ++i) {
+        const Vertex v = starts_[i];
+
+        cur_[i] = v;
+        ends_[i] = v;
+
+        visited_[i].insert(v);
+        visited_seg_[i].insert(owners_[i].node());
+        visited_seg_[i].insert(v.node());
+        walks_[i].push_back(v);
+
+        acc_bp_[i] = graph_.node_length(v.node());
+
+        sketches_.emplace_back(minimizerdna::Sketch{}, bloom_opt);
+    }
+
+    return true;
+}
+
+bool HomologousPathEnumerator::bootstrap_()
+{
+    for (size_t i = 0; i < starts_.size(); ++i) {
+        if (active_[i] != PATH_ACTIVE) continue;
+
+        extend_path_(i, true);
+    }
+
+    update_path_intersections_();
+
+    return true;
+}
+
+bool HomologousPathEnumerator::path_at_end_(size_t i) const
+{
+    if (use_p_paths_) {
+        const GfaPathWalker::Cursor& cursor = path_cursors_[i];
+        if (!cursor.valid() || cursor.path_id >= graph_.paths().size()) return false;
+
+        const size_t path_size = graph_.paths()[cursor.path_id].vertices.size();
+        return cursor.reverse ? cursor.position == 0 : cursor.position + 1 >= path_size;
+    }
+
+    for (const GfaArc& arc : graph_.out_arcs(cur_[i])) {
+        if (finder_.params_.skip_complement && arc.complement) continue;
+
+        const Vertex next = arc.target;
+        if (next.id() >= graph_.vertex_count()) continue;
+        const NodeId sid = next.node();
+        if (sid == cur_[i].node() || graph_.node_deleted(sid)) continue;
+
+        const uint32_t sample = required_samples_[i];
+        const auto& samples = graph_.node_sample_ids(sid);
+        if (sample == UINT32_MAX || std::binary_search(samples.begin(), samples.end(), sample)) return false;
+    }
+    return true;
+}
+
+bool HomologousPathEnumerator::extend_path_(size_t i, bool include_current)
+{
+    auto freeze = [&](bool reached_end = false) {
+        active_[i] = PATH_FROZEN;
+        ends_[i] = cur_[i];
+        reached_end_[i] = reached_end;
+    };
+
+    auto add_to_sketch = [&](std::string_view seq) {
+        if (seq.empty() || seq == "*") return;
+
+        const minimizerdna::MinimizerBuilder mzb(finder_.mm_opt_);
+        const minimizerdna::Sketch sketch = mzb.build(seq);
+        if (!sketch.empty()) sketches_[i].add_sketch(sketch);
+    };
+
+    const uint32_t current_len = graph_.node_length(cur_[i].node());
+    const std::string current_seq = graph_.get_oriented_sequence(cur_[i]);
+
+    if (current_seq.empty() || current_seq == "*") {
+        freeze();
+        return include_current;
+    }
+
+    if (include_current && finder_.params_.homo_extend > 0 && current_len >= finder_.params_.homo_extend) {
+        add_to_sketch(current_seq);
+        ends_[i] = cur_[i];
+        log_.sequence(std::to_string(current_seq.size()));
+        return true;
+    }
+
+    std::unordered_set<Vertex> region_set;
+
+    const bool old_debug = DEBUG_ENABLED;
+
+    if (old_debug) {
+        DEBUG_ENABLED = false;
+    }
+
+    GfaPathWalker::Cursor next_cursor = path_cursors_[i];
+    std::vector<std::vector<Vertex>> paths;
+
+    if (use_p_paths_) {
+        std::vector<Vertex> path = finder_.path_walker_.extend(
+            next_cursor, finder_.params_.homo_extend
+        );
+        if (!path.empty()) paths.push_back(std::move(path));
+    } else {
+        paths = GfaWalker(graph_).open_walk(
+            cur_[i],
+            region_set,
+            max_depth_,
+            finder_.params_.skip_complement,
+            max_states_,
+            finder_.params_.homo_extend,
+            &visited_seg_[i],
+            required_samples_[i]
+        );
+    }
+
+    if (old_debug) DEBUG_ENABLED = true;
+
+    if (paths.empty() || paths.front().size() < 2) {
+        if (include_current) {
+            add_to_sketch(current_seq);
+            log_.sequence(std::to_string(current_seq.size()));
+        }
+
+        freeze(path_at_end_(i));
+        return include_current;
+    }
+
+    const std::vector<Vertex>& path = paths.front();
+    const std::string full_seq = graph_.get_path_sequence(path);
+
+    if (full_seq.empty() || full_seq == "*") {
+        freeze();
+        return include_current;
+    }
+
+    std::string_view added_seq(full_seq);
+    if (!include_current) {
+        if (added_seq.size() < current_len) {
+            freeze();
+            return false;
+        }
+        added_seq.remove_prefix(current_len);
+    }
+
+    add_to_sketch(added_seq);
+    acc_bp_[i] += include_current ? full_seq.size() - current_len : added_seq.size();
+
+    for (size_t p = 1; p < path.size(); ++p) {
+        const Vertex v = path[p];
+        cur_[i] = v;
+        ends_[i] = v;
+        visited_[i].insert(v);
+        visited_seg_[i].insert(v.node());
+        walks_[i].push_back(v);
+    }
+    if (use_p_paths_) path_cursors_[i] = next_cursor;
+
+    log_.sequence(std::to_string(added_seq.size()));
+
+    return true;
+}
+
+std::pair<double, double> HomologousPathEnumerator::pair_containments_(size_t i, size_t j) const
+{
+    return sketches_[i].bit_containments(sketches_[j]);
+}
+
+bool HomologousPathEnumerator::pair_eligible_(size_t i, size_t j) const
+{
+    if (params_.type == Type::SameSource) {
+        return starts_[i].node() != starts_[j].node();
+    }
+    return owners_[i].node() != owners_[j].node();
+}
+
+bool HomologousPathEnumerator::pair_supported_(size_t i, size_t j, const std::pair<double, double>& c) const
+{
+    const bool first_good  = c.first  >= params_.min_similarity;
+    const bool second_good = c.second >= params_.min_similarity;
+
+    if (active_[i] == PATH_FROZEN && active_[j] == PATH_FROZEN) return first_good && second_good;
+    if (active_[i] == PATH_FROZEN) return second_good;
+    if (active_[j] == PATH_FROZEN) return first_good;
+
+    return first_good || second_good;
+}
+
+bool HomologousPathEnumerator::pair_can_still_change_(
+    size_t i,
+    size_t j,
+    const std::vector<uint8_t>& still_supported,
+    const std::vector<uint8_t>& need_move
+) const {
+    if (!still_supported[i] || !still_supported[j]) return true;
+    if (active_[i] == PATH_FROZEN && active_[j] == PATH_FROZEN) return false;
+    if (active_[i] == PATH_FROZEN && active_[j] == PATH_ACTIVE) return !need_move[j];
+    if (active_[j] == PATH_FROZEN && active_[i] == PATH_ACTIVE) return !need_move[i];
+    if (active_[i] == PATH_ACTIVE && active_[j] == PATH_ACTIVE) return !need_move[i] || !need_move[j];
+
+    return false;
+}
+
+bool HomologousPathEnumerator::compute_pair_stats_(
+    double& min_hi,
+    double& max_hi
+) {
+    bool any_pair_good = false;
+
+    min_hi = 1.0;
+    max_hi = 0.0;
+
+    double min_first = 1.0;
+    double max_first = 0.0;
+    double min_second = 1.0;
+    double max_second = 0.0;
+
+    std::vector<size_t> alive;
+    alive.reserve(starts_.size());
+
+    for (size_t i = 0; i < starts_.size(); ++i) {
+        if (active_[i] != PATH_DEAD) {
+            alive.push_back(i);
+        }
+    }
+
+    if (alive.size() < 2) {
+        return any_pair_good;
+    }
+
+    for (size_t ai = 0; ai + 1 < alive.size(); ++ai) {
+        const size_t i = alive[ai];
+
+        for (size_t aj = ai + 1; aj < alive.size(); ++aj) {
+            const size_t j = alive[aj];
+            if (!pair_eligible_(i, j)) continue;
+
+            const std::pair<double, double> c = pair_containments_(i, j);
+            const double hi = std::max(c.first, c.second);
+
+            if (c.first < min_first) min_first = c.first;
+            if (c.first > max_first) max_first = c.first;
+
+            if (c.second < min_second) min_second = c.second;
+            if (c.second > max_second) max_second = c.second;
+
+            if (hi < min_hi) min_hi = hi;
+            if (hi > max_hi) max_hi = hi;
+
+            if (hi >= params_.min_similarity) {
+                keep_[i] = 1;
+                keep_[j] = 1;
+                any_pair_good = true;
+            }
+        }
+    }
+
+    log_.similarity(
+        min_first,
+        max_first,
+        min_second,
+        max_second,
+        min_hi,
+        max_hi,
+        any_pair_good
+    );
+
+    return any_pair_good;
+}
+
+void HomologousPathEnumerator::collect_alive_active_(
+    std::vector<size_t>& alive_idx,
+    std::vector<size_t>& active_idx
+) const {
+    alive_idx.clear();
+    active_idx.clear();
+
+    for (size_t i = 0; i < starts_.size(); ++i) {
+        if (active_[i] != PATH_DEAD) {
+            alive_idx.push_back(i);
+        }
+
+        if (active_[i] == PATH_ACTIVE) {
+            active_idx.push_back(i);
+        }
+    }
+}
+
+bool HomologousPathEnumerator::plan_moves_(
+    const std::vector<size_t>& alive_idx,
+    std::vector<uint8_t>& need_move,
+    std::vector<uint8_t>& still_supported
+) {
+    bool any_need_move = false;
+
+    // Similarity check for current state and determine which paths need to move
+    for (size_t ai = 0; ai + 1 < alive_idx.size(); ++ai) {
+        const size_t i = alive_idx[ai];
+
+        for (size_t aj = ai + 1; aj < alive_idx.size(); ++aj) {
+            const size_t j = alive_idx[aj];
+            if (!pair_eligible_(i, j)) continue;
+
+            if (!pair_can_still_change_(i, j, still_supported, need_move)) continue;
+
+            const std::pair<double, double> c = pair_containments_(i, j);
+
+            const bool first_good  = c.first  >= params_.min_similarity;
+            const bool second_good = c.second >= params_.min_similarity;
+            const bool supported = pair_supported_(i, j, c);
+
+            if (supported) {
+                still_supported[i] = 1;
+                still_supported[j] = 1;
+            }
+
+            if (active_[i] == PATH_FROZEN && active_[j] == PATH_ACTIVE) {
+                if (supported) {
+                    need_move[j] = 1;
+                    any_need_move = true;
+                }
+
+                continue;
+            }
+
+            if (active_[j] == PATH_FROZEN && active_[i] == PATH_ACTIVE) {
+                if (supported) {
+                    need_move[i] = 1;
+                    any_need_move = true;
+                }
+
+                continue;
+            }
+
+            if (active_[i] == PATH_FROZEN && active_[j] == PATH_FROZEN) {
+                continue;
+            }
+
+            if (first_good && !second_good) {
+                need_move[i] = 1;
+                any_need_move = true;
+            } else if (!first_good && second_good) {
+                need_move[j] = 1;
+                any_need_move = true;
+            } else if (first_good && second_good) {
+                need_move[i] = 1;
+                need_move[j] = 1;
+                any_need_move = true;
+            }
+        }
+    }
+
+    // Paths that are not supported by any pair
+    for (size_t i : alive_idx) {
+        if (!still_supported[i]) {
+            active_[i] = PATH_DEAD;
+        }
+    }
+
+    return any_need_move;
+}
+
+bool HomologousPathEnumerator::extend_needed_paths_(
+    const std::vector<size_t>& active_idx,
+    const std::vector<uint8_t>& need_move,
+    std::vector<uint8_t>& can_move,
+    std::vector<Vertex>& next_vtxs,
+    std::vector<uint64_t>& next_bp,
+    std::vector<std::unique_ptr<PathSketch>>& next_sketch,
+    std::vector<std::unique_ptr<std::unordered_set<Vertex>>>& next_visited,
+    std::vector<std::unique_ptr<std::unordered_set<NodeId>>>& next_visited_seg,
+    std::vector<std::unique_ptr<std::vector<Vertex>>>& next_walks,
+    std::vector<GfaPathWalker::Cursor>& next_cursors
+) {
+    bool any_move = false;
+
+    // Extend paths that need to move
+    for (size_t i : active_idx) {
+        if (active_[i] != PATH_ACTIVE || !need_move[i]) continue;
+
+        Vertex old_cur = cur_[i];
+        Vertex old_end = ends_[i];
+        uint64_t old_bp = acc_bp_[i];
+        const GfaPathWalker::Cursor old_cursor = path_cursors_[i];
+
+        std::unordered_set<Vertex> old_visited = std::move(visited_[i]);
+        std::unordered_set<NodeId> old_visited_seg = std::move(visited_seg_[i]);
+        std::vector<Vertex> old_walk = std::move(walks_[i]);
+        PathSketch old_sketch = std::move(sketches_[i]);
+
+        visited_[i] = old_visited;
+        visited_seg_[i] = old_visited_seg;
+        walks_[i] = old_walk;
+        sketches_[i] = old_sketch;
+
+        if (!extend_path_(i, false)) {
+            cur_[i] = old_cur;
+            ends_[i] = old_cur;
+            acc_bp_[i] = old_bp;
+            visited_[i] = std::move(old_visited);
+            visited_seg_[i] = std::move(old_visited_seg);
+            walks_[i] = std::move(old_walk);
+            sketches_[i] = std::move(old_sketch);
+            path_cursors_[i] = old_cursor;
+            continue;
+        }
+
+        next_vtxs[i] = cur_[i];
+        next_bp[i] = acc_bp_[i];
+
+        next_sketch[i] = std::make_unique<PathSketch>(std::move(sketches_[i]));
+        next_visited[i] = std::make_unique<std::unordered_set<Vertex>>(std::move(visited_[i]));
+        next_visited_seg[i] = std::make_unique<std::unordered_set<NodeId>>(std::move(visited_seg_[i]));
+        next_walks[i] = std::make_unique<std::vector<Vertex>>(std::move(walks_[i]));
+        next_cursors[i] = path_cursors_[i];
+
+        cur_[i] = old_cur;
+        ends_[i] = old_end;
+        acc_bp_[i] = old_bp;
+        visited_[i] = std::move(old_visited);
+        visited_seg_[i] = std::move(old_visited_seg);
+        walks_[i] = std::move(old_walk);
+        sketches_[i] = std::move(old_sketch);
+        path_cursors_[i] = old_cursor;
+
+        can_move[i] = 1;
+        any_move = true;
+    }
+
+    return any_move;
+}
+
+bool HomologousPathEnumerator::evaluate_next_state_(
+    const std::vector<size_t>& alive_idx,
+    const std::vector<uint8_t>& can_move,
+    const std::vector<std::unique_ptr<PathSketch>>& next_sketch,
+    std::vector<uint8_t>& next_supported,
+    double& next_min_hi,
+    double& next_max_hi
+) const {
+    next_min_hi = 1.0;
+    next_max_hi = 0.0;
+
+    // Similarity check for next state and determine which paths are supported in the next state
+    for (size_t ai = 0; ai + 1 < alive_idx.size(); ++ai) {
+        const size_t i = alive_idx[ai];
+
+        for (size_t aj = ai + 1; aj < alive_idx.size(); ++aj) {
+            const size_t j = alive_idx[aj];
+            if (!pair_eligible_(i, j)) continue;
+
+            const PathSketch& si = can_move[i] ? *next_sketch[i] : sketches_[i];
+            const PathSketch& sj = can_move[j] ? *next_sketch[j] : sketches_[j];
+            const std::pair<double, double> c = si.bit_containments(sj);
+
+            const double hi = std::max(c.first, c.second);
+
+            if (pair_supported_(i, j, c)) {
+                next_supported[i] = 1;
+                next_supported[j] = 1;
+            }
+
+            if (hi < next_min_hi) next_min_hi = hi;
+            if (hi > next_max_hi) next_max_hi = hi;
+        }
+    }
+
+    // Check if enough supported paths after moving step
+    size_t next_alive_supported_cnt = 0;
+    size_t next_movable_supported_cnt = 0;
+
+    for (size_t i : alive_idx) {
+        if (!next_supported[i]) continue;
+
+        ++next_alive_supported_cnt;
+
+        if (active_[i] == PATH_ACTIVE) {
+            ++next_movable_supported_cnt;
+        }
+    }
+
+    if (next_alive_supported_cnt < 2) return false;
+    if (next_movable_supported_cnt == 0) return false;
+
+    return true;
+}
+
+void HomologousPathEnumerator::commit_next_state_(
+    const std::vector<size_t>& active_idx,
+    const std::vector<uint8_t>& can_move,
+    const std::vector<Vertex>& next_vtxs,
+    const std::vector<uint64_t>& next_bp,
+    std::vector<std::unique_ptr<PathSketch>>& next_sketch,
+    std::vector<std::unique_ptr<std::unordered_set<Vertex>>>& next_visited,
+    std::vector<std::unique_ptr<std::unordered_set<NodeId>>>& next_visited_seg,
+    std::vector<std::unique_ptr<std::vector<Vertex>>>& next_walks,
+    const std::vector<GfaPathWalker::Cursor>& next_cursors,
+    double next_min_hi,
+    double next_max_hi
+) {
+    // Update states for next step
+    out_.min_hi_similarity = next_min_hi;
+    out_.max_hi_similarity = next_max_hi;
+
+    for (size_t i : active_idx) {
+        if (!can_move[i]) continue;
+
+        cur_[i] = next_vtxs[i];
+        ends_[i] = next_vtxs[i];
+
+        visited_[i] = std::move(*next_visited[i]);
+        visited_seg_[i] = std::move(*next_visited_seg[i]);
+        walks_[i] = std::move(*next_walks[i]);
+
+        sketches_[i] = std::move(*next_sketch[i]);
+        acc_bp_[i] = next_bp[i];
+        path_cursors_[i] = next_cursors[i];
+    }
+
+    update_path_intersections_();
+}
+
+void HomologousPathEnumerator::kill_unsupported_(
+    const std::vector<size_t>& alive_idx,
+    const std::vector<uint8_t>& supported
+) {
+    for (size_t i : alive_idx) {
+        if (active_[i] != PATH_DEAD && !supported[i]) {
+            active_[i] = PATH_DEAD;
+        }
+    }
+}
+
+void HomologousPathEnumerator::update_path_intersections_()
+{
+    const size_t N = walks_.size();
+    if (intersection_scan_pos_.size() != N || paths_intersected_.size() != N * N) return;
+
+    // Index only newly committed nodes. A path pair stays intersected once it has shared any segment.
+    for (size_t i = 0; i < N; ++i) {
+        size_t& pos = intersection_scan_pos_[i];
+
+        for (; pos < walks_[i].size(); ++pos) {
+            const NodeId segment = walks_[i][pos].node();
+
+            for (size_t j = 0; j < N; ++j) {
+                if (i == j || visited_seg_[j].find(segment) == visited_seg_[j].end()) continue;
+                paths_intersected_[i * N + j] = 1;
+                paths_intersected_[j * N + i] = 1;
+            }
+        }
+    }
+}
+
+bool HomologousPathEnumerator::all_active_paths_intersected_() const
+{
+    if (params_.type != Type::SameSource) return false;
+
+    const size_t N = starts_.size();
+    if (paths_intersected_.size() != N * N) return false;
+
+    size_t pair_count = 0;
+
+    // Frozen paths cannot reach a future intersection. Keep them for similarity,
+    // but let only movable paths decide when extension can stop.
+    for (size_t i = 0; i + 1 < N; ++i) {
+        if (active_[i] != PATH_ACTIVE) continue;
+
+        for (size_t j = i + 1; j < N; ++j) {
+            if (active_[j] != PATH_ACTIVE || !pair_eligible_(i, j)) continue;
+            ++pair_count;
+
+            if (!paths_intersected_[i * N + j]) return false;
+        }
+    }
+
+    return pair_count > 0;
+}
+
+HomologousPath HomologousPathEnumerator::emit_result_()
+{
+    out_.sources.clear();
+    out_.starts.clear();
+    out_.ends.clear();
+    out_.lens.clear();
+    out_.paths.clear();
+
+    log_.kept(starts_, ends_, acc_bp_, keep_);
+    std::set<std::vector<Vertex>> seen_paths;
+
+    auto path_bp = [&](const std::vector<Vertex>& path) {
+        uint64_t bp = 0;
+
+        for (size_t p = 0; p < path.size(); ++p) {
+            const NodeId segment = path[p].node();
+            if (graph_.node_deleted(segment)) return uint64_t(0);
+
+            const uint32_t length = graph_.node_length(segment);
+            if (p == 0) {
+                bp += length;
+            } else {
+                const uint32_t overlap = graph_.get_arc_ow(path[p - 1], path[p]);
+                bp += length - std::min(length, overlap);
+            }
+        }
+        return bp;
+    };
+
+    auto append_path = [&](size_t state, const std::vector<Vertex>& path) {
+        if (path.empty()) return;
+
+        const uint64_t bp = path_bp(path);
+        if (bp < params_.min_path_bp && (params_.type != Type::SameSource || !reached_end_[state])) return;
+
+        std::vector<Vertex> vertices;
+        vertices.reserve(path.size() + (out_.type == Type::SameSource));
+        if (out_.type == Type::SameSource) vertices.push_back(owners_[state]);
+        vertices.insert(vertices.end(), path.begin(), path.end());
+
+        if (!seen_paths.insert(vertices).second) return;
+
+        out_.sources.push_back(owners_[state]);
+        out_.starts.push_back(path.front());
+        out_.ends.push_back(path.back());
+        out_.lens.push_back(bp);
+        out_.paths.push_back(std::move(vertices));
+    };
+
+    for (size_t i = 0; i < starts_.size(); ++i) {
+        if (!keep_[i]) continue;
+
+        if (use_p_paths_) {
+            append_path(i, walks_[i]);
+            log_.enumerate(starts_[i], ends_[i], {walks_[i]});
+            continue;
+        }
+
+        static const std::unordered_set<Vertex> empty_region;
+
+        const std::unordered_set<Vertex>& visited_set = params_.type == Type::DiffSource ?
+            visited_[i] : (finder_.params_.homo_paths == 1 ? visited_[i] : empty_region);
+
+        uint32_t eff_max_depth = max_depth_;
+
+        if (!visited_set.empty()) {
+            const uint32_t limit = static_cast<uint32_t>(visited_set.size()) + finder_.DEPTH_MARGIN_;
+
+            if (eff_max_depth == 0 || eff_max_depth > limit) {
+                eff_max_depth = limit;
+            }
+        }
+
+        bool hit_limits = false;
+
+        std::vector<std::vector<Vertex>> paths = GfaWalker(graph_).enumerate_paths_greedy_DFS(
+            starts_[i],
+            ends_[i],
+            visited_set,
+            eff_max_depth,
+            finder_.params_.homo_paths,
+            finder_.params_.skip_complement,
+            hit_limits,
+            max_states_,
+            finder_.params_.stall_rounds,
+            required_samples_[i]
+        );
+
+        for (const std::vector<Vertex>& path : paths) append_path(i, path);
+        log_.enumerate(starts_[i], ends_[i], paths);
+    }
+
+    return out_;
+}
+
+HomologousPath GfaBubbleFinder::detect_homologous_paths_from_sources_(
+    const std::vector<Vertex>& srcs,
+    const HomologousParam& params,
+    const GfaBubble::BubbleBranchPairs_& bubble_pairs
+) const {
+    HomologousPathEnumerator enumerator(
+        *this,
+        srcs,
+        params,
+        bubble_pairs
+    );
+
+    return enumerator.run();
+}
+
+void GfaBubbleFinder::print_homologous_paths() const
+{
+    for (const auto& hp : homologous_paths_) {
+        if (hp.sources.empty()) continue;
+
+        std::string src_string, sink_string;
+        src_string.reserve(hp.sources.size() * 24);
+        sink_string.reserve(hp.ends.size() * 24);
+
+        uint32_t source_num;
+        if (hp.type == Type::SameSource) {
+            source_num = 1;
+        } else {
+            source_num = static_cast<uint32_t>(hp.sources.size());
+        }
+        for (std::uint32_t j = 0; j < source_num; ++j) {
+            if (j) src_string += ",";
+            src_string += graph_.vertex_name(hp.sources[j]);
+        }
+        for (std::uint32_t j = 0; j < hp.ends.size(); ++j) {
+            if (j) sink_string += ",";
+            sink_string += graph_.vertex_name(hp.ends[j]);
+        }
+
+        std::unordered_set<NodeId> inner_segs;
+        inner_segs.reserve(16);
+
+        std::size_t total_bp = 0;
+
+        for (const std::vector<Vertex>& path : hp.paths) {
+            for (const Vertex& v : path) {
+                NodeId seg = v.node();
+                if (!inner_segs.insert(seg).second) continue;
+
+                const GfaNode* node = graph_.find_node(seg);
+                if (!node || graph_.node_deleted(seg)) continue;
+                total_bp += graph_.node_length(seg);
+            }
+        }
+
+        log_stream() << "Homologous: source=" << src_string << "  sink=" << sink_string << "\n";
+        log_stream() << "  - Total Nodes Length: " << total_bp << "\n";
+        log_stream() << "  - Total Nodes Count: " << inner_segs.size() << "\n";
+        log_stream() << "  - Similarity (Min/Max): " << hp.min_hi_similarity << "/" << hp.max_hi_similarity << "\n";
+
+        std::string path_str;
+        for (size_t i = 0; i < hp.paths.size(); ++i) {
+            path_str = "  - path[" + std::to_string(i) + "]: ";
+            for (const Vertex& v : hp.paths[i]) {
+                path_str += graph_.vertex_name(v) + ' ';
+            }
+            log_stream() << path_str << "\n";
+        }
+    }
+}
+/* ================================================================================================================
+ *                                          HOMOLOGOUS PATH ENUMERATION END
+ * ================================================================================================================ */
+
+
+/* ================================================================================================================
+ *                                         HOMOLOGOUS PATH DEDUPLICATION START
+ * ================================================================================================================ */
+HomologousPathDeduplicator::HomologousPathDeduplicator(
+    const GfaGraph& graph,
+    const HomologousParam& same_params,
+    const HomologousParam& diff_params
+)
+    : graph_(graph),
+      same_params_(same_params),
+      diff_params_(diff_params)
+{}
+
+void HomologousPathDeduplicator::run(std::vector<HomologousPath>& paths) const
+{
+    if (paths.empty()) return;
+
+    std::vector<Candidate> candidates;
+    candidates.reserve(paths.size());
+
+    for (HomologousPath& hp : paths) {
+        candidates.push_back(Candidate{
+            group_size_(hp),
+            tie_vertex_(hp),
+            std::move(hp)
+        });
+    }
+
+    std::sort(candidates.begin(), candidates.end(), candidate_better_);
+
+    paths.clear();
+    paths.reserve(candidates.size());
+
+    std::unordered_map<NodeId, std::vector<NodeHit>> node_index;
+    node_index.reserve(candidates.size() * 8 + 1);
+
+    for (Candidate& candidate : candidates) {
+        std::vector<HomologousPath> pending;
+        pending.push_back(std::move(candidate.hp));
+
+        while (!pending.empty()) {
+            HomologousPath hp = std::move(pending.back());
+            pending.pop_back();
+
+            TrimPlan plan;
+            if (!find_trim_plan_(hp, node_index, plan)) {
+                const uint32_t group_id = static_cast<uint32_t>(paths.size());
+                paths.push_back(std::move(hp));
+                index_group_(paths.back(), group_id, node_index);
+                continue;
+            }
+
+            HomologousPath prefix;
+            if (build_trimmed_piece_(hp, plan, true, prefix)) {
+                pending.push_back(std::move(prefix));
+            }
+
+            HomologousPath suffix;
+            if (build_trimmed_piece_(hp, plan, false, suffix)) {
+                pending.push_back(std::move(suffix));
+            }
+        }
+    }
+}
+
+uint64_t HomologousPathDeduplicator::group_size_(const HomologousPath& hp) const
+{
+    std::vector<NodeId> segs;
+
+    for (const auto& path : hp.paths) {
+        segs.reserve(segs.size() + path.size());
+        for (Vertex v : path) {
+            segs.push_back(v.node());
+        }
+    }
+
+    std::sort(segs.begin(), segs.end());
+    segs.erase(std::unique(segs.begin(), segs.end()), segs.end());
+
+    uint64_t total = 0;
+    for (NodeId sid : segs) {
+        if (!graph_.node_deleted(sid)) {
+            total += graph_.node_length(sid);
+        }
+    }
+
+    return total;
+}
+
+Vertex HomologousPathDeduplicator::tie_vertex_(const HomologousPath& hp) const
+{
+    Vertex tie_vertex = Vertex::none();
+
+    for (const auto& path : hp.paths) {
+        for (Vertex v : path) {
+            tie_vertex = std::min(tie_vertex, v);
+        }
+    }
+
+    return tie_vertex;
+}
+
+uint64_t HomologousPathDeduplicator::path_bp_(const std::vector<Vertex>& path) const
+{
+    if (path.empty()) return 0;
+
+    uint64_t total = 0;
+
+    for (size_t i = 0; i < path.size(); ++i) {
+        const NodeId sid = path[i].node();
+        if (graph_.node_deleted(sid)) return 0;
+
+        const uint32_t len = graph_.node_length(sid);
+
+        if (i == 0) {
+            total += len;
+            continue;
+        }
+
+        const uint32_t ow = graph_.get_arc_ow(path[i - 1], path[i]);
+        total += len > ow ? uint64_t(len - ow) : 0;
+    }
+
+    return total;
+}
+
+const HomologousParam& HomologousPathDeduplicator::params_for_(Type type) const
+{
+    return type == Type::SameSource ? same_params_ : diff_params_;
+}
+
+bool HomologousPathDeduplicator::candidate_better_(
+    const Candidate& a,
+    const Candidate& b
+) {
+    if (a.size != b.size) return a.size > b.size;
+
+    if (a.hp.paths.size() != b.hp.paths.size()) {
+        return a.hp.paths.size() > b.hp.paths.size();
+    }
+
+    if (a.hp.max_hi_similarity != b.hp.max_hi_similarity) {
+        return a.hp.max_hi_similarity > b.hp.max_hi_similarity;
+    }
+
+    return a.tie_vertex < b.tie_vertex;
+}
+
+std::vector<HomologousPathDeduplicator::CoveredRun> HomologousPathDeduplicator::covered_runs_for_path_(
+    const std::vector<Vertex>& path,
+    uint32_t path_id,
+    const std::unordered_map<NodeId, std::vector<NodeHit>>& node_index
+) const {
+    std::vector<CoveredRun> out;
+    if (path.size() < 2) return out;
+
+    std::unordered_map<uint64_t, std::array<RunState, 2>> states;
+    states.reserve(path.size() * 2 + 1);
+
+    for (uint32_t pos = 0; pos < path.size(); ++pos) {
+        const NodeId sid = path[pos].node();
+
+        auto it = node_index.find(sid);
+        if (it == node_index.end()) continue;
+
+        for (const NodeHit& hit : it->second) {
+            const uint64_t key = (uint64_t(hit.group_id) << 32) | uint64_t(hit.path_id);
+            std::array<RunState, 2>& runs = states[key];
+
+            for (uint32_t direction = 0; direction < runs.size(); ++direction) {
+                RunState& st = runs[direction];
+                const bool forward = direction == 0;
+                const bool contiguous = st.last_pos != UINT32_MAX && st.last_pos + 1 == pos && (forward ? st.last_old_pos + 1 == hit.pos : st.last_old_pos > 0 && st.last_old_pos - 1 == hit.pos);
+
+                if (contiguous) {
+                    ++st.cur_len;
+                } else {
+                    st.cur_beg = pos;
+                    st.cur_len = 1;
+                }
+
+                st.last_pos = pos;
+                st.last_old_pos = hit.pos;
+
+                if (st.cur_len > st.best_len) {
+                    st.best_len = st.cur_len;
+                    st.best_beg = st.cur_beg;
+                }
+            }
+        }
+    }
+
+    out.reserve(states.size());
+
+    for (const auto& kv : states) {
+        const uint32_t group_id = static_cast<uint32_t>(kv.first >> 32);
+        for (const RunState& st : kv.second) {
+            if (st.best_len >= 2) {
+                out.push_back(CoveredRun{
+                    group_id,
+                    path_id,
+                    st.best_beg,
+                    st.best_len
+                });
+            }
+        }
+    }
+
+    std::sort(out.begin(), out.end(),
+        [](const CoveredRun& a, const CoveredRun& b) {
+            if (a.group_id != b.group_id) return a.group_id < b.group_id;
+            if (a.len != b.len) return a.len > b.len;
+            return a.beg < b.beg;
+        }
+    );
+
+    out.erase(
+        std::unique(out.begin(), out.end(),
+            [](const CoveredRun& a, const CoveredRun& b) {
+                return a.group_id == b.group_id;
+            }
+        ),
+        out.end()
+    );
+
+    return out;
+}
+
+bool HomologousPathDeduplicator::find_trim_plan_(
+    const HomologousPath& hp,
+    const std::unordered_map<NodeId, std::vector<NodeHit>>& node_index,
+    TrimPlan& plan
+) const {
+    if (hp.paths.empty()) return false;
+
+    std::unordered_map<uint32_t, std::vector<CoveredRun>> by_group;
+    by_group.reserve(hp.paths.size() * 4 + 1);
+
+    for (size_t i = 0; i < hp.paths.size(); ++i) {
+        std::vector<CoveredRun> runs = covered_runs_for_path_(
+            hp.paths[i],
+            static_cast<uint32_t>(i),
+            node_index
+        );
+
+        if (runs.empty()) return false;
+
+        for (const CoveredRun& run : runs) {
+            by_group[run.group_id].push_back(run);
+        }
+    }
+
+    uint32_t best_group = UINT32_MAX;
+    uint64_t best_clip = 0;
+    std::vector<CoveredRun> best_runs;
+
+    for (const auto& kv : by_group) {
+        const std::vector<CoveredRun>& runs = kv.second;
+
+        std::vector<CoveredRun> per_path(hp.paths.size());
+        std::vector<uint8_t> seen(hp.paths.size(), 0);
+
+        for (const CoveredRun& run : runs) {
+            if (run.path_id >= per_path.size()) continue;
+
+            CoveredRun& old = per_path[run.path_id];
+            const bool better = !seen[run.path_id] || run.len > old.len || (run.len == old.len && run.beg < old.beg);
+
+            if (better) {
+                per_path[run.path_id] = run;
+                seen[run.path_id] = 1;
+            }
+        }
+
+        bool all_paths_covered = true;
+        for (uint8_t x : seen) {
+            if (!x) {
+                all_paths_covered = false;
+                break;
+            }
+        }
+
+        if (!all_paths_covered) continue;
+
+        uint64_t clip = 0;
+        for (const CoveredRun& run : per_path) {
+            clip += run.len;
+        }
+
+        if (clip > best_clip || (clip == best_clip && kv.first < best_group)) {
+            best_group = kv.first;
+            best_clip = clip;
+            best_runs = std::move(per_path);
+        }
+    }
+
+    if (best_group == UINT32_MAX) return false;
+
+    plan.group_id = best_group;
+    plan.runs = std::move(best_runs);
+
+    return true;
+}
+
+bool HomologousPathDeduplicator::build_trimmed_piece_(
+    const HomologousPath& hp,
+    const TrimPlan& plan,
+    bool keep_prefix,
+    HomologousPath& out
+) const {
+    if (!plan.valid()) return false;
+    if (plan.runs.size() != hp.paths.size()) return false;
+
+    out = HomologousPath();
+    out.type = hp.type;
+    out.min_hi_similarity = hp.min_hi_similarity;
+    out.max_hi_similarity = hp.max_hi_similarity;
+    out.path_guided = hp.path_guided;
+
+    for (size_t i = 0; i < hp.paths.size(); ++i) {
+        const std::vector<Vertex>& old_path = hp.paths[i];
+        const CoveredRun& run = plan.runs[i];
+
+        if (run.beg > old_path.size()) return false;
+        if (run.end() > old_path.size()) return false;
+
+        std::vector<Vertex> new_path;
+
+        if (keep_prefix) {
+            if (run.beg == 0) return false;
+            new_path.assign(old_path.begin(), old_path.begin() + run.beg);
+        } else {
+            if (run.end() >= old_path.size()) return false;
+            new_path.assign(old_path.begin() + run.end(), old_path.end());
+        }
+
+        if (!append_trimmed_path_(hp, i, new_path, out)) {
+            return false;
+        }
+    }
+
+    return passes_thresholds_(out);
+}
+
+bool HomologousPathDeduplicator::append_trimmed_path_(
+    const HomologousPath& old_hp,
+    size_t i,
+    const std::vector<Vertex>& path,
+    HomologousPath& out
+) const {
+    if (path.empty()) return false;
+
+    const HomologousParam& params = params_for_(old_hp.type);
+    Vertex source = path.front();
+    Vertex start = path.front();
+    std::vector<Vertex> len_path = path;
+
+    if (old_hp.type == Type::SameSource && i < old_hp.sources.size()) {
+        source = old_hp.sources[i];
+
+        if (path.front() == source) {
+            if (path.size() < 2) return false;
+            start = path[1];
+            len_path.assign(path.begin() + 1, path.end());
+        } else {
+            start = path.front();
+        }
+    }
+
+    const uint64_t bp = path_bp_(len_path);
+
+    if (bp < params.min_path_bp) return false;
+
+    out.sources.push_back(source);
+    out.starts.push_back(start);
+    out.ends.push_back(path.back());
+    out.lens.push_back(bp);
+    out.paths.push_back(path);
+
+    return true;
+}
+
+bool HomologousPathDeduplicator::passes_thresholds_(
+    const HomologousPath& hp
+) const {
+    if (hp.paths.size() < 2) return false;
+    if (hp.sources.size() != hp.paths.size()) return false;
+    if (hp.starts.size() != hp.paths.size()) return false;
+    if (hp.ends.size() != hp.paths.size()) return false;
+    if (hp.lens.size() != hp.paths.size()) return false;
+
+    const HomologousParam& params = params_for_(hp.type);
+
+    for (size_t i = 0; i < hp.paths.size(); ++i) {
+        if (hp.lens[i] < params.min_path_bp) return false;
+    }
+
+    return true;
+}
+
+void HomologousPathDeduplicator::index_group_(
+    const HomologousPath& hp,
+    uint32_t group_id,
+    std::unordered_map<NodeId, std::vector<NodeHit>>& node_index
+) const {
+    for (uint32_t path_id = 0; path_id < hp.paths.size(); ++path_id) {
+        const std::vector<Vertex>& path = hp.paths[path_id];
+
+        for (uint32_t pos = 0; pos < path.size(); ++pos) {
+            const NodeId sid = path[pos].node();
+            node_index[sid].push_back(NodeHit{group_id, path_id, pos});
+        }
+    }
+}
+/* ================================================================================================================
+ *                                          HOMOLOGOUS PATH DEDUPLICATION END
+ * ================================================================================================================ */
+
+
+/* ================================================================================================================
+ *                                         PATH CLUSTERING START
+ * ================================================================================================================ */
+PathClusterer::PathClusterer(
+    const GfaGraph& graph,
+    double path_sim,
+    uint32_t kmer,
+    uint32_t window
+)
+    : graph_(graph),
+      path_sim_(path_sim),
+      kmer_(kmer),
+      window_(window)
+{}
+
+std::vector<uint32_t> PathClusterer::cluster(
+    const std::vector<std::vector<Vertex>>& paths,
+    Type type
+) const
+{
+    std::vector<uint32_t> labels(paths.size(), UINT32_MAX);
+    if (paths.empty()) return labels;
+
+    std::vector<std::string> sequences(paths.size());
+    std::vector<uint64_t> lengths(paths.size(), 0);
+    std::vector<uint8_t> can_cluster(paths.size(), 0);
+    const uint64_t min_cluster_bp = uint64_t(std::max(kmer_, window_)) * 10;
+
+    for (size_t i = 0; i < paths.size(); ++i) {
+        const std::vector<Vertex> trimmed_path = GfaBubbleFinder::trim_path_cluster_anchors(paths[i], type);
+        sequences[i] = graph_.get_path_sequence(trimmed_path);
+        lengths[i] = sequences[i].size();
+        can_cluster[i] = lengths[i] >= min_cluster_bp;
+    }
+
+    minimizerdna::Options options;
+    options.k = kmer_;
+    options.w = window_;
+    options.canonical = false;
+
+    const minimizerdna::MinimizerBuilder builder(options);
+    std::vector<minimizerdna::Sketch> sketches(paths.size());
+
+    for (size_t i = 0; i < paths.size(); ++i) {
+        if (can_cluster[i]) {
+            sketches[i] = builder.build(sequences[i]);
+        }
+    }
+
+    std::vector<size_t> order(paths.size());
+    std::iota(order.begin(), order.end(), 0);
+    std::sort(order.begin(), order.end(), [&](size_t a, size_t b) {
+        if (lengths[a] != lengths[b]) return lengths[a] > lengths[b];
+        return a < b;
+    });
+
+    std::vector<size_t> representatives;
+    representatives.reserve(paths.size());
+    for (size_t i : order) {
+        if (!can_cluster[i]) {
+            labels[i] = static_cast<uint32_t>(representatives.size());
+            representatives.push_back(i);
+            continue;
+        }
+
+        for (size_t cluster = 0; cluster < representatives.size(); ++cluster) {
+            const size_t rep = representatives[cluster];
+            if (!can_cluster[rep]) continue;
+
+            if (sketches[i].jaccard(sketches[rep]) >= path_sim_) {
+                labels[i] = static_cast<uint32_t>(cluster);
+                break;
+            }
+        }
+
+        if (labels[i] == UINT32_MAX) {
+            labels[i] = static_cast<uint32_t>(representatives.size());
+            representatives.push_back(i);
+        }
+    }
+
+    return labels;
+}
+
+void GfaBubbleFinder::label_path_clusters()
+{
+    const size_t total = bubbles_.size() + homologous_paths_.size();
+
+    stage_stream() << "Grouping similar paths into alleles ...\n";
+    log_stream() << "  - Bubbles: " << bubbles_.size() << "\n";
+    log_stream() << "  - Homologous paths: " << homologous_paths_.size() << "\n";
+
+    if (total == 0) {
+        return;
+    }
+
+    PathClusterer clusterer(graph_, params_.path_sim, mm_opt_.k, mm_opt_.w);
+    ThreadPool pool(std::max<uint32_t>(1, params_.threads));
+    ProgressTracker prog(total);
+
+    std::vector<std::future<std::vector<uint32_t>>> bubble_futs;
+    bubble_futs.reserve(bubbles_.size());
+
+    for (Bubble& bubble : bubbles_) {
+        bubble_futs.push_back(pool.submit([&clusterer, &bubble, &prog]() {
+            std::vector<uint32_t> clusters = clusterer.cluster(bubble.get_paths(), Type::Normal);
+            prog.hit();
+            return clusters;
+        }));
+    }
+
+    std::vector<std::future<std::vector<uint32_t>>> homo_futs;
+    homo_futs.reserve(homologous_paths_.size());
+
+    for (HomologousPath& hp : homologous_paths_) {
+        homo_futs.push_back(pool.submit([&clusterer, &hp, &prog]() {
+            if (hp.path_guided && hp.type == Type::DiffSource) {
+                std::unordered_set<Vertex> owners;
+                bool duplicate_owner = false;
+
+                for (Vertex source : hp.sources) {
+                    if (!owners.insert(source).second) {
+                        duplicate_owner = true;
+                        break;
+                    }
+                }
+
+                // Every occurrence must remain a representative when one source has multiple contig paths.
+                if (duplicate_owner) {
+                    std::vector<uint32_t> clusters(hp.paths.size());
+                    std::iota(clusters.begin(), clusters.end(), 0);
+                    prog.hit();
+                    return clusters;
+                }
+            }
+
+            std::vector<uint32_t> clusters = clusterer.cluster(hp.paths, hp.type);
+            prog.hit();
+            return clusters;
+        }));
+    }
+
+    for (size_t i = 0; i < bubble_futs.size(); ++i) {
+        bubbles_[i].set_path_clusters(bubble_futs[i].get());
+    }
+
+    for (size_t i = 0; i < homo_futs.size(); ++i) {
+        homologous_paths_[i].path_clusters = homo_futs[i].get();
+    }
+
+    prog.finish();
+    pool.stop();
+
+}
+/* ================================================================================================================
+ *                                         PATH CLUSTERING END
+ * ================================================================================================================ */
+
+
+std::vector<NodeId> GfaBubbleFinder::collect_orientation_conflict_nodes() const
+{
+    const uint32_t node_count = static_cast<uint32_t>(graph_.node_count());
+    constexpr uint8_t ORIENTATION_MASK = 3u;
+    constexpr uint8_t CONFLICT = 4u;
+    constexpr uint8_t BOUNDARY = 8u;
+    constexpr uint8_t REPORTED = 16u;
+
+    std::vector<uint8_t> state(node_count, 0);
+    std::vector<uint32_t> first_pos(node_count, UINT32_MAX);
+
+    std::vector<NodeId> out;
+    std::vector<NodeId> touched;
+    std::vector<NodeId> boundaries;
+    std::vector<NodeId> path_segments;
+    std::vector<int32_t> repeat_delta;
+
+    out.reserve(1024);
+    touched.reserve(256);
+    boundaries.reserve(16);
+    path_segments.reserve(256);
+
+    auto mark_boundary = [&](NodeId seg_id) {
+        if (seg_id >= node_count || (state[seg_id] & BOUNDARY)) return;
+        state[seg_id] |= BOUNDARY;
+        boundaries.push_back(seg_id);
+    };
+
+    auto clear_boundaries = [&]() {
+        for (NodeId seg_id : boundaries) state[seg_id] &= ~BOUNDARY;
+        boundaries.clear();
+    };
+
+    auto add_segment = [&](NodeId seg_id) {
+        if (seg_id >= node_count) return;
+        if (graph_.node_deleted(seg_id)) return;
+        if (state[seg_id] & REPORTED) return;
+
+        state[seg_id] |= REPORTED;
+        out.push_back(seg_id);
+    };
+
+    auto scan_paths = [&](const std::vector<std::vector<Vertex>>& paths) {
+        for (NodeId seg_id : touched) {
+            state[seg_id] &= REPORTED | BOUNDARY;
+        }
+        touched.clear();
+
+        for (const auto& path : paths) {
+            path_segments.clear();
+            repeat_delta.assign(path.size() + 1, 0);
+
+            for (size_t i = 0; i < path.size(); ++i) {
+                const Vertex vertex = path[i];
+                const NodeId seg_id = vertex.node();
+
+                if (seg_id >= node_count) continue;
+                if (state[seg_id] & BOUNDARY) continue;
+                if (graph_.node_deleted(seg_id)) continue;
+
+                if ((state[seg_id] & ORIENTATION_MASK) == 0) touched.push_back(seg_id);
+
+                state[seg_id] |= vertex.is_reverse() ? 2u : 1u;
+
+                if (first_pos[seg_id] == UINT32_MAX) {
+                    first_pos[seg_id] = static_cast<uint32_t>(i);
+                    path_segments.push_back(seg_id);
+                } else {
+                    ++repeat_delta[first_pos[seg_id]];
+                    --repeat_delta[i + 1];
+                }
+            }
+
+            int32_t repeat_depth = 0;
+            for (size_t i = 0; i < path.size(); ++i) {
+                repeat_depth += repeat_delta[i];
+                if (repeat_depth == 0) continue;
+
+                const NodeId seg_id = path[i].node();
+
+                if (seg_id >= node_count) continue;
+                if (state[seg_id] & BOUNDARY) continue;
+                if (graph_.node_deleted(seg_id)) continue;
+                state[seg_id] |= CONFLICT;
+            }
+
+            for (NodeId seg_id : path_segments) first_pos[seg_id] = UINT32_MAX;
+        }
+
+        bool has_conflict = false;
+
+        for (NodeId seg_id : touched) {
+            if ((state[seg_id] & ORIENTATION_MASK) == ORIENTATION_MASK) state[seg_id] |= CONFLICT;
+            if (state[seg_id] & CONFLICT) has_conflict = true;
+        }
+
+        return has_conflict;
+    };
+
+    // ------------------------------------------------ Bubbles ------------------------------------------------
+    for (const Bubble& bubble : bubbles_) {
+        const std::vector<std::vector<Vertex>>& paths = bubble.get_paths();
+        if (paths.size() < 2) continue;
+
+        mark_boundary(bubble.get_source().node());
+        mark_boundary(bubble.get_sink().node());
+
+        const bool has_conflict = scan_paths(paths);
+        clear_boundaries();
+        if (!has_conflict) continue;
+
+        for (NodeId seg_id : touched) {
+            add_segment(seg_id);
+        }
+    }
+
+    // ------------------------------------------------ Same-source homologous paths ------------------------------------------------
+    for (const HomologousPath& hp : homologous_paths_) {
+        if (hp.type == Type::DiffSource) continue;
+        if (hp.paths.size() < 2) continue;
+
+        for (Vertex v : hp.starts) mark_boundary(v.node());
+        for (Vertex v : hp.ends) mark_boundary(v.node());
+
+        const bool has_conflict = scan_paths(hp.paths);
+        clear_boundaries();
+        if (!has_conflict) continue;
+
+        for (NodeId seg_id : touched) {
+            if (!(state[seg_id] & CONFLICT)) continue;
+            add_segment(seg_id);
+        }
+    }
+
+    return out;
+}
+
+
+/* ================================================================================================================
+ *                                         BUBBLE WRITER START
+ * ================================================================================================================ */
+BubbleWriter::BubbleWriter(
+    const GfaGraph& graph,
+    const std::vector<Bubble>& bubbles,
+    const std::vector<HomologousPath>& homologous_paths
+)
+    : graph_(graph), bubbles_(bubbles), homologous_paths_(homologous_paths)
+{}
+
+void BubbleWriter::save_gfa(
+    const std::string& output_file,
+    const uint32_t min_bubble_len,
+    const uint32_t min_bubble_nodes,
+    bool write_seq,
+    const std::string& command_line
+) const {
+    stage_stream() << "Writing bubbles and homologous paths to " << std::filesystem::path(output_file).filename().string() << " ...\n";
 
     const std::size_t nb = bubbles_.size();
+    const std::size_t nh = homologous_paths_.size();
 
-    std::vector<uint8_t> keep(nb, 0u);
+    std::vector<uint8_t> keep_b(nb, 0u);
+    std::vector<uint8_t> keep_h(nh, 0u);
 
-    std::unordered_set<uint32_t> segs;
-    segs.reserve(nb * 8);
+    std::unordered_set<NodeId> segs;
+    segs.reserve((nb + nh) * 8);
 
-    // Filter bubble and export H lines
-    std::size_t out_idx = 0;
+    SAVE saver(output_file, graph_.threads());
+    std::ostringstream oss;
+
+    oss << gfa_header(command_line, {
+        {"H", "ID:i", "record id"},
+        {"H", "TP:Z", "record type: bubble, or homo for homologous paths"},
+        {"H", "SR:Z", "source node(s)"},
+        {"H", "SK:Z", "sink node(s)"},
+        {"H", "TY:Z", "subtype: Tip, Indel or Normal; SameSource or DiffSource for homo"},
+        {"H", "LN:i", "bp of the inner nodes"},
+        {"H", "NC:i", "number of distinct inner nodes"},
+        {"H", "VT:Z", "variant categories of the inner nodes"},
+        {"S", "LN:i", "node length (bp)"},
+        {"S", "CX:i", "1 for a node of a complex region"},
+        {"S", "VT:Z", "variant categories of the node"},
+        {"P", "ID:i", "id of the H record the path belongs to"},
+        {"P", "TP:Z", "record type, as on the H line"},
+        {"P", "PI:i", "path index within the record"},
+        {"P", "CG:i", "allele group; paths at least --path_sim similar share one"},
+        {"P", "LN:i", "path length (bp)"},
+        {"P", "SEQ:Z", "path sequence"},
+    });
+    saver.save(oss.str()); oss.str(""); oss.clear();
+
+    std::size_t rid = 0;
+
+    // Bubble H lines
     for (std::size_t i = 0; i < nb; ++i) {
         const Bubble& bb = bubbles_[i];
 
-        const uint32_t src_v    = bb.get_source();
-        const uint32_t sink_v   = bb.get_sink();
-        const uint32_t src_seg  = NodeHandle::get_segment_id(src_v);
-        const uint32_t sink_seg = NodeHandle::get_segment_id(sink_v);
+        const Vertex src_v    = bb.get_source();
+        const Vertex sink_v   = bb.get_sink();
+        const std::unordered_set<NodeId> inner_segs = collect_inner_nodes_(bb);
+        const uint32_t inner_nodes = static_cast<uint32_t>(inner_segs.size());
 
-        std::unordered_set<uint32_t> inner_segs;
-        inner_segs.reserve(16);
+        uint64_t inner_bp = 0;
+        for (NodeId sid : inner_segs) {
+            const GfaNode* node = graph_.find_node(sid);
+            if (!node || graph_.node_deleted(sid)) continue;
+            inner_bp += graph_.node_length(sid);
+        }
+
+        const bool pass_nodes = (min_bubble_nodes == 0 || inner_nodes >= min_bubble_nodes);
+        const bool pass_bp    = (min_bubble_len == 0 || inner_bp    >= min_bubble_len);
+        if (!pass_nodes || !pass_bp) continue;
+        const std::string variant_types = collect_variant_types_(inner_segs);
+
+        keep_b[i] = 1u;
+
+        const std::string src_string  = graph_.vertex_name(src_v);
+        const std::string sink_string = graph_.vertex_name(sink_v);
+
+        oss << "H\tID:i:" << rid++
+            << "\tTP:Z:bubble"
+            << "\tSR:Z:" << src_string
+            << "\tSK:Z:" << sink_string
+            << "\tTY:Z:" << bb.get_type()
+            << "\tLN:i:" << inner_bp
+            << "\tNC:i:" << inner_nodes;
+        if (!variant_types.empty()) oss << "\tVT:Z:" << variant_types;
+        oss << "\n";
+        saver.save(oss.str()); oss.str(""); oss.clear();
 
         for (const auto& p : bb.get_paths()) {
-            for (uint32_t v : p) {
-                const uint32_t sid = NodeHandle::get_segment_id(v);
-                if (sid == src_seg || sid == sink_seg) continue;
-                inner_segs.insert(sid);
+            for (Vertex v : p) {
+                segs.insert(v.node());
+            }
+        }
+    }
+
+    // Homologous paths H lines
+    for (std::size_t i = 0; i < nh; ++i) {
+        const HomologousPath& hp = homologous_paths_[i];
+
+        if (hp.paths.empty() || hp.sources.empty()) continue;
+
+        std::unordered_set<NodeId> inner_segs;
+        inner_segs.reserve(32);
+
+        for (const auto& path : hp.paths) {
+            for (const Vertex& v : path) {
+                inner_segs.insert(v.node());
             }
         }
 
         const uint32_t inner_nodes = static_cast<uint32_t>(inner_segs.size());
 
         uint64_t inner_bp = 0;
-        for (uint32_t sid : inner_segs) {
-            const GfaNode* node = graph_.getNode(sid);
-            if (!node || graph_.getNodeDeleted(sid)) continue;
-            inner_bp += graph_.getNodeLength(sid);
+        for (NodeId sid : inner_segs) {
+            const GfaNode* node = graph_.find_node(sid);
+            if (!node || graph_.node_deleted(sid)) continue;
+            inner_bp += graph_.node_length(sid);
         }
 
-        const bool pass_nodes = (min_num == 0 || inner_nodes >= min_num);
-        const bool pass_bp    = (min_len == 0 || inner_bp    >= min_len);
+        const bool pass_nodes = (min_bubble_nodes == 0 || inner_nodes >= min_bubble_nodes);
+        const bool pass_bp    = (min_bubble_len == 0 || inner_bp    >= min_bubble_len);
         if (!pass_nodes || !pass_bp) continue;
+        const std::string variant_types = collect_variant_types_(inner_segs);
 
-        keep[i] = 1u;
-        const std::size_t bid = out_idx++;
+        keep_h[i] = 1u;
 
-        const bool src_rev  = NodeHandle::get_is_reverse(src_v);
-        const bool sink_rev = NodeHandle::get_is_reverse(sink_v);
+        std::string src_string, sink_string;
+        src_string.reserve(hp.sources.size() * 24);
+        sink_string.reserve(hp.ends.size() * 24);
 
-        oss << "H\tbubble:i:" << bid
-            << "\tsource:" << graph_.getNodeName(src_seg) << (src_rev ? "-" : "+")
-            << "\tsink:"   << graph_.getNodeName(sink_seg) << (sink_rev ? "-" : "+")
-            << "\tBT:Z:"   << bb.get_type() << "\tBL:i:"   << inner_bp << "\tBN:i:" << inner_nodes << "\n";
+        uint32_t source_num;
+        if (hp.type == Type::SameSource) {
+            source_num = 1;
+        } else {
+            source_num = static_cast<uint32_t>(hp.sources.size());
+        }
+        for (std::size_t j = 0; j < source_num; ++j) {
+            if (j) src_string.push_back(',');
+            src_string += graph_.vertex_name(hp.sources[j]);
+        }
+        for (std::size_t j = 0; j < hp.ends.size(); ++j) {
+            if (j) sink_string.push_back(',');
+            sink_string += graph_.vertex_name(hp.ends[j]);
+        }
+
+        oss << "H\tID:i:" << rid++
+            << "\tTP:Z:homo"
+            << "\tSR:Z:" << src_string
+            << "\tSK:Z:" << sink_string
+            << "\tTY:Z:" << hp.get_type()
+            << "\tLN:i:" << inner_bp
+            << "\tNC:i:" << inner_nodes;
+        if (!variant_types.empty()) oss << "\tVT:Z:" << variant_types;
+        oss << "\n";
         saver.save(oss.str()); oss.str(""); oss.clear();
 
-        for (const auto& p : bb.get_paths()) {
-            for (uint32_t v : p) {
-                segs.insert(NodeHandle::get_segment_id(v));
+        for (const auto& path : hp.paths) {
+            for (const Vertex& v : path) {
+                segs.insert(v.node());
             }
         }
     }
@@ -954,213 +3858,1252 @@ void GfaBubbleFinder::save_bubble_as_gfa(
     if (segs.empty()) return;
 
     // S lines
-    std::vector<uint32_t> seg_vec(segs.begin(), segs.end());
+    std::vector<NodeId> seg_vec(segs.begin(), segs.end());
     std::sort(seg_vec.begin(), seg_vec.end());
 
-    for (uint32_t sid : seg_vec) {
-        const GfaNode* node = graph_.getNode(sid);
-        if (!node || graph_.getNodeDeleted(sid)) continue;
+    for (NodeId sid : seg_vec) {
+        const GfaNode* node = graph_.find_node(sid);
+        if (!node || graph_.node_deleted(sid)) continue;
 
         oss << "S\t" << node->name << "\t";
-        if (node->sequence.empty()) oss << "*";
+        if (node->sequence.empty() || !write_seq) oss << "*";
         else oss << node->sequence;
-        oss << "\tLN:i:" << graph_.getNodeLength(sid) << "\n";
+        oss << "\tLN:i:" << graph_.node_length(sid);
+        if (graph_.node_is_complex(sid)) oss << "\tCX:i:1";
+        const std::string variant_types = node_variant_types_(sid);
+        if (!variant_types.empty()) oss << "\tVT:Z:" << variant_types;
+        oss << "\n";
 
         saver.save(oss.str()); oss.str(""); oss.clear();
     }
 
     // L lines
-    for (const auto& arc : graph_.getAllArcs()) {
-        if (arc.get_del() || arc.get_comp()) continue;
+    for (const auto& arc : graph_.arcs()) {
+        if (arc.deleted || arc.complement) continue;
 
-        const uint32_t v = arc.get_source_vertex_id();
-        const uint32_t w = arc.get_target_vertex_id();
+        const Vertex v = arc.source;
+        const Vertex w = arc.target;
 
-        const uint32_t sv = NodeHandle::get_segment_id(v);
-        const uint32_t sw = NodeHandle::get_segment_id(w);
+        const NodeId sv = v.node();
+        const NodeId sw = w.node();
         if (!segs.count(sv) || !segs.count(sw)) continue;
 
-        oss << "L\t" << graph_.getNodeName(sv) << "\t" << ((v & 1) ? '-' : '+') << "\t"
-            << graph_.getNodeName(sw) << "\t" << ((w & 1) ? '-' : '+') << "\t"
+        oss << "L\t" << graph_.node_name(sv) << "\t" << v.strand() << "\t"
+            << graph_.node_name(sw) << "\t" << w.strand() << "\t"
             << graph_.format_overlap_field(arc.ov, arc.ow) << "\n";
 
         saver.save(oss.str()); oss.str(""); oss.clear();
     }
 
     // P lines
+    std::size_t rid_p = 0;
+
+    // Bubble P lines
     for (std::size_t i = 0; i < nb; ++i) {
-        if (!keep[i]) continue;
+        if (!keep_b[i]) continue;
 
         const Bubble& bb = bubbles_[i];
-        const std::size_t bid = i;
+        const std::size_t cur_id = rid_p++;
 
         const auto& paths = bb.get_paths();
         for (std::size_t pid = 0; pid < paths.size(); ++pid) {
             const auto& p = paths[pid];
 
-            std::string seg_list_str;
-            std::vector<uint32_t> vertex_list;
-            seg_list_str.reserve(p.size() * 16);
-            for (std::size_t k = 0; k < p.size(); ++k) {
-                const uint32_t v = p[k];
-                const uint32_t sid = NodeHandle::get_segment_id(v);
-                if (sid == NodeHandle::get_segment_id(bb.get_source()) || sid == NodeHandle::get_segment_id(bb.get_sink())) continue;
-                const bool rev = NodeHandle::get_is_reverse(v);
-                seg_list_str.push_back(rev ? '<' : '>');
-                seg_list_str += graph_.getNodeName(sid);
+            std::vector<Vertex> vertex_list;
+            vertex_list.reserve(p.size());
+
+            for (Vertex v : p) {
+                const NodeId sid = v.node();
+                if (sid == bb.get_source().node() || sid == bb.get_sink().node()) {
+                    continue;
+                }
                 vertex_list.push_back(v);
             }
 
             if (vertex_list.empty()) continue;
 
+            const std::string seg_list_str = path_name_(vertex_list);
+            const auto overlaps = graph_.get_path_overlaps(vertex_list);
+            const std::string ovlp_str = overlap_string_(overlaps);
             const std::string seq = graph_.get_path_sequence(vertex_list);
 
+            uint64_t path_len = 0;
+            if (!seq.empty() && seq!="*") {
+                path_len = seq.size();
+            } else {
+                path_len = path_span_(vertex_list, overlaps);
+            }
+
             oss << "P\t"
-                << "b" << bid << ".p" << pid << "\t"
-                << seg_list_str << "\t*\t"
-                << "BI:i:" << bid << "\t"
+                << "b" << cur_id << ".p" << pid << "\t"
+                << seg_list_str << "\t"
+                << ovlp_str << "\t"
+                << "ID:i:" << cur_id << "\t"
+                << "TP:Z:bubble\t"
                 << "PI:i:" << pid << "\t"
-                << "PL:i:" << (seq.empty() ? 0 : seq.size()) << "\t"
-                << "SEQ:Z:" << (seq.empty() ? "*" : seq)
+                << "CG:i:" << (pid < bb.get_path_clusters().size() ? bb.get_path_clusters()[pid] : pid) << "\t"
+                << "LN:i:" << path_len << "\t"
+                << "SEQ:Z:" << (seq.empty() || !write_seq ? "*" : seq)
                 << "\n";
 
             saver.save(oss.str()); oss.str(""); oss.clear();
         }
     }
+
+    // Homologous P lines
+    for (std::size_t i = 0; i < nh; ++i) {
+        if (!keep_h[i]) continue;
+
+        const HomologousPath& hp = homologous_paths_[i];
+        const std::size_t cur_id = rid_p++;
+
+        for (std::size_t pid = 0; pid < hp.paths.size(); ++pid) {
+            const auto& p = hp.paths[pid];
+            if (p.empty()) continue;
+
+            const std::string seg_list_str = path_name_(p);
+            const auto overlaps = graph_.get_path_overlaps(p);
+            const std::string ovlp_str = overlap_string_(overlaps);
+            const std::string seq = graph_.get_path_sequence(p);
+
+            uint64_t path_len = 0;
+            if (!seq.empty() && seq!="*") {
+                path_len = seq.size();
+            } else {
+                path_len = path_span_(p, overlaps);
+            }
+
+            oss << "P\t"
+                << "h" << cur_id << ".p" << pid << "\t"
+                << seg_list_str << "\t"
+                << ovlp_str << "\t"
+                << "ID:i:" << cur_id << "\t"
+                << "TP:Z:homo\t"
+                << "PI:i:" << pid << "\t"
+                << "CG:i:" << (pid < hp.get_path_clusters().size() ? hp.get_path_clusters()[pid] : pid) << "\t"
+                << "LN:i:" << path_len << "\t"
+                << "SEQ:Z:" << (seq.empty() || !write_seq ? "*" : seq)
+                << "\n";
+
+            saver.save(oss.str()); oss.str(""); oss.clear();
+        }
+    }
+
+    log_stream() << "  - Bubbles and homologous paths: " << nb + nh << "\n";
 }
 
-void GfaBubbleFinder::print_bubbles() const
-{
-    for (const auto& bb : bubbles_) {
-        uint32_t s_seg = NodeHandle::get_segment_id(bb.get_source());
-        uint32_t t_seg = NodeHandle::get_segment_id(bb.get_sink());
-        bool     s_rev = NodeHandle::get_is_reverse(bb.get_source());
-        bool     t_rev = NodeHandle::get_is_reverse(bb.get_sink());
+// ------------------------------------------------ Contig P-line genotype index ------------------------------------------------
+// Match complete bubble alleles against real contig P-lines. Component paths
+// describe graph backbones and must not contribute sample genotypes.
+class ContigPathIndex {
+public:
+    ContigPathIndex(const GfaGraph& graph, const std::vector<Bubble>& bubbles)
+        : graph_(graph)
+    {
+        anchor_vertices_.reserve(bubbles.size() * 2);
+        for (const Bubble& bubble : bubbles) {
+            if (bubble.get_source() == Vertex::none() || bubble.get_sink() == Vertex::none()) continue;
+            anchor_vertices_.insert(bubble.get_source());
+            anchor_vertices_.insert(bubble.get_sink().flip());
+        }
+        occurrences_.reserve(anchor_vertices_.size());
 
-        const std::string src  = graph_.getNodeName(s_seg) + (s_rev? "-":"+");
-        const std::string sink = graph_.getNodeName(t_seg) + (t_rev? "-":"+");
+        std::unordered_map<std::string, uint32_t> sample_name_to_id;
+        sample_name_to_id.reserve(graph.paths().size() + graph.sample_names().size());
+        paths_.reserve(graph.paths().size());
 
-        std::unordered_set<uint32_t> inner_segs;
-        inner_segs.reserve(16);
+        auto intern_sample = [&](const std::string& name) {
+            const auto [sample, inserted] = sample_name_to_id.emplace(
+                name, static_cast<uint32_t>(sample_names_.size())
+            );
+            if (inserted) sample_names_.push_back(name);
+            return sample->second;
+        };
 
-        std::size_t total_bp = 0;
-        for (const auto& p : bb.get_paths()) {
-            for (uint32_t vtx : p) {
-                uint32_t seg = NodeHandle::get_segment_id(vtx);
-                if (seg == s_seg || seg == t_seg) continue;
-                if (!inner_segs.insert(seg).second) continue;
+        for (const GfaPath& path : graph.paths()) {
+            if (path.vertices.empty() || path.vertices.size() > UINT32_MAX ||
+                is_component_path(path.name) || is_coassembly_name(path.name)) continue;  // co-assemblies are no samples
 
-                const GfaNode* node = graph_.getNode(seg);
-                if (!node || graph_.getNodeDeleted(seg)) continue;
-                total_bp += graph_.getNodeLength(seg);
+            bool valid = true;
+            for (Vertex vertex : path.vertices) {
+                if (vertex.node() >= graph.node_count() || graph.node_deleted(vertex.node())) {
+                    valid = false;
+                    break;
+                }
+            }
+            if (!valid || paths_.size() >= UINT32_MAX) continue;
+
+            const std::string& sample_name = path.sample.empty() ? path.name : path.sample;
+            const uint32_t sample = intern_sample(sample_name);
+
+            const uint32_t path_id = static_cast<uint32_t>(paths_.size());
+            paths_.push_back({&path, sample});
+            uint64_t bp = 0;  // CTG graphs, the only ones with unitig blocks, have no overlaps
+            for (uint32_t position = 0; position < path.vertices.size(); ++position) {
+                const Vertex vertex = path.vertices[position];
+                if (anchor_vertices_.contains(vertex)) {
+                    occurrences_[vertex].push_back({path_id, position, bp});
+                }
+                bp += graph.node_length(vertex.node());
+            }
+            has_utg_blocks_ = has_utg_blocks_ || !path.utg_blocks.empty();
+        }
+
+        graph_sample_to_path_sample_.assign(graph.sample_names().size(), UINT32_MAX);
+        for (uint32_t sample = 0; sample < graph.sample_names().size(); ++sample) {
+            if (is_haplotype_sample(graph, sample)) {
+                graph_sample_to_path_sample_[sample] = intern_sample(graph.sample_names()[sample]);
+            }
+        }
+    }
+
+    const std::vector<std::string>& sample_names() const { return sample_names_; }
+    bool has_utg_blocks() const { return has_utg_blocks_; }
+
+    std::vector<uint32_t> map_graph_samples(const std::vector<uint32_t>& graph_samples) const
+    {
+        std::vector<uint32_t> out;
+        out.reserve(graph_samples.size());
+        for (uint32_t sample : graph_samples) {
+            if (sample < graph_sample_to_path_sample_.size() &&
+                graph_sample_to_path_sample_[sample] != UINT32_MAX) {
+                out.push_back(graph_sample_to_path_sample_[sample]);
+            }
+        }
+        std::sort(out.begin(), out.end());
+        out.erase(std::unique(out.begin(), out.end()), out.end());
+        return out;
+    }
+
+    // The samples of each allele, one per P line walk of it, and in utgs the unitig of that walk (NO_UTG: no single unitig)
+    std::vector<std::vector<uint32_t>> match_samples(const Bubble& bubble, std::vector<std::vector<uint32_t>>& utgs) const
+    {
+        const auto& alleles = bubble.get_paths();
+        std::vector<std::vector<uint32_t>> out(alleles.size());
+        utgs.assign(alleles.size(), {});
+
+        for (uint32_t allele_id = 0; allele_id < alleles.size(); ++allele_id) {
+            const std::vector<Vertex>& allele = alleles[allele_id];
+            if (allele.empty() || allele.front() != bubble.get_source() ||
+                allele.back() != bubble.get_sink()) continue;
+
+            auto add_sample = [&](const IndexedPath& path, const Occurrence& occurrence) {
+                out[allele_id].push_back(path.sample_id);
+                utgs[allele_id].push_back(has_utg_blocks_ ? find_allele_utg_(*path.path, occurrence, allele.size()) : NO_UTG);
+            };
+            find_matches_(allele, false, add_sample);
+            find_matches_(allele, true, add_sample);
+        }
+        return out;
+    }
+
+private:
+    struct Occurrence {
+        uint32_t path_id{0};
+        uint32_t position{0};
+        uint64_t bp{0};  // path bp before the step
+    };
+
+    struct IndexedPath {
+        const GfaPath* path{nullptr};
+        uint32_t sample_id{UINT32_MAX};
+    };
+
+    // The number of the unitig that holds the inside of an allele the P line walks from an occurrence; NO_UTG when none does
+    uint32_t find_allele_utg_(const GfaPath& path, const Occurrence& occurrence, size_t steps) const
+    {
+        const uint64_t begin = occurrence.bp + graph_.node_length(path.vertices[occurrence.position].node());
+        uint64_t end = begin;
+        for (size_t i = 1; i + 1 < steps; ++i) end += graph_.node_length(path.vertices[occurrence.position + i].node());
+        return find_utg_number(path, begin < end ? path_to_contig_range(path, begin, end) : path_to_contig_range(path, begin - 1, begin + 1));  // an empty inside: the bases on both sides
+    }
+
+    template<class Callback>
+    void find_matches_(const std::vector<Vertex>& allele, bool reverse, Callback&& callback) const
+    {
+        const Vertex first = reverse ? allele.back().flip() : allele.front();
+        const auto found = occurrences_.find(first);
+        if (found == occurrences_.end()) return;
+
+        for (const Occurrence& occurrence : found->second) {
+            const IndexedPath& indexed = paths_[occurrence.path_id];
+            const GfaPath& path = *indexed.path;
+            if (allele.size() > path.vertices.size() - occurrence.position) continue;
+
+            bool equal = true;
+            for (size_t i = 0; i < allele.size(); ++i) {
+                const Vertex expected = reverse ? allele[allele.size() - i - 1].flip() : allele[i];
+                if (path.vertices[occurrence.position + i] != expected) {
+                    equal = false;
+                    break;
+                }
+            }
+            if (equal) callback(indexed, occurrence);
+        }
+    }
+
+    const GfaGraph& graph_;
+    bool has_utg_blocks_{false};
+    std::vector<std::string> sample_names_;
+    std::vector<IndexedPath> paths_;
+    std::unordered_set<Vertex> anchor_vertices_;
+    std::unordered_map<Vertex, std::vector<Occurrence>> occurrences_;
+    std::vector<uint32_t> graph_sample_to_path_sample_;
+};
+
+// ------------------------------------------------ Reference path coordinate index ------------------------------------------------
+// One place of a bubble on a reference contig: the allele the contig walks, its first and last steps and the source and sink positions
+struct ReferencePlace {
+    uint32_t path_id{UINT32_MAX};
+    uint32_t allele_id{UINT32_MAX};
+    uint32_t begin{0};
+    uint32_t end{0};
+    uint64_t source_pos{0};
+    uint64_t sink_pos{0};
+    bool reverse{false};
+};
+
+class ReferencePathIndex {
+public:
+    ReferencePathIndex(
+        const GfaGraph& graph,
+        const std::vector<ReferencePath>& reference_paths,
+        const std::vector<Bubble>& bubbles
+    )
+        : graph_(graph)
+    {
+        anchor_vertices_.reserve(bubbles.size() * 2);
+        for (const Bubble& bubble : bubbles) {
+            if (bubble.get_source() == Vertex::none() || bubble.get_sink() == Vertex::none()) continue;
+            anchor_vertices_.insert(bubble.get_source());
+            anchor_vertices_.insert(bubble.get_sink().flip());
+        }
+        occurrences_.reserve(anchor_vertices_.size());
+        paths_.reserve(reference_paths.size());
+        for (const ReferencePath& path : reference_paths) add_path_(path);
+    }
+
+    const std::string& name(uint32_t path_id) const { return paths_[path_id].path->name; }
+    const std::string& contig(uint32_t path_id) const { return original_contig(*paths_[path_id].path); }  // the CHROM the VCF writes
+    const ReferencePath& path(uint32_t path_id) const { return *paths_[path_id].path; }
+    uint64_t length(uint32_t path_id) const { return paths_[path_id].length; }
+    uint64_t trimmed_bp(uint32_t path_id) const { return paths_[path_id].path->trimmed_bp; }
+    std::string sequence(uint32_t path_id) const { return graph_.get_path_sequence(paths_[path_id].path->vertices); }  // from position trimmed_bp + 1 on
+    size_t size() const { return paths_.size(); }
+
+    // Every place where a reference contig walks one of the bubble alleles, in allele order, forward before reverse
+    std::vector<ReferencePlace> find_all(const Bubble& bubble) const
+    {
+        std::vector<ReferencePlace> places;
+
+        const auto add_place = [&](const Occurrence& occurrence, uint32_t allele_id, uint32_t path_size, bool reverse) {
+            const IndexedPath& path = paths_[occurrence.path_id];
+            const uint32_t last = occurrence.position + path_size - 1;
+            if (path.path->spans_scaffold(path.begins[occurrence.position] - path.path->trimmed_bp, path.begins[last] - path.path->trimmed_bp)) return;
+
+            ReferencePlace candidate;
+            candidate.path_id = occurrence.path_id;
+            candidate.allele_id = allele_id;
+            candidate.begin = occurrence.position;
+            candidate.end = last;
+            candidate.reverse = reverse;
+
+            if (!reverse) {
+                candidate.source_pos = path.begins[occurrence.position]
+                    + graph_.node_length(path.path->vertices[occurrence.position].node()) - 1;
+                candidate.sink_pos = path.begins[last];
+            } else {
+                candidate.sink_pos = path.begins[occurrence.position]
+                    + graph_.node_length(path.path->vertices[occurrence.position].node()) - 1;
+                candidate.source_pos = path.begins[last];
+            }
+
+            for (const ReferencePlace& place : places) {
+                if (place.path_id == candidate.path_id && place.begin == candidate.begin && place.end == candidate.end) return;
+            }
+            places.push_back(candidate);
+        };
+
+        const auto& alleles = bubble.get_paths();
+        for (uint32_t allele_id = 0; allele_id < alleles.size(); ++allele_id) {
+            const std::vector<Vertex>& allele = alleles[allele_id];
+            if (allele.empty() || allele.front() != bubble.get_source() || allele.back() != bubble.get_sink()) continue;
+
+            find_matches_(allele, false, [&](const Occurrence& occurrence) {
+                add_place(occurrence, allele_id, static_cast<uint32_t>(allele.size()), false);
+            });
+            find_matches_(allele, true, [&](const Occurrence& occurrence) {
+                add_place(occurrence, allele_id, static_cast<uint32_t>(allele.size()), true);
+            });
+        }
+        return places;
+    }
+
+private:
+    static constexpr uint64_t HASH_BASE_ = 0x9e3779b185ebca87ULL;
+
+    struct Occurrence {
+        uint32_t path_id{0};
+        uint32_t position{0};
+    };
+
+    struct IndexedPath {
+        const ReferencePath* path{nullptr};
+        std::vector<uint64_t> begins;
+        std::vector<uint64_t> hash;
+        uint64_t length{0};
+    };
+
+    void add_path_(const ReferencePath& path)
+    {
+        IndexedPath indexed;
+        indexed.path = &path;
+        indexed.begins.resize(path.vertices.size());
+        indexed.hash.resize(path.vertices.size() + 1, 0);
+
+        const uint64_t vertex_count = graph_.vertex_count();
+        for (Vertex vertex : path.vertices) {
+            const NodeId segment = vertex.node();
+            if (vertex.id() >= vertex_count || graph_.node_deleted(segment) || graph_.node_length(segment) == 0) {
+                return;
             }
         }
 
-        log_stream() << "Bubble: source=" << src << " sink=" << sink << "\n";
-        log_stream() << "   - Total Nodes Length: " << total_bp << "\n";
-        log_stream() << "   - Total Nodes Count: " << inner_segs.size() << "\n";
-        log_stream() << "   - type: " << bb.get_type() << "\n";
+        const std::vector<uint32_t> overlaps = graph_.get_path_overlaps(path.vertices);
+        uint64_t assembled = 0;
 
-        const auto& ps = bb.get_paths();
-        std::string path_str;
-        for (size_t i = 0; i < ps.size(); ++i) {
-            path_str = "   - path[" + std::to_string(i) + "]: ";
-            for (uint32_t vtx : ps[i]) {
-                uint32_t seg = NodeHandle::get_segment_id(vtx);
-                bool     rev = NodeHandle::get_is_reverse(vtx);
-                path_str += graph_.getNodeName(seg) + (rev? "-":"+") + ' ';
+        for (size_t i = 0; i < path.vertices.size(); ++i) {
+            const Vertex vertex = path.vertices[i];
+            const uint64_t node_length = graph_.node_length(vertex.node());
+            const uint64_t overlap = i == 0 ? 0 : std::min<uint64_t>(overlaps[i - 1], node_length);
+            if (overlap > assembled) return;
+
+            indexed.begins[i] = path.trimmed_bp + assembled - overlap;
+            indexed.hash[i + 1] = indexed.hash[i] * HASH_BASE_ + uint64_t(vertex.id()) + 1;
+            assembled += node_length - overlap;
+        }
+        indexed.length = path_to_contig_length(path, assembled);
+
+        const uint32_t path_id = static_cast<uint32_t>(paths_.size());
+        paths_.push_back(std::move(indexed));
+        for (uint32_t position = 0; position < path.vertices.size(); ++position) {
+            const Vertex vertex = path.vertices[position];
+            if (anchor_vertices_.contains(vertex)) occurrences_[vertex].push_back({path_id, position});
+        }
+    }
+
+    template<class Callback>
+    void find_matches_(const std::vector<Vertex>& allele, bool reverse, Callback&& callback) const
+    {
+        const Vertex first = reverse ? allele.back().flip() : allele.front();
+        const auto occurrence_it = occurrences_.find(first);
+        if (occurrence_it == occurrences_.end()) return;
+
+        uint64_t expected_hash = 0;
+        uint64_t hash_power = 1;
+        if (!reverse) {
+            for (Vertex vertex : allele) {
+                expected_hash = expected_hash * HASH_BASE_ + uint64_t(vertex.id()) + 1;
+                hash_power *= HASH_BASE_;
             }
-            log_stream() << path_str << "\n";
+        } else {
+            for (auto it = allele.rbegin(); it != allele.rend(); ++it) {
+                expected_hash = expected_hash * HASH_BASE_ + uint64_t(it->flip().id()) + 1;
+                hash_power *= HASH_BASE_;
+            }
+        }
+
+        const size_t size = allele.size();
+        for (const Occurrence& occurrence : occurrence_it->second) {
+            const IndexedPath& path = paths_[occurrence.path_id];
+            if (size > path.path->vertices.size() - occurrence.position) continue;
+
+            const uint64_t observed_hash = path.hash[occurrence.position + size]
+                - path.hash[occurrence.position] * hash_power;
+            if (observed_hash != expected_hash) continue;
+
+            bool equal = true;
+            for (size_t i = 0; i < size; ++i) {
+                const Vertex expected = reverse ? allele[size - i - 1].flip() : allele[i];
+                if (path.path->vertices[occurrence.position + i] != expected) {
+                    equal = false;
+                    break;
+                }
+            }
+            if (equal) callback(occurrence);
         }
     }
-}
 
-void GfaBubbleFinder::find_forks()
+    const GfaGraph& graph_;
+    std::vector<IndexedPath> paths_;
+    std::unordered_set<Vertex> anchor_vertices_;
+    std::unordered_map<Vertex, std::vector<Occurrence>> occurrences_;
+};
+
+// One haplotype's P lines as VCF reference contigs, named without the sample prefix, positions on the whole contigs
+std::vector<ReferencePath> collect_reference_paths(const GfaGraph& graph, const std::string& sample, uint8_t hap)
 {
-    log_stream() << "Detecting forks ...\n";
-    forks_.clear();
-
-    const uint32_t V = static_cast<uint32_t>(graph_.getNumNodes() * 2);
-    if (V == 0) return;
-
-    // used to avoid duplicate forks (by hash)
-    std::unordered_set<uint64_t> seen; 
-    seen.reserve(1024);
-
-    for (uint32_t v = 0; v < V; ++v) {
-        std::vector<uint32_t> children;
-        children.reserve(8);
-        std::unordered_set<std::uint32_t> seen_sid; seen_sid.reserve(8);
-
-        for (const GfaArc* a : graph_.getArcsFromVertex(v)) {
-            if (!a || a->get_del() || (skip_comp_ && a->get_comp())) continue;
-            uint32_t w = a->get_target_vertex_id();
-            if (w == v) continue;
-
-            // deduplicate by segment name (2025-10-12)
-            const uint32_t sid_w = NodeHandle::get_segment_id(w);
-            if (!seen_sid.insert(sid_w).second) continue;
-
-            children.push_back(w);
-        }
-        if (children.size() < 2) continue;  // Less than 2 successors, cannot form a fork group
-
-        // 2025-10-24
-        std::sort(children.begin(), children.end());
-        const uint64_t key = hash_vec_(children, /*use_direction=*/false);
-        if (!seen.insert(key).second) { continue; }  // duplication fork
-        ForkGroup g(v, std::move(children));
-        forks_.push_back(std::move(g));
-
-        // // For each successor w, check if its filtered incoming edges are unique and the only predecessor is v
-        // std::vector<uint32_t> good;
-        // good.reserve(children.size());
-
-        // for (uint32_t w : children) {
-        //     uint32_t indeg = 0;
-        //     bool only_from_v = true;
-
-        //     for (const GfaArc* in : graph_.getArcsToVertex(w)) {
-        //         if (!in || in->get_del() || (skip_comp_ && in->get_comp())) continue;
-        //         uint32_t u = in->get_source_vertex_id();
-        //         if (u == w) continue;
-        //         ++indeg;
-        //         if (u != v) { only_from_v = false; break; }
-        //         if (indeg > 1) break;
-        //     }
-
-        //     if (indeg == 1 && only_from_v) {
-        //         good.push_back(w);
-        //     }
-        // }
-
-        // if (good.size() >= 2) {
-        //     std::sort(good.begin(), good.end());
-        //     const uint64_t key = hash_vec_(good, /*use_direction=*/false);
-        //     if (!seen.insert(key).second) { continue; }  // duplication fork
-
-        //     ForkGroup g(v, std::move(good));
-        //     forks_.push_back(std::move(g));
-        // }
+    const std::string haplotype = sample + ".hap" + std::to_string(hap);
+    std::vector<ReferencePath> reference_paths;
+    for (const GfaPath& path : graph.paths()) {
+        if (path.sample != haplotype || path.vertices.empty()) continue;
+        reference_paths.push_back({path.name.substr(sample.size() + 1), path.vertices, path.trimmed_bp, path.trimmed_end_bp, path.contig.empty() ? "" : path.contig.substr(sample.size() + 1), path.contig_edits});
     }
-    log_stream() << "   - Total forks detected: " << forks_.size() << "\n";
+    return reference_paths;
 }
 
-void GfaBubbleFinder::print_forks() const
+// One VCF on the reference contigs, a GT column per haplotype with P lines: the bubble records, the MT of their alleles, each change once per column
+std::vector<MosaicSite> BubbleWriter::save_vcf(
+    const std::string& output_prefix,
+    const std::vector<ReferencePath>& reference_paths,
+    const BubbleOpts& params,
+    const std::unordered_map<std::string, std::string>& child_parents
+) const
 {
-    for (const auto& g : forks_) {
-        uint32_t s_seg = NodeHandle::get_segment_id(g.get_source());
-        bool     s_rev = NodeHandle::get_is_reverse(g.get_source());
-        std::string s_name = graph_.getNodeName(s_seg) + (s_rev ? "-" : "+");
+    // ------------------------------------------------ Initialization ------------------------------------------------
+    const ReferencePathIndex reference_index(graph_, reference_paths, bubbles_);
+    const ContigPathIndex contig_paths(graph_, bubbles_);
+    const std::vector<std::string>& sample_names = contig_paths.sample_names();
+    const BubbleAnnotation annotation(sample_names, params, child_parents);
 
-        log_stream() << "Fork: source=" << s_name << "  branches=" << g.size() << "\n";
-        for (size_t i = 0; i < g.size(); ++i) {
-            uint32_t w = g.get_branches()[i];
-            uint32_t seg = NodeHandle::get_segment_id(w);
-            bool     rev = NodeHandle::get_is_reverse(w);
-            log_stream() << "   - leaf[" << i << "]: " << graph_.getNodeName(seg) << (rev ? "-" : "+") << "\n";
+    stage_stream() << "Writing bubble VCF to " << output_prefix << ".bubbles.vcf.gz ...\n";
+    if (reference_index.size() != reference_paths.size()) {
+        warning_stream() << "  ! Skipped " << reference_paths.size() - reference_index.size() << " invalid reference contig path(s)\n";
+    }
+
+    SAVE saver(output_prefix + ".bubbles.vcf.gz", graph_.threads());
+    std::ostringstream oss;
+
+    // ------------------------------------------------ VCF header ------------------------------------------------
+    oss << "##fileformat=VCFv4.3\n";
+    oss << "##source=kinasm bubble\n";
+    std::vector<uint32_t> contig_order(reference_index.size());
+    std::iota(contig_order.begin(), contig_order.end(), 0);
+    std::sort(contig_order.begin(), contig_order.end(), [&](uint32_t a, uint32_t b) { return reference_index.name(a) < reference_index.name(b); });
+    for (uint32_t path_id : contig_order) oss << "##contig=<ID=" << reference_index.contig(path_id) << ",length=" << reference_index.length(path_id) << ">\n";
+    oss << "##INFO=<ID=END,Number=1,Type=Integer,Description=\"End position (1-based, inclusive)\">\n";
+    oss << "##INFO=<ID=SRC,Number=1,Type=String,Description=\"Source node; reserved label separators are shown as |\">\n";
+    oss << "##INFO=<ID=SNK,Number=1,Type=String,Description=\"Sink node; reserved label separators are shown as |\">\n";
+    oss << "##INFO=<ID=NS,Number=1,Type=Integer,Description=\"Number of paths\">\n";
+    oss << "##INFO=<ID=LN,Number=1,Type=Integer,Description=\"Total inner bp\">\n";
+    oss << "##INFO=<ID=NC,Number=1,Type=Integer,Description=\"Number of inner nodes\">\n";
+    oss << "##INFO=<ID=PN,Number=.,Type=String,Description=\"Inner nodes of each bubble path, sorted by contig name, not in REF/ALT order; reserved label separators are shown as |\">\n";
+    oss << "##INFO=<ID=VT,Number=.,Type=String,Description=\"Variant categories from bubble nodes\">\n";
+    oss << annotation.header();
+    oss << "##FORMAT=<ID=GT,Number=1,Type=String,Description=\"Genotype; . if no contig of the haplotype is here or another record has its change\">\n";
+    const bool has_utg_blocks = contig_paths.has_utg_blocks();
+    if (has_utg_blocks) oss << "##FORMAT=<ID=UT,Number=.,Type=Integer,Description=\"The sample's unitigs holding the calls (123: utg000123l), sorted by GT allele, each once per allele; . for a call no single unitig holds\">\n";
+    oss << "#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT";
+    for (const auto& s : sample_names) oss << "\t" << s;
+    oss << "\n";
+    saver.save(oss.str());
+
+    // ------------------------------------------------ VCF records ------------------------------------------------
+    std::vector<VcfRecord> vcf_records = collect_vcf_records_(reference_index, contig_paths, params.keep_nested);
+    std::sort(vcf_records.begin(), vcf_records.end(), [](const VcfRecord& a, const VcfRecord& b) {
+        if (a.chrom != b.chrom) return a.chrom < b.chrom;
+        if (a.pos != b.pos) return a.pos < b.pos;
+        if (a.end != b.end) return a.end > b.end;
+        if (a.ref != b.ref) return a.ref < b.ref;
+        if (a.alt != b.alt) return a.alt < b.alt;
+        if (a.ln != b.ln) return a.ln > b.ln;
+        if (a.nc != b.nc) return a.nc > b.nc;
+        if (a.ns != b.ns) return a.ns > b.ns;
+        if (a.src != b.src) return a.src < b.src;
+        return a.snk < b.snk;
+    });
+    vcf_records.erase(std::unique(vcf_records.begin(), vcf_records.end(), same_vcf_allele_), vcf_records.end());
+
+    // ------------------------------------------------ Mutation annotation ------------------------------------------------
+    std::unordered_map<std::string_view, uint32_t> path_ids;  // path id of each record's CHROM (P line name)
+    for (uint32_t path_id = 0; path_id < reference_index.size(); ++path_id) path_ids.emplace(reference_index.name(path_id), path_id);
+    if (annotation.writes_mt()) {
+        std::vector<std::pair<size_t, size_t>> contig_records;
+        for (size_t begin = 0, end = 0; begin < vcf_records.size(); begin = end) {
+            while (end < vcf_records.size() && vcf_records[end].chrom == vcf_records[begin].chrom) ++end;
+            contig_records.emplace_back(begin, end);
+        }
+        ThreadPool pool(std::max<uint32_t>(1, params.threads));
+        ProgressTracker prog(contig_records.size());
+        pool.parallel_for(contig_records.size(), [&](size_t i) {
+            const auto [begin, end] = contig_records[i];
+            const uint32_t path_id = path_ids.at(vcf_records[begin].chrom);
+            const std::string sequence = annotation.uses_sequence() ? reference_index.sequence(path_id) : std::string();
+            const std::vector<uint64_t>& scaffold_bp = reference_index.path(path_id).scaffold_bp;
+            const uint64_t offset = reference_index.trimmed_bp(path_id);
+            for (size_t k = 0, first = begin; k <= scaffold_bp.size(); ++k) {  // each stretch between scaffold N's on its own
+                const uint64_t from = k ? scaffold_bp[k - 1] : 0;
+                const uint64_t to = k < scaffold_bp.size() ? scaffold_bp[k] : UINT64_MAX;
+                size_t last = first;
+                while (last < end && vcf_records[last].pos - 1 - offset < to) ++last;
+                const std::string_view stretch = annotation.uses_sequence() && sequence != "*" ? std::string_view(sequence).substr(from, to - from) : std::string_view(sequence);
+                annotation.annotate({vcf_records.data() + first, last - first}, stretch, offset + from);
+                first = last;
+            }
+            prog.hit();
+        });
+        pool.stop();
+        prog.finish();
+    }
+
+    // ------------------------------------------------ Records on edited contig stretches: no place on the original contig ------------------------------------------------
+    std::erase_if(vcf_records, [&](const VcfRecord& record) { return is_on_edited_stretch(reference_index.path(path_ids.at(record.chrom)), record); });
+
+    // ------------------------------------------------ Mosaic sites ------------------------------------------------
+    std::vector<MosaicSite> mosaic_sites;
+    for (const VcfRecord& record : vcf_records) {
+        if (!record.marked || params.mosaic_freq <= 0) continue;
+        bool anchored = true;
+        for (size_t allele = 1; anchored && allele < 2 + std::count(record.alt.begin(), record.alt.end(), ','); ++allele) anchored = record.allele(allele).front() == record.ref.front();
+        const uint32_t begin = record.pos - 1 + anchored;
+        mosaic_sites.push_back({record.chrom, begin, std::max(record.end, begin + 1)});
+    }
+
+    // ------------------------------------------------ Output ------------------------------------------------
+    select_vcf_records_(vcf_records);
+    uint64_t marked_records = 0;
+    for (size_t i = 0; i < vcf_records.size(); ++i) {
+        normalize_vcf_record_(vcf_records, i);
+        annotation.clear_unwritten_denovo(vcf_records[i]);
+        VcfRecord& record = vcf_records[i];
+        marked_records += record.marked;
+        const uint32_t path_id = path_ids.at(record.chrom);
+        const ReferencePath& path = reference_index.path(path_id);
+        const ContigRange place = path_to_contig_range(path, record.pos - 1 - path.trimmed_bp, record.end - path.trimmed_bp);  // on the original contig
+        record.chrom = reference_index.contig(path_id);
+        record.pos = static_cast<uint32_t>(place.begin + 1);
+        record.end = static_cast<uint32_t>(place.end);
+        saver.save(vcf_record_string_(record, has_utg_blocks));
+    }
+    if (marked_records > 0) log_stream() << "  - VCF records with a " << annotation.marked_type() << " allele: " << marked_records << "\n";
+    log_stream() << "  - VCF records written: " << vcf_records.size() << "\n";
+    return mosaic_sites;
+}
+
+// A record at each place of each bubble on the reference contigs; with nested bubbles kept, an open bubble gets none where an end lies inside a closed bubble's record
+std::vector<VcfRecord> BubbleWriter::collect_vcf_records_(
+    const ReferencePathIndex& reference_index,
+    const ContigPathIndex& contig_paths,
+    bool keep_nested
+) const
+{
+    std::vector<VcfRecord> records;
+    records.reserve(bubbles_.size());
+    std::vector<std::vector<std::pair<uint32_t, uint32_t>>> closed_steps(reference_index.size());
+
+    // A step strictly inside a closed record: sorted by first step, the second step is the largest last step so far
+    const auto inside_closed = [&](uint32_t path_id, uint32_t step) {
+        const auto& steps = closed_steps[path_id];
+        const auto after = std::lower_bound(steps.begin(), steps.end(), std::make_pair(step, uint32_t(0)));
+        return after != steps.begin() && std::prev(after)->second > step;
+    };
+
+    const auto add_records = [&](const Bubble& bb, bool open) {
+        for (const ReferencePlace& place : reference_index.find_all(bb)) {
+            if (open && (inside_closed(place.path_id, place.begin) || inside_closed(place.path_id, place.end))) continue;
+            const size_t before = records.size();
+            add_vcf_record_(bb, reference_index.name(place.path_id), place, contig_paths, records);
+            if (!open && records.size() > before && !is_on_edited_stretch(reference_index.path(place.path_id), records.back())) {  // one not written does not hide what it holds
+                closed_steps[place.path_id].emplace_back(place.begin, place.end);
+            }
+        }
+    };
+
+    std::vector<const Bubble*> open_bubbles;
+    for (const Bubble& bb : bubbles_) {
+        if (bb.get_type() != "Normal") continue;
+        if (graph_.node_length(bb.get_source().node()) == 0 || graph_.node_length(bb.get_sink().node()) == 0) continue;
+        if (keep_nested && is_open_bubble_(bb)) open_bubbles.push_back(&bb);
+        else add_records(bb, false);
+    }
+    for (auto& steps : closed_steps) {
+        std::sort(steps.begin(), steps.end());
+        for (size_t i = 1; i < steps.size(); ++i) steps[i].second = std::max(steps[i].second, steps[i - 1].second);
+    }
+    for (const Bubble* bb : open_bubbles) add_records(*bb, true);
+    return records;
+}
+
+// One VCF record of a bubble at one place: REF from the allele the reference contig walks there, a GT column per haplotype with P lines
+void BubbleWriter::add_vcf_record_(
+    const Bubble& bb,
+    const std::string& chrom,
+    const ReferencePlace& place,
+    const ContigPathIndex& contig_paths,
+    std::vector<VcfRecord>& vcf_records
+) const
+{
+    if (place.source_pos > UINT32_MAX || place.sink_pos > UINT32_MAX) return;
+
+    const Vertex src_v    = bb.get_source();
+    const Vertex sink_v   = bb.get_sink();
+    const NodeId src_seg  = src_v.node();
+    const NodeId sink_seg = sink_v.node();
+
+    const std::string src_name = graph_.vertex_name(src_v);
+    const std::string sink_name = graph_.vertex_name(sink_v);
+
+    const std::unordered_set<NodeId> inner_segs = collect_inner_nodes_(bb);
+    const uint32_t inner_nodes = static_cast<uint32_t>(inner_segs.size());
+
+    uint64_t inner_bp = 0;
+    for (NodeId sid : inner_segs) {
+        const GfaNode* node = graph_.find_node(sid);
+        if (!node || graph_.node_deleted(sid)) continue;
+        inner_bp += graph_.node_length(sid);
+    }
+    const std::string variant_types = collect_variant_types_(inner_segs);
+
+    const bool bubble_need_rc_to_ref = place.reverse;
+    const uint32_t beg = static_cast<uint32_t>(std::min(place.source_pos, place.sink_pos));
+    uint32_t end = static_cast<uint32_t>(std::max(place.source_pos, place.sink_pos)) + 1;
+    if (end <= beg) end = beg + 1;
+
+    if (DEBUG_ENABLED) {
+        debug_stream() << "src_name:" << src_name << "; sink_name:" << sink_name
+                       << "; " << chrom << ":" << beg << "-" << end
+                       << "; bubble_need_rc_to_ref:" << (bubble_need_rc_to_ref ? "true" : "false") << "\n";
+    }
+
+    // ------------------------------------------------ Allele sequences and their samples ------------------------------------------------
+    std::string src_seq = graph_.get_path_sequence(std::vector<Vertex>{src_v});
+    std::string sink_seq = graph_.get_path_sequence(std::vector<Vertex>{sink_v});
+    const bool have_src_seq = !(src_seq.empty() || src_seq == "*");
+    const bool have_sink_seq = !(sink_seq.empty() || sink_seq == "*");
+
+    std::vector<std::string> path_names;
+    std::vector<std::string> allele_seqs;   // sequence or ""
+    std::vector<uint8_t> has_allele_seq;    // 1 = real sequence, 0 = missing
+    std::vector<std::vector<uint32_t>> path_sample_ids;
+    std::vector<std::vector<uint32_t>> path_utgs;  // the unitig of each call, as path_sample_ids
+    std::vector<uint32_t> bubble_path_ids;
+
+    std::vector<std::vector<uint32_t>> allele_utgs;
+    std::vector<std::vector<uint32_t>> allele_sample_ids = contig_paths.match_samples(bb, allele_utgs);
+
+    path_names.reserve(bb.get_paths().size());
+    allele_seqs.reserve(bb.get_paths().size());
+    has_allele_seq.reserve(bb.get_paths().size());
+    path_sample_ids.reserve(bb.get_paths().size());
+    bubble_path_ids.reserve(bb.get_paths().size());
+
+    for (uint32_t path_id = 0; path_id < bb.get_paths().size(); ++path_id) {
+        const auto& p = bb.get_paths()[path_id];
+        if (p.empty()) continue;
+
+        std::vector<uint32_t> variant_samples;
+        for (Vertex vertex : p) {
+            const NodeId sid = vertex.node();
+            if (sid == src_seg || sid == sink_seg || !node_is_vcf_variant(graph_, sid)) continue;
+            for (uint32_t sample : graph_.node_sample_ids(sid)) variant_samples.push_back(sample);
+        }
+        std::vector<uint32_t>& samples = allele_sample_ids[path_id];
+        std::vector<uint32_t>& utgs = allele_utgs[path_id];
+        for (uint32_t sample : contig_paths.map_graph_samples(variant_samples)) {
+            if (std::find(samples.begin(), samples.end(), sample) != samples.end()) continue;
+            samples.push_back(sample);  // a call from node SN tags only: no P line, no unitig
+            utgs.push_back(NO_UTG);
+        }
+
+        path_names.push_back(path_name_(p, src_seg, sink_seg));
+        path_sample_ids.push_back(samples);
+        path_utgs.push_back(utgs);
+        bubble_path_ids.push_back(path_id);
+
+        if (!have_src_seq || !have_sink_seq) {
+            allele_seqs.emplace_back("");
+            has_allele_seq.push_back(0);
+            continue;
+        }
+
+        std::string full = graph_.get_path_sequence(p);
+        if (full.empty() || full == "*") {
+            allele_seqs.emplace_back("");
+            has_allele_seq.push_back(0);
+            continue;
+        }
+
+        if (bubble_need_rc_to_ref) {
+            full = seqUtils::revcomp(full);
+        }
+
+        const size_t left_anchor = bubble_need_rc_to_ref ? (sink_seq.size() - 1) : (src_seq.size() - 1);
+        const size_t right_anchor = bubble_need_rc_to_ref ? (full.size() - src_seq.size()) : (full.size() - sink_seq.size());
+
+        if (left_anchor >= full.size() || right_anchor >= full.size() || right_anchor < left_anchor) {
+            allele_seqs.emplace_back("");
+            has_allele_seq.push_back(0);
+            continue;
+        }
+
+        allele_seqs.push_back(full.substr(left_anchor, right_anchor - left_anchor + 1));
+        has_allele_seq.push_back(1);
+    }
+
+    if (path_names.empty()) return;
+
+    const bool have_any_allele_seq = std::find(has_allele_seq.begin(), has_allele_seq.end(), uint8_t(1)) != has_allele_seq.end();
+
+    // ------------------------------------------------ REF, ALT and genotypes ------------------------------------------------
+    VcfRecord rec;
+    rec.chrom = chrom;
+    rec.pos = beg + 1;
+    rec.end = end;
+    rec.bubble_pos = beg + 1;
+    rec.bubble_end = end;
+    rec.src = src_name;
+    rec.snk = sink_name;
+    rec.ns = static_cast<uint32_t>(bb.get_paths().size());
+    rec.ln = inner_bp;
+    rec.nc = inner_nodes;
+    rec.vt = variant_types;
+    rec.path_names = std::move(path_names);
+
+    if (!have_any_allele_seq) {
+        rec.ref = ".";
+        rec.alt = ".";
+        rec.sample_gt_tokens.assign(contig_paths.sample_names().size(), ".");
+        vcf_records.push_back(std::move(rec));
+        return;
+    }
+
+    const auto selected = std::find(bubble_path_ids.begin(), bubble_path_ids.end(), place.allele_id);
+    if (selected == bubble_path_ids.end()) return;
+    const size_t selected_index = static_cast<size_t>(selected - bubble_path_ids.begin());
+    if (!has_allele_seq[selected_index]) return;
+    std::string ref_seq = allele_seqs[selected_index];
+    if (ref_seq.empty()) return;
+
+    std::vector<std::string> called_alleles;
+    called_alleles.reserve(allele_seqs.size());
+
+    for (size_t i = 0; i < allele_seqs.size(); ++i) {
+        if (!has_allele_seq[i]) continue;
+        called_alleles.push_back(allele_seqs[i]);
+    }
+    if (!first_base_all_same_(ref_seq, called_alleles)) return;
+
+    while (can_trim_suffix_(ref_seq, called_alleles)) {
+        ref_seq.pop_back();
+        for (auto& a : called_alleles) a.pop_back();
+    }
+
+    while (can_trim_prefix_(ref_seq, called_alleles)) {
+        ref_seq.erase(ref_seq.begin());
+        for (auto& a : called_alleles) a.erase(a.begin());
+        ++rec.pos;
+    }
+
+    std::vector<std::string> alt_alleles;
+    std::unordered_map<std::string, int> alt_index;
+    std::vector<std::string> gt_tokens;
+    gt_tokens.reserve(allele_seqs.size());
+
+    size_t ci = 0;
+    for (size_t i = 0; i < allele_seqs.size(); ++i) {
+        if (!has_allele_seq[i]) {
+            gt_tokens.push_back(".");
+            continue;
+        }
+
+        const std::string& seq = called_alleles[ci++];
+        if (seq == ref_seq) {
+            gt_tokens.push_back("0");
+        } else {
+            auto it = alt_index.find(seq);
+            if (it == alt_index.end()) {
+                const int idx = static_cast<int>(alt_alleles.size()) + 1;
+                alt_alleles.push_back(seq);
+                alt_index.emplace(seq, idx);
+                gt_tokens.push_back(std::to_string(idx));
+            } else {
+                gt_tokens.push_back(std::to_string(it->second));
+            }
         }
     }
+
+    if (alt_alleles.empty()) return;
+
+    rec.end = rec.pos + static_cast<uint32_t>(ref_seq.size()) - 1;
+    rec.ref = std::move(ref_seq);
+    rec.alt = join_strings_(alt_alleles, ",");
+    rec.sample_gt_tokens = sample_gt_tokens_(gt_tokens, path_sample_ids, path_utgs, contig_paths.sample_names().size(), rec.sample_uts);
+    vcf_records.push_back(std::move(rec));
 }
+
+// Inner nodes of a bubble: the nodes of its paths other than the source and the sink
+std::unordered_set<NodeId> BubbleWriter::collect_inner_nodes_(const Bubble& bb)
+{
+    const NodeId src_seg = bb.get_source().node();
+    const NodeId sink_seg = bb.get_sink().node();
+    std::unordered_set<NodeId> inner_segs;
+    inner_segs.reserve(16);
+    for (const auto& p : bb.get_paths()) {
+        for (Vertex v : p) {
+            if (v.node() != src_seg && v.node() != sink_seg) inner_segs.insert(v.node());
+        }
+    }
+    return inner_segs;
+}
+
+// Open bubble: an inner node links to a node outside it, so haplotypes can enter or leave it in the middle
+bool BubbleWriter::is_open_bubble_(const Bubble& bb) const
+{
+    const NodeId src_seg = bb.get_source().node();
+    const NodeId sink_seg = bb.get_sink().node();
+    const std::unordered_set<NodeId> inner_segs = collect_inner_nodes_(bb);
+    for (NodeId sid : inner_segs) {
+        for (Vertex side : {sid.forward(), sid.forward().flip()}) {
+            for (const GfaArc& arc : graph_.out_arcs(side)) {
+                const NodeId next = arc.target.node();
+                if (next != src_seg && next != sink_seg && !inner_segs.contains(next)) return true;
+            }
+        }
+    }
+    return false;
+}
+
+// Each change once per GT column, in VCF order: a repeat becomes ., or replaces the kept calls its bubble strictly holds; '/' calls stay; records left with only . go
+void BubbleWriter::select_vcf_records_(std::vector<VcfRecord>& records)
+{
+    const size_t columns = records.empty() ? 0 : records.front().sample_gt_tokens.size();
+    std::vector<std::vector<size_t>> kept_calls(columns);
+    std::vector<std::vector<size_t>> reaching_calls(columns);
+    std::vector<uint8_t> called(records.size(), 0);
+
+    for (size_t i = 0; i < records.size(); ++i) {
+        VcfRecord& record = records[i];
+        if (i > 0 && record.chrom != records[i - 1].chrom) {
+            for (auto& calls : kept_calls) calls.clear();
+            for (auto& reaching : reaching_calls) reaching.clear();
+        }
+        for (size_t column = 0; column < columns; ++column) {
+            std::string& gt = record.sample_gt_tokens[column];
+            if (gt == "." || gt.find('/') != std::string::npos) continue;
+            called[i] = 1;
+            auto& calls = kept_calls[column];
+            auto& reaching = reaching_calls[column];
+            std::erase_if(reaching, [&](size_t k) { return records[k].bubble_end < record.pos; });
+            const VcfRecord* last = calls.empty() ? nullptr : &records[calls.back()];
+            const bool holds_last = last && record.pos <= last->end && record.holds_bubble(*last) && !last->holds_bubble(record);
+            const bool after_last = last && !holds_last
+                && (record.pos <= last->end || record.same_change_after(*last, std::stoul(last->sample_gt_tokens[column]), std::stoul(gt)));
+            const bool inside_kept = std::any_of(reaching.begin(), reaching.end(), [&](size_t k) { return records[k].holds_bubble(record); });
+            if (after_last || inside_kept) {
+                gt = ".";
+                continue;
+            }
+            for (size_t k = calls.size(); k-- > 0 && records[calls[k]].pos >= record.bubble_pos;) {
+                VcfRecord& inner = records[calls[k]];
+                std::string& inner_gt = inner.sample_gt_tokens[column];
+                if (inner_gt != "." && record.holds_bubble(inner)) inner_gt = ".";
+            }
+            calls.push_back(i);
+            reaching.push_back(i);
+        }
+    }
+
+    size_t written = 0;
+    for (size_t i = 0; i < records.size(); ++i) {
+        const auto& gts = records[i].sample_gt_tokens;
+        if (called[i] && std::all_of(gts.begin(), gts.end(), [](const std::string& gt) { return gt == "."; })) continue;
+        if (written != i) records[written] = std::move(records[i]);
+        ++written;
+    }
+    records.resize(written);
+}
+
+std::string BubbleWriter::node_variant_types_(NodeId sid) const
+{
+    const GfaNode* node = graph_.find_node(sid);
+    if (!node || graph_.node_deleted(sid)) return {};
+
+    const uint8_t* tag = GfaAuxParser::find_aux_tag(node->aux.aux_data, "VT");
+    if (!tag || *tag != 'Z') return {};
+    return reinterpret_cast<const char*>(tag + 1);
+}
+
+std::string BubbleWriter::collect_variant_types_(const std::unordered_set<NodeId>& segments) const
+{
+    std::vector<std::string> values;
+    for (NodeId sid : segments) {
+        const std::string csv = node_variant_types_(sid);
+        size_t beg = 0;
+        while (beg < csv.size()) {
+            const size_t end = csv.find(',', beg);
+            const size_t len = end == std::string::npos ? csv.size() - beg : end - beg;
+            if (len > 0) values.emplace_back(csv.substr(beg, len));
+            if (end == std::string::npos) break;
+            beg = end + 1;
+        }
+    }
+
+    std::sort(values.begin(), values.end());
+    values.erase(std::unique(values.begin(), values.end()), values.end());
+    return join_strings_(values, ",");
+}
+
+std::string BubbleWriter::join_strings_(const std::vector<std::string>& values, std::string_view separator)
+{
+    if (values.empty()) return {};
+
+    size_t size = separator.size() * (values.size() - 1);
+    for (const std::string& value : values) size += value.size();
+
+    std::string out;
+    out.reserve(size);
+    for (const std::string& value : values) {
+        if (!out.empty()) out.append(separator);
+        out += value;
+    }
+    return out;
+}
+
+std::string BubbleWriter::path_name_(
+    const std::vector<Vertex>& path,
+    NodeId skip_a,
+    NodeId skip_b
+) const {
+    std::string out;
+    out.reserve(path.size() * 16);
+    for (Vertex vertex : path) {
+        const NodeId sid = vertex.node();
+        if (sid == skip_a || sid == skip_b) continue;
+        out.push_back(vertex.is_reverse() ? '<' : '>');
+        out += graph_.node_name(sid);
+    }
+    return out.empty() ? "*" : out;
+}
+
+std::string BubbleWriter::overlap_string_(const std::vector<uint32_t>& overlaps)
+{
+    if (overlaps.empty()) return "*";
+
+    std::string out;
+    out.reserve(overlaps.size() * 6);
+    for (uint32_t overlap : overlaps) {
+        if (!out.empty()) out.push_back(',');
+        out += std::to_string(overlap);
+        out.push_back('M');
+    }
+    return out;
+}
+
+uint64_t BubbleWriter::path_span_(
+    const std::vector<Vertex>& path,
+    const std::vector<uint32_t>& overlaps
+) const {
+    uint64_t total = 0;
+    for (Vertex vertex : path) total += graph_.node_length(vertex.node());
+    uint64_t overlap_bp = 0;
+    for (uint32_t overlap : overlaps) overlap_bp += overlap;
+    return total >= overlap_bp ? total - overlap_bp : 0;
+}
+
+bool BubbleWriter::first_base_all_same_(const std::string& ref, const std::vector<std::string>& alleles)
+{
+    if (ref.empty()) return false;
+    for (const std::string& allele : alleles) {
+        if (allele.empty() || allele.front() != ref.front()) return false;
+    }
+    return true;
+}
+
+bool BubbleWriter::can_trim_prefix_(const std::string& ref, const std::vector<std::string>& alleles)
+{
+    if (ref.size() <= 1 || alleles.empty()) return false;
+    for (const std::string& allele : alleles) {
+        if (allele.size() <= 1 || allele.front() != ref.front()) return false;
+    }
+    return true;
+}
+
+bool BubbleWriter::can_trim_suffix_(const std::string& ref, const std::vector<std::string>& alleles)
+{
+    if (ref.size() <= 1 || alleles.empty()) return false;
+    for (const std::string& allele : alleles) {
+        if (allele.size() <= 1 || allele.back() != ref.back()) return false;
+    }
+    return true;
+}
+
+// Sort key of a path label: the contig of the last piece of its first node name (<root>:<lo>-<hi>;...), else that node name
+std::string BubbleWriter::path_root_(const std::string& path_name)
+{
+    if (path_name.empty() || path_name == "*") return {};
+
+    std::string name = path_name;
+    if (name.front() == '<' || name.front() == '>') name.erase(name.begin());
+    const size_t cut = name.find_first_of("<>,");
+    if (cut != std::string::npos) name.resize(cut);
+    if (name.empty() || name.find(':') == std::string::npos) return name;
+
+    gfaName parser(';');
+    const auto pieces = parser.parse_composite_with_dir(parser.force_name_dir(name, false));
+    return !pieces.empty() && pieces.back().hi > pieces.back().lo ? pieces.back().root : name;
+}
+
+// The GT of each column from the bubble paths and their samples, and in sample_uts the UT of each column: the unitigs of its calls, by allele
+std::vector<std::string> BubbleWriter::sample_gt_tokens_(
+    const std::vector<std::string>& path_gt_tokens,
+    const std::vector<std::vector<uint32_t>>& path_sample_ids,
+    const std::vector<std::vector<uint32_t>>& path_utgs,
+    size_t sample_count,
+    std::string& sample_uts
+) const {
+    std::vector<std::vector<std::string>> by_sample(sample_count);
+    std::vector<std::vector<std::pair<int, uint32_t>>> calls(sample_count);  // the allele and unitig of each call
+    const size_t n = std::min(path_gt_tokens.size(), path_sample_ids.size());
+
+    for (size_t i = 0; i < n; ++i) {
+        const std::string& gt = path_gt_tokens[i];
+        if (gt.empty() || gt == ".") continue;
+        const int allele = std::stoi(gt);
+        for (size_t k = 0; k < path_sample_ids[i].size(); ++k) {
+            const uint32_t sid = path_sample_ids[i][k];
+            if (sid >= by_sample.size()) continue;
+            std::vector<std::string>& values = by_sample[sid];
+            calls[sid].emplace_back(allele, path_utgs[i][k]);
+            if (std::find(values.begin(), values.end(), gt) == values.end()) values.push_back(gt);
+        }
+    }
+    for (size_t sid = 0; sid < sample_count; ++sid) {
+        std::sort(calls[sid].begin(), calls[sid].end());  // by allele, then unitig with NO_UTG last; each (allele, unitig) once, as GT
+        calls[sid].erase(std::unique(calls[sid].begin(), calls[sid].end()), calls[sid].end());
+        if (sid > 0) sample_uts += '\t';
+        if (calls[sid].empty()) sample_uts += '.';
+        for (size_t c = 0; c < calls[sid].size(); ++c) {
+            if (c > 0) sample_uts += ',';
+            sample_uts += calls[sid][c].second == NO_UTG ? "." : std::to_string(calls[sid][c].second);
+        }
+    }
+
+    std::vector<std::string> out;
+    out.reserve(by_sample.size());
+    for (std::vector<std::string>& values : by_sample) {
+        if (values.empty()) {
+            out.emplace_back(".");
+            continue;
+        }
+        std::sort(values.begin(), values.end(), [](const std::string& a, const std::string& b) {
+            if (a == ".") return false;
+            if (b == ".") return true;
+            return std::stoi(a) < std::stoi(b);
+        });
+        out.push_back(join_strings_(values, "/"));
+    }
+    return out;
+}
+
+bool BubbleWriter::same_vcf_allele_(const VcfRecord& a, const VcfRecord& b)
+{
+    return a.chrom == b.chrom && a.pos == b.pos && a.ref == b.ref && a.alt == b.alt;
+}
+
+// Keep graph labels readable while replacing characters that delimit VCF INFO values.
+std::string BubbleWriter::vcf_info_text_(std::string_view value, bool replace_comma)
+{
+    std::string out;
+    out.reserve(value.size());
+    for (const unsigned char c : value) {
+        const bool separator = c == ';' || c == '=' || c == '%' ||
+            (replace_comma && c == ',') || c == '\r' || c == '\n' || c == '\t';
+        out.push_back(separator ? '|' : static_cast<char>(c));
+    }
+    return out;
+}
+
+// A VCF line: GT, or GT:UT when the graph has unitig blocks
+std::string BubbleWriter::vcf_record_string_(const VcfRecord& record, bool has_utg_blocks)
+{
+    std::vector<std::string> path_names;
+    path_names.reserve(record.path_names.size());
+    for (const std::string& name : record.path_names) {
+        path_names.push_back(vcf_info_text_(name));
+    }
+
+    std::ostringstream out;
+    out << record.chrom << '\t' << record.pos << '\t' << record.id << '\t'
+        << record.ref << '\t' << record.alt << "\t.\tPASS\t"
+        << "END=" << record.end
+        << ";SRC=" << vcf_info_text_(record.src)
+        << ";SNK=" << vcf_info_text_(record.snk)
+        << ";NS=" << record.ns
+        << ";LN=" << record.ln
+        << ";NC=" << record.nc
+        << ";PN=" << join_strings_(path_names, ",");
+    if (!record.vt.empty()) out << ";VT=" << vcf_info_text_(record.vt, false);
+    if (!record.mt.empty()) out << ";MT=" << record.mt;
+    if (!record.tf.empty()) out << ";TF=" << record.tf;
+    if (!has_utg_blocks) {
+        out << "\tGT\t" << join_strings_(record.sample_gt_tokens, "\t") << '\n';
+        return out.str();
+    }
+    out << "\tGT:UT";
+    std::string_view uts = record.sample_uts;  // empty for a record without allele sequences: all its GT are .
+    for (const std::string& gt : record.sample_gt_tokens) {
+        const size_t tab = uts.find('\t');
+        const std::string_view ut = uts.substr(0, tab);
+        uts.remove_prefix(tab == std::string_view::npos ? uts.size() : tab + 1);
+        out << '\t' << gt << ':' << (gt == "." ? std::string_view(".") : ut);  // the record selection turns GT into ., not UT
+    }
+    out << '\n';
+    return out.str();
+}
+
+// Number the record and order its path names by contig; names without a contig take the previous record's unused contigs
+void BubbleWriter::normalize_vcf_record_(std::vector<VcfRecord>& records, size_t index)
+{
+    VcfRecord& record = records[index];
+    record.id = std::to_string(index);
+    const size_t n = record.path_names.size();
+    if (n <= 1) return;
+
+    std::vector<std::string> roots(n);
+    std::vector<size_t> missing_indices;
+    for (size_t i = 0; i < n; ++i) {
+        roots[i] = path_root_(record.path_names[i]);
+        if (roots[i].empty()) missing_indices.push_back(i);
+    }
+
+    std::vector<std::string> previous_roots;
+    if (index > 0) {
+        for (const std::string& name : records[index - 1].path_names) {
+            std::string root = path_root_(name);
+            if (!root.empty() && std::find(previous_roots.begin(), previous_roots.end(), root) == previous_roots.end()) {
+                previous_roots.push_back(std::move(root));
+            }
+        }
+    }
+
+    if (!previous_roots.empty() && !missing_indices.empty()) {
+        std::unordered_set<std::string> used(roots.begin(), roots.end());
+        std::vector<std::string> missing_roots;
+        for (const std::string& root : previous_roots) {
+            if (!used.contains(root)) missing_roots.push_back(root);
+        }
+        const size_t count = std::min(missing_indices.size(), missing_roots.size());
+        for (size_t i = 0; i < count; ++i) roots[missing_indices[i]] = missing_roots[i];
+    }
+    for (size_t i : missing_indices) if (roots[i].empty()) roots[i] = "~";
+
+    std::vector<size_t> order(n);
+    std::iota(order.begin(), order.end(), 0);
+    std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) {
+        return roots[a] != roots[b] ? roots[a] < roots[b] : a < b;
+    });
+
+    bool unchanged = true;
+    for (size_t i = 0; i < n; ++i) unchanged &= order[i] == i;
+    if (unchanged) return;
+
+    std::vector<std::string> names;
+    names.reserve(n);
+    for (size_t i : order) names.push_back(std::move(record.path_names[i]));
+    record.path_names = std::move(names);
+}
+/* ================================================================================================================
+ *                                         BUBBLE WRITER END
+ * ================================================================================================================ */
 
 } // namespace GfaBubble

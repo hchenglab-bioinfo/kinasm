@@ -1,20 +1,21 @@
-#include "../include/save.hpp"
+#include "save.hpp"
+#include "logger.hpp"
+#include "ThreadPool.hpp"
+
+#include <htslib/bgzf.h>
 
 /*------------------------------------------------------------*/
 /*                       constructor                         */
 /*------------------------------------------------------------*/
-SAVE::SAVE(const std::string& outFileName, size_t cacheSize)
-    : outputFileName_(outFileName), cache_size_(cacheSize) {
-    is_gzip_ = (outputFileName_.find(".gz") != std::string::npos ||
-                outputFileName_.find(".GZ") != std::string::npos);
-
-    if (is_gzip_) {
-        gzFile fp = gzopen(outputFileName_.c_str(), "wb");
-        if (!fp) {
+SAVE::SAVE(const std::string& outFileName, uint32_t threads)
+    : outputFileName_(outFileName == "-" ? std::string() : outFileName) {
+    if (outputFileName_.ends_with(".gz")) {
+        bgzfO_ = bgzf_open(outputFileName_.c_str(), "w");
+        if (!bgzfO_) {
             error_stream() << outputFileName_ << ": No such file or directory\n";
             std::exit(1);
         }
-        gzfpO_.reset(fp);
+        if (threads > 1) bgzf_mt(bgzfO_, std::min<uint32_t>(threads, HTS_MAX_THREADS), 0);
     } else if (!outputFileName_.empty()) {
         fpO.open(outputFileName_, std::ios::out);
         if (!fpO) {
@@ -30,31 +31,56 @@ SAVE::SAVE(const std::string& outFileName, size_t cacheSize)
 /*                         destructor                         */
 /*------------------------------------------------------------*/
 SAVE::~SAVE() {
-    flush();                                // write remaining bytes
+    flush();
+    bool failed = false;
+    if (bgzfO_) {
+        failed = bgzf_close(bgzfO_) < 0;
+    } else if (!outputFileName_.empty()) {
+        fpO.close();
+        failed = !fpO;
+    } else {
+        failed = !output_stream().flush();
+    }
+    if (failed) {
+        error_stream() << (outputFileName_.empty() ? "stdout" : outputFileName_) << ": write error\n";
+        std::exit(1);
+    }
 }
 
 /*------------------------------------------------------------*/
-/*                          flush                             */
+/*                       write, flush                         */
 /*------------------------------------------------------------*/
+void SAVE::write_(std::string_view txt) {
+    bool failed = false;
+    if (bgzfO_) {
+        failed = bgzf_write(bgzfO_, txt.data(), txt.size()) < 0;
+    } else if (!outputFileName_.empty()) {
+        failed = !fpO.write(txt.data(), static_cast<std::streamsize>(txt.size()));
+    } else {
+        failed = !output_stream().write(txt.data(), static_cast<std::streamsize>(txt.size()));
+    }
+    if (failed) {
+        error_stream() << (outputFileName_.empty() ? "stdout" : outputFileName_) << ": write error\n";
+        std::exit(1);
+    }
+}
+
 void SAVE::flush() {
     if (buffer_.empty()) return;
-
-    if (is_gzip_) {
-        gzwrite(gzfpO_.get(), buffer_.c_str(),
-                static_cast<unsigned int>(buffer_.size()));
-    } else if (!outputFileName_.empty()) {
-        fpO.write(buffer_.data(), static_cast<std::streamsize>(buffer_.size()));
-    } else {
-        std::cout.write(buffer_.data(), static_cast<std::streamsize>(buffer_.size()));
-    }
+    write_(buffer_);
     buffer_.clear();
 }
 
 /*------------------------------------------------------------*/
 /*                           save                             */
 /*------------------------------------------------------------*/
-int SAVE::save(const std::string& outTxt) {
+int SAVE::save(std::string_view outTxt) {
     if (outTxt.empty()) return 0;
+    if (outTxt.size() >= cache_size_) {
+        flush();
+        write_(outTxt);
+        return 0;
+    }
 
     buffer_.append(outTxt);
 

@@ -1,17 +1,16 @@
 #pragma once
 
 #include <cstdint>
-#include <cstdio>
 #include <cstring>
 #include <string>
 #include <string_view>
 #include <vector>
 #include <utility>
-#include <istream>
-#include <zlib.h>
+
+#include "GZ_chunk_reader.hpp"
 
 /*
-* kgaf::ReaderAuto r("aln.gaf.gz");  // auto-detect gzip vs plain
+* kgaf::Reader r("aln.gaf.gz");
 * kgaf::Record rec;
 * while (r.next(rec)) {
 *     // use rec.qname, rec.path, rec.cg, ...
@@ -152,192 +151,25 @@ inline void rstrip_newline(std::string& s) {
     while (!s.empty() && (s.back()=='\n' || s.back()=='\r')) s.pop_back();
 }
 
-// Skip empty/comment lines; return false on EOF
-template<class ReadLineFn, class ParseFn>
-inline bool read_and_parse_loop(ReadLineFn&& readLine, ParseFn&& parse, Record& rec) {
-    std::string* line = nullptr;
-    while (true) {
-        if (!readLine(line)) return false;
-        if (!line || line->empty() || (*line)[0]=='#') continue;
-        rstrip_newline(*line);
-        if (line->empty()) continue;
-        // parse in-place
-        return parse(line->data(), line->size(), rec);
-    }
-}
-
-// ---------------- Readers (explicit) ----------------
-
-// 1) std::istream reader (no zlib)
-class ReaderStream {
+class Reader {
 public:
-    explicit ReaderStream(std::istream& is) : is_(is) {}
+    explicit Reader(const std::string& path, uint32_t threads = 1) : in_(path, threads) {}
+
     bool next(Record& rec) {
-        auto readLine = [&](std::string*& out)->bool {
-            if (!std::getline(is_, buf_)) return false;
-            out = &buf_; return true;
-        };
-        return read_and_parse_loop(
-            readLine,
-            [&](char* b, size_t l, Record& r){ tmp_tags_.clear(); return parse_line(b,l,r,tmp_tags_); },
-            rec
-        );
-    }
-private:
-    std::istream& is_;
-    std::string buf_;
-    std::vector<Tag> tmp_tags_;
-};
-
-// 2) FILE* reader (fgets)
-class ReaderFILE {
-public:
-    explicit ReaderFILE(FILE* fp, size_t chunk=65536) : fp_(fp), chunk_(chunk) { tmp_.resize(chunk_); }
-    bool next(Record& rec) {
-        auto readLine = [&](std::string*& out)->bool {
-            buf_.clear();
-            for (;;) {
-                if (!std::fgets(tmp_.data(), (int)tmp_.size(), fp_)) {
-                    if (buf_.empty()) return false; // EOF
-                    break; // partial last line (no newline)
-                }
-                buf_.append(tmp_.data());
-                if (!buf_.empty() && buf_.back()=='\n') break;
-            }
-            out = &buf_;
-            return true;
-        };
-        return read_and_parse_loop(
-            readLine,
-            [&](char* b, size_t l, Record& r){ tmp_tags_.clear(); return parse_line(b,l,r,tmp_tags_); },
-            rec
-        );
-    }
-private:
-    FILE* fp_;
-    size_t chunk_;
-    std::string buf_, tmp_;
-    std::vector<Tag> tmp_tags_;
-};
-
-// 3) gzFile reader (zlib), using gzgets
-class ReaderGz {
-public:
-    explicit ReaderGz(gzFile fp, size_t chunk=65536) : fp_(fp), chunk_(chunk) { tmp_.resize(chunk_); }
-    bool next(Record& rec) {
-        auto readLine = [&](std::string*& out)->bool {
-            buf_.clear();
-            for (;;) {
-                if (!gzgets(fp_, tmp_.data(), (int)tmp_.size())) {
-                    if (buf_.empty()) return false; // EOF
-                    break; // partial last line
-                }
-                buf_.append(tmp_.data());
-                if (!buf_.empty() && buf_.back()=='\n') break;
-            }
-            out = &buf_;
-            return true;
-        };
-        return read_and_parse_loop(
-            readLine,
-            [&](char* b, size_t l, Record& r){ tmp_tags_.clear(); return parse_line(b,l,r,tmp_tags_); },
-            rec
-        );
-    }
-private:
-    gzFile fp_;
-    size_t chunk_;
-    std::string buf_, tmp_;
-    std::vector<Tag> tmp_tags_;
-};
-
-// ---------------- Auto-detecting reader ----------------
-
-inline bool ends_with(const std::string& s, const char* suf) {
-    size_t n = s.size(), m = std::strlen(suf);
-    return (n>=m) && std::memcmp(s.data()+n-m, suf, m)==0;
-}
-
-// Content-based gzip detection (reads first 2 bytes)
-inline bool file_is_gzip(const std::string& path) {
-    FILE* fp = std::fopen(path.c_str(), "rb");
-    if (!fp) return false;
-    unsigned char mg[2] = {0,0};
-    size_t n = std::fread(mg, 1, 2, fp);
-    std::fclose(fp);
-    return n == 2 && mg[0] == 0x1f && mg[1] == 0x8b;
-}
-
-// RAII reader that opens by path and auto-selects plain vs gzip.
-class ReaderAuto {
-public:
-    // If path == "-", treat as plain stdin (most robust default).
-    explicit ReaderAuto(const std::string& path, size_t chunk=65536) : chunk_(chunk) {
-        open(path);
-    }
-
-    ~ReaderAuto() {
-        cleanup();
-    }
-
-    // Return true if underlying handle is open
-    bool good() const { return kind_ != K_FAIL; }
-
-    // Read next record
-    bool next(Record& rec) {
-        switch (kind_) {
-            case K_FILE: return r_file_->next(rec);
-            case K_GZ  : return r_gz_->next(rec);
-            default    : return false;
+        while (in_.readLine(line_)) {
+            if (line_.empty() || line_[0] == '#') continue;
+            rstrip_newline(line_);
+            if (line_.empty()) continue;
+            tags_.clear();
+            return parse_line(line_.data(), line_.size(), rec, tags_);
         }
+        return false;
     }
 
 private:
-    enum Kind { K_FAIL, K_FILE, K_GZ };
-
-    void open(const std::string& path) {
-        // stdin special case
-        if (path == "-") {
-            kind_ = K_FILE;
-            fp_ = stdin;
-            r_file_ = new ReaderFILE(fp_, chunk_);
-            return;
-        }
-
-        // Try content-based detection first
-        bool gz = file_is_gzip(path);
-
-        // If content check failed to open/read, fall back to suffix hint
-        if (!gz && ends_with(path, ".gz")) gz = true;
-
-        if (gz) {
-            gzfp_ = gzopen(path.c_str(), "rb");
-            if (!gzfp_) { kind_ = K_FAIL; return; }
-            r_gz_ = new ReaderGz(gzfp_, chunk_);
-            kind_ = K_GZ;
-        } else {
-            fp_ = std::fopen(path.c_str(), "rb");
-            if (!fp_) { kind_ = K_FAIL; return; }
-            r_file_ = new ReaderFILE(fp_, chunk_);
-            kind_ = K_FILE;
-        }
-    }
-
-    void cleanup() {
-        if (r_file_) { delete r_file_; r_file_ = nullptr; }
-        if (r_gz_)   { delete r_gz_;   r_gz_   = nullptr; }
-        if (fp_ && fp_ != stdin) { std::fclose(fp_); fp_ = nullptr; }
-        if (gzfp_) { gzclose(gzfp_); gzfp_ = nullptr; }
-        kind_ = K_FAIL;
-    }
-
-    Kind   kind_ = K_FAIL;
-    size_t chunk_ = 65536;
-    // underlying resources
-    FILE*   fp_   = nullptr;
-    gzFile  gzfp_ = nullptr;
-    ReaderFILE* r_file_ = nullptr;
-    ReaderGz*   r_gz_   = nullptr;
+    GzChunkReader in_;
+    std::string line_;
+    std::vector<Tag> tags_;
 };
 
 } // namespace kgaf

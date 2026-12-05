@@ -1,8 +1,7 @@
-#include "../include/mmidx.hpp"
-#include "../include/ThreadPool.hpp"
-#include "../include/kseq.h"
-#include "../include/progress_tracker.hpp"
-#include "../include/gfa_parser.hpp"
+#include "mmidx.hpp"
+#include "gfa_walker.hpp"
+#include "ThreadPool.hpp"
+#include "progress_tracker.hpp"
 
 #include <algorithm>
 #include <array>
@@ -10,15 +9,13 @@
 #include <cstdlib>
 #include <iomanip>
 #include <numeric>
-#include <zlib.h>
+#include <htslib/bgzf.h>
+#include <htslib/kseq.h>
 #include <cmath>
-#ifdef _OPENMP
-#include <omp.h>
-#endif
 
 using namespace std;
 
-KSEQ_INIT(gzFile, gzread)
+KSEQ_INIT(BGZF*, bgzf_read)
 
 /* ---------- file-local utilities --------------------------------------- */
 namespace {
@@ -41,14 +38,37 @@ inline uint64_t splitmix64(uint64_t x) noexcept {
 
 namespace mmidx {
 
+// Each node's sequence, with the k-1 bases that follow its forward strand when k > 1
+ExpandedSeqs collect_node_sequences(const GfaGraph& graph, uint32_t k) {
+    const uint32_t need = k > 0 ? k - 1 : 0;
+    const size_t n = graph.node_count();
+    const GfaWalker walker(graph);
+
+    ExpandedSeqs out;
+    out.names.resize(n);
+    out.seqs.resize(n);
+    out.right_seqs.resize(n);
+    for (uint32_t i = 0; i < n; ++i) {
+        const GfaNode& node = *graph.find_node(NodeId(i));
+        out.names[i] = node.name;
+        if (!node.deleted && node.sequence != "*") {
+            const size_t real_len = (node.length > 0 && node.length <= node.sequence.size()) ? size_t(node.length) : node.sequence.size();
+            out.seqs[i] = std::string_view(node.sequence.data(), real_len);
+        }
+        if (need > 0 && !node.deleted && node.length > 0) out.right_seqs[i].push_back(walker.get_sequence_after(NodeId(i).forward(), need));
+    }
+    return out;
+}
+
 /* ------------------------------------ Constructor ------------------------------------ */
 MinimizerIndex::MinimizerIndex(
-    const std::vector<std::string>& names,
-    const std::vector<std::string_view>& seqs,
-    const std::vector<std::vector<std::string>>& right_seqs,
-    opt::ChainOpts& chainOpts, 
-    const opt::AnchorOpts& anchorOpts
-) : names_(names), seqs_(seqs), right_seqs_(right_seqs), chainOpts_(chainOpts), anchorOpts_(anchorOpts) {
+    const ExpandedSeqs& sequences,
+    opt::AlignmentOptions& options
+) : names_(sequences.names),
+    seqs_(sequences.seqs),
+    right_seqs_(sequences.right_seqs),
+    chainOpts_(options.chain),
+    anchorOpts_(options.anchor) {
     if (chainOpts_.k == 0 || chainOpts_.k > 64)   throw std::invalid_argument("k must be 1..64");
     if (chainOpts_.w == 0 || chainOpts_.w >= 256) throw std::invalid_argument("w must be 1..255");
     mask_   = (__uint128_t(1) << (2 * chainOpts_.k)) - 1;
@@ -152,11 +172,11 @@ void MinimizerIndex::for_each_minimizer_(
 
 void MinimizerIndex::build_mm(bool expand_right) {
     if (names_.size() != seqs_.size()) {
-        error_stream() << "Size mismatch between names and seqs.\n";
+        error_stream() << "Numbers of sequence names and sequences differ.\n";
         std::exit(1);
     }
     if (expand_right && right_seqs_.size() != names_.size()) {
-        error_stream() << "Size mismatch among names, seqs, and right_seqs.\n";
+        error_stream() << "Numbers of sequence names and right extensions differ.\n";
         std::exit(1);
     }
 
@@ -165,7 +185,7 @@ void MinimizerIndex::build_mm(bool expand_right) {
         std::exit(1);
     }
     if (chainOpts_.k < 1 || chainOpts_.k > 64) {
-        error_stream() << "k must be in the range 1..64.\n";
+        error_stream() << "k-mer size must be in the range 1..64.\n";
         std::exit(1);
     }
 
@@ -443,7 +463,7 @@ void MinimizerIndex::sort_seeds_by_qry(std::vector<MM128>& seeds) const {
 
 void MinimizerIndex::count_depth(const std::vector<std::string>& reads)
 {
-    log_stream() << "Counting k-mer depth from reads ...\n";
+    stage_stream() << "Counting k-mer depth from reads ...\n";
 
     if (ht_.empty() || keys_.empty()) { depths_.clear(); return; }
 
@@ -524,11 +544,12 @@ void MinimizerIndex::count_depth(const std::vector<std::string>& reads)
 
     auto tracker = ProgressTracker::Every(30000);  // print every 30,000 reads
     for (const auto& path : reads) {
-        gzFile fp = gzopen(path.c_str(), "r");
+        BGZF* fp = bgzf_open(path.c_str(), "r");
         if (!fp) {
             error_stream() << path << ": No such file or directory\n";
             std::exit(1);
         }
+        if (n_threads > 1) bgzf_mt(fp, std::min<size_t>(n_threads, HTS_MAX_THREADS), 0);
         kseq_t* ks = kseq_init(fp);
 
         std::unique_ptr<ReadBatch> batch = std::make_unique<ReadBatch>();
@@ -546,7 +567,7 @@ void MinimizerIndex::count_depth(const std::vector<std::string>& reads)
         flush_batch(batch);
 
         kseq_destroy(ks);
-        gzclose(fp);
+        bgzf_close(fp);
     }
     tracker.finish();  // finish progress
 
@@ -1130,7 +1151,6 @@ void MinimizerIndex::print_seeds(
         char strand = dir ? '-' : '+';
         debug_stream() << contig_name << "\t" << read_name << "\t" << r_off << "\t" << q_off << "\t" << strand << "\n";
     }
-    debug_stream() << "\n\n";
 }
 
 void MinimizerIndex::print_chains(
@@ -1161,9 +1181,9 @@ void MinimizerIndex::print_chains(
         const char  strand      = it_b->dir() ? '-' : '+';
 
         debug_stream() << "Chain " << ci << " (" << contig_name << " vs " << read_name << ")\n";
-        debug_stream() << "   - score: "  << score  << '\n';
-        debug_stream() << "   - strand: " << strand << '\n';
-        debug_stream() << "   - seeds: "  << len    << '\n';
+        debug_stream() << "  - score: "  << score  << '\n';
+        debug_stream() << "  - strand: " << strand << '\n';
+        debug_stream() << "  - seeds: "  << len    << '\n';
 
         debug_stream()
             << "      "
@@ -1190,11 +1210,7 @@ void MinimizerIndex::print_chains(
                 << "(" << r_gap << "," << q_gap << "," << gap_diff << ")"
                 << '\n';
         }
-
-        debug_stream() << '\n';
     }
-
-    debug_stream() << "\n\n";
 }
 
 void MinimizerIndex::print_anchors(
@@ -1231,17 +1247,14 @@ void MinimizerIndex::print_anchors(
             std::string ref_range   = "ref: [" + std::to_string(r_beg) + ", " + std::to_string(r_end) + ")";
             std::string qry_range   = "qry: [" + std::to_string(q_beg) + ", " + std::to_string(q_end) + ")";
 
-            debug_stream() << "   - " << score_info << std::endl;
-            debug_stream() << "   - " << strand_info << std::endl;
-            debug_stream() << "   - " << seed_info << std::endl;
-            debug_stream() << "   - " << length_info << std::endl;
-            debug_stream() << "   - " << ref_range << std::endl;
-            debug_stream() << "   - " << qry_range << std::endl << std::endl;
+            debug_stream() << "  - " << score_info << '\n';
+            debug_stream() << "  - " << strand_info << '\n';
+            debug_stream() << "  - " << seed_info << '\n';
+            debug_stream() << "  - " << length_info << '\n';
+            debug_stream() << "  - " << ref_range << '\n';
+            debug_stream() << "  - " << qry_range << '\n';
         }
-        debug_stream() << "\n";
     }
-
-    debug_stream() << "\n\n";
 }
 
 void MinimizerIndex::print_index_stats() const {
@@ -1266,453 +1279,20 @@ void MinimizerIndex::print_index_stats() const {
     const int label_width = 25, value_width = 12;
 
     // Minimizer Index stats
-    log_stream() << std::left << std::setw(label_width) << "Minimizer Index stats:" << '\n';
-    log_stream() << "   - " << std::left << std::setw(label_width) << "k-mer size:" << std::right << std::setw(value_width) << chainOpts_.k << '\n';
-    log_stream() << "   - " << std::left << std::setw(label_width) << "Window size:" << std::right << std::setw(value_width) << chainOpts_.w << '\n';
-    log_stream() << "   - " << std::left << std::setw(label_width) << "Sequences number:" << std::right << std::setw(value_width) << n_seqs << '\n';
-    log_stream() << "   - " << std::left << std::setw(label_width) << "Distinct minimizers:" << std::right << std::setw(value_width) << distinct << '\n';
-    log_stream() << "   - " << std::left << std::setw(label_width) << "Singletons (%):" << std::right << std::setw(value_width) << std::fixed << std::setprecision(2) << pct_singleton << '\n';
-    log_stream() << "   - " << std::left << std::setw(label_width) << "Avg occurrences:" << std::right << std::setw(value_width) << std::fixed << std::setprecision(3) << avg_occ << '\n';
-    log_stream() << "   - " << std::left << std::setw(label_width) << "Avg spacing:" << std::right << std::setw(value_width) << avg_spacing << '\n';
-    log_stream() << "   - " << std::left << std::setw(label_width) << "Total length:" << std::right << std::setw(value_width) << total_len << '\n';
+    stage_stream() << std::left << std::setw(label_width) << "Summarizing the minimizer index ..." << '\n';
+    log_stream() << "  - " << std::left << std::setw(label_width) << "k-mer size:" << std::right << std::setw(value_width) << chainOpts_.k << '\n';
+    log_stream() << "  - " << std::left << std::setw(label_width) << "Window size:" << std::right << std::setw(value_width) << chainOpts_.w << '\n';
+    log_stream() << "  - " << std::left << std::setw(label_width) << "Sequences:" << std::right << std::setw(value_width) << n_seqs << '\n';
+    log_stream() << "  - " << std::left << std::setw(label_width) << "Distinct minimizers:" << std::right << std::setw(value_width) << distinct << '\n';
+    log_stream() << "  - " << std::left << std::setw(label_width) << "Minimizers seen once (%):" << std::right << std::setw(value_width) << std::fixed << std::setprecision(2) << pct_singleton << '\n';
+    log_stream() << "  - " << std::left << std::setw(label_width) << "Average occurrences:" << std::right << std::setw(value_width) << std::fixed << std::setprecision(3) << avg_occ << '\n';
+    log_stream() << "  - " << std::left << std::setw(label_width) << "Average spacing (bp):" << std::right << std::setw(value_width) << avg_spacing << '\n';
+    log_stream() << "  - " << std::left << std::setw(label_width) << "Sequence length (bp):" << std::right << std::setw(value_width) << total_len << '\n';
 
     if (chainOpts_.mid_occ_frac > 0.0f) {
-        log_stream() << "   - " << std::left << std::setw(label_width) << "Drop fraction:" << std::right << std::setw(value_width) << std::setprecision(4) << chainOpts_.mid_occ_frac << '\n';
-        log_stream() << "   - " << std::left << std::setw(label_width) << "Max occ threshold:" << std::right << std::setw(value_width) << chainOpts_.mid_occ << '\n';
+        log_stream() << "  - " << std::left << std::setw(label_width) << "Repeat fraction ignored:" << std::right << std::setw(value_width) << std::setprecision(4) << chainOpts_.mid_occ_frac << '\n';
+        log_stream() << "  - " << std::left << std::setw(label_width) << "Max occurrences used:" << std::right << std::setw(value_width) << chainOpts_.mid_occ << '\n';
     }
-}
-
-
-
-
-
-
-inline bool MinimizerIndex::is_connected_vertex_(uint32_t v_from, uint32_t v_to) const {
-    if (!graph_) return false;
-    return graph_->is_connected_vertex(v_from, v_to, /*step_cap=*/200000);
-}
-
-// ============= Cross-segment transition score A->B =============
-// Notes: dq uses read gap + previous segment length (A.r_end-A.r_beg);
-//        dr uses shortest added bases on the graph (ow-aware) from (A.r_id, A.r_end) to (B.r_id, B.r_beg);
-//        scoring follows mm2 style, treating (sidi != sidj) as true (cross-segment).
-int32_t MinimizerIndex::score_transition_seg_(const SegNode& A, const SegNode& B) const {
-    std::cerr << "[D::score_transition_seg_] A: (r_id=" << A.r_id << ", rev=" << A.rev << ", r_beg=" << A.r_beg << ", r_end=" << A.r_end << ", q_beg=" << A.q_beg << ", q_end=" << A.q_end << ")\n";
-    std::cerr << "[D::score_transition_seg_] B: (r_id=" << B.r_id << ", rev=" << B.rev << ", r_beg=" << B.r_beg << ", r_end=" << B.r_end << ", q_beg=" << B.q_beg << ", q_end=" << B.q_end << ")\n";
-
-    // --- Fetch segment lengths (needed to convert forward coords to oriented offsets) ---
-    auto get_len = [&](uint32_t seg)->uint32_t{
-        const GfaNode* n = graph_->getNode(seg);
-        return (n && !n->deleted) ? n->length : 0u;
-    };
-    const uint32_t lenA = get_len(A.r_id);
-    const uint32_t lenB = get_len(B.r_id);
-
-    // Base read gap
-    int64_t dq = (int64_t)B.q_beg - (int64_t)A.q_end;
-    if (dq <= 0 || dq > chainOpts_.max_dist_x) return INT32_MIN;
-    int32_t dq32 = (int32_t)dq;
-
-    // Compute dr: shortest added bases on the graph, from A end to B start
-    // Assume forward vertex (GfaGraph adds complements); for strictness use A/B direction.
-    if (!graph_) return INT32_MIN;
-    const uint32_t ori_A   = A.rev ? 1u : 0u;
-    const uint32_t v_from  = (A.r_id << 1) | ori_A;
-    const uint32_t ori_B   = B.rev ? 1u : 0u;
-    const uint32_t v_to    = (B.r_id << 1) | ori_B;
-
-    
-    // --- Map forward coordinates to *oriented* offsets ---
-    // Forward strand (rev==false):
-    //   off_from = A.r_end                      (continue after the covered tail)
-    //   off_to   = B.r_beg
-    // Reverse strand (rev==true), interval [r_beg, r_end) -> oriented [len-r_end, len-r_beg):
-    //   off_from = lenA - A.r_beg               (continue after covered tail in reverse orientation)
-    //   off_to   = lenB - B.r_end               (stop right at the first used base on B)
-    uint32_t off_from = A.rev ? (lenA > A.r_beg ? (lenA - A.r_beg) : 0u) : A.r_end;
-    uint32_t off_to   = A.rev ? (lenB > B.r_end ? (lenB - B.r_end) : 0u) : B.r_beg;
-
-    // --- Optional fast pruning using oriented connectivity ---
-    if (!graph_->is_connected_vertex(v_from, v_to, /*step_cap=*/200000)) return INT32_MIN;
-
-    // --- Shortest added-bases distance on the graph (ow-rule aware, oriented) ---
-    uint64_t dist = 0;
-    bool ok = graph_->shortest_distance_between_offsets(
-        v_from, off_from,
-        v_to,   off_to,
-        dist, /*step_cap=*/200000
-    );
-    std::cerr << "[D::score_transition_seg_] from (v=" << v_from << ", off=" << off_from << ") to (v=" << v_to << ", off=" << off_to << "): dist=" << dist << "\n";
-    if (!ok) return INT32_MIN;
-    if (dist > (uint64_t)INT32_MAX) dist = (uint64_t)INT32_MAX;
-    int32_t dr = (int32_t)dist;
-
-    // pair scoring (treat A/B as different segments: sidi != sidj)
-    // Reuse the formula idea, without bandwidth/same-seg limits
-    int32_t dd = (dr > dq32) ? (dr - dq32) : (dq32 - dr);
-    int32_t dg = (dr < dq32) ? dr : dq32;
-
-    // Representative q_span (use k for cross-segment)
-    int32_t q_span = (int32_t)chainOpts_.k;
-    int32_t sc = (q_span < dg ? q_span : dg);
-
-    if (dd || dg > q_span) {
-        float lin_pen = chainOpts_.chn_pen_gap * (float)dd + chainOpts_.chn_pen_skip * (float)dg;
-        float log_pen = (dd >= 1) ? (float)mm_log2_i32_(dd + 1) : 0.0f;
-        // Cross-segment: sidi != sidj holds, use the looser branch
-        if (dr == 0) ++sc;
-        else sc -= (int)std::min(lin_pen, log_pen);
-    }
-    return sc;
-}
-
-// ============= Second-stage cross-segment chaining: DP in read order =============
-std::vector<AnchorChain>
-MinimizerIndex::cross_segment_chaining(const std::vector<AnchorChain>& per_seg_chains) const {
-    std::vector<AnchorChain> empty_ret;
-    if (per_seg_chains.empty() || !graph_) return empty_ret;
-
-    // 1) Compress AnchorChain to SegNode, sort by read q_beg
-    std::vector<SegNode> nodes; nodes.reserve(per_seg_chains.size());
-    for (uint32_t i = 0; i < (uint32_t)per_seg_chains.size(); ++i) {
-        const auto& ac = per_seg_chains[i];
-        if (ac.blocks.empty()) continue;
-
-        const auto& first = ac.blocks.front();
-        const auto& last  = ac.blocks.back();
-
-        SegNode s;
-        s.r_id     = ac.r_id;
-        s.rev      = ac.chain_rev;
-        s.r_beg    = first.r_beg;
-        s.r_end    = last.r_end;
-        s.q_beg    = first.q_beg;
-        s.q_end    = last.q_end;
-        s.intra_sc = ac.score;
-        s.seeds    = ac.seed_number;
-        s.src_idx  = i;
-        nodes.push_back(s);
-    }
-    if (nodes.empty()) return empty_ret;
-
-    std::sort(nodes.begin(), nodes.end(), [](const SegNode& A, const SegNode& B){
-        if (A.rev != B.rev) return A.rev < B.rev;       // group by direction
-        if (A.q_beg != B.q_beg) return A.q_beg < B.q_beg; // then by read start
-        return A.q_end < B.q_end;
-    });
-
-    // 2) Run DP per direction (no mixing)
-    auto solve_one_dir = [&](bool rev_flag) -> AnchorChain {
-        // Collect node indices with same direction
-        std::vector<uint32_t> idx;
-        for (uint32_t i=0;i<nodes.size();++i) if (nodes[i].rev == rev_flag) idx.push_back(i);
-        if (idx.empty()) return AnchorChain{}; // empty
-
-        const int64_t m = (int64_t)idx.size();
-        std::vector<int32_t> F(m);      // Best score
-        std::vector<int64_t> P(m, -1);  // Best predecessor index in idx; -1 for no predecessor
-        int32_t bestF = INT32_MIN; int64_t bestI = -1;
-
-        // DP main loop (window pruning; simple q window)
-        for (int64_t ii = 0; ii < m; ++ii) {
-            const SegNode& cur = nodes[idx[ii]];
-            int32_t best_here = cur.intra_sc; // at least intra-seg score
-            int64_t  prev     = -1;
-
-            // Simple window: limit lookback count/read distance (avoid O(N^2))
-            int64_t jj = ii - 1;
-            int64_t looked = 0;
-            while (jj >= 0 && looked < chainOpts_.max_iter) {
-                const SegNode& pre = nodes[idx[jj]];
-                // Read is monotonic (reverse already grouped by rev)
-                // Limit read gap to avoid too far
-                if ((int64_t)cur.q_beg - (int64_t)pre.q_end > (int64_t)chainOpts_.max_dist_x * 2) {
-                    // Too far, break (q-sorted)
-                    break;
-                }
-
-                int32_t trans = score_transition_seg_(pre, cur);
-                if (trans != INT32_MIN) {
-                    int32_t cand = F[jj] + trans + cur.intra_sc;
-                    if (cand > best_here) { best_here = cand; prev = jj; }
-                }
-                --jj; ++looked;
-            }
-            F[ii] = best_here; P[ii] = prev;
-            if (best_here > bestF) { bestF = best_here; bestI = ii; }
-        }
-
-        // 3) Backtrack best path (empty => return empty AnchorChain)
-        if (bestI < 0) return AnchorChain{};
-
-        std::vector<uint32_t> path_ids; path_ids.reserve(64);
-        for (int64_t k = bestI; k >= 0; k = P[k]) path_ids.push_back(idx[k]);
-        std::reverse(path_ids.begin(), path_ids.end());
-
-        // 4) Assemble cross-seg AnchorChain: append blocks and merge coords
-        AnchorChain out;
-        out.r_id       = nodes[path_ids.front()].r_id;   // Note: r_id is not meaningful here; keep first seg id
-        out.chain_rev  = rev_flag;
-        out.seed_number= 0;
-        out.score      = 0;
-
-        for (uint32_t id : path_ids) {
-            const auto& src = per_seg_chains[nodes[id].src_idx];
-            out.seed_number += src.seed_number;
-            out.score       += src.score;
-            out.blocks.insert(out.blocks.end(), src.blocks.begin(), src.blocks.end());
-        }
-        anchors_coordinate_merge_(out.blocks);
-
-        return out;
-    };
-
-    AnchorChain best_pos = solve_one_dir(false);
-    AnchorChain best_neg = solve_one_dir(true);
-
-    std::vector<AnchorChain> ret;
-    // Return only the higher-score chain; push both if desired
-    if (!best_pos.blocks.empty() && !best_neg.blocks.empty()) {
-        ret.push_back( (best_pos.score >= best_neg.score) ? best_pos : best_neg );
-    } else if (!best_pos.blocks.empty()) ret.push_back(best_pos);
-    else if (!best_neg.blocks.empty())   ret.push_back(best_neg);
-    return ret;
-}
-
-
-
-// Small helper: clamp to [0, hi]
-static inline uint32_t clampu_(uint32_t x, uint32_t hi) {
-    return x > hi ? hi : x;
-}
-
-// Seed-level graph-aware scoring:
-// - Same segment -> reuse mm_comput_sc_()
-// - Different segment -> graph shortest path + dq += len(prev_seg)
-int32_t MinimizerIndex::mm_comput_sc_graph_(const MM128* ai, const MM128* aj) const {
-    // Base read gap
-    int32_t dq_base = (int32_t)ai->q_off() - (int32_t)aj->q_off();
-    if (dq_base <= 0) return INT32_MIN;
-
-    // Same segment: use original mm2 scoring (bandwidth/distance limits)
-    if (ai->r_id() == aj->r_id()) {
-        return mm_comput_sc_(
-            ai, aj,
-            chainOpts_.max_dist_x, chainOpts_.max_dist_y, chainOpts_.bw,
-            chainOpts_.chn_pen_gap, chainOpts_.chn_pen_skip,
-            chainOpts_.is_cdna, chainOpts_.n_seg
-        );
-    }
-
-    // === Cross-segment case ===
-    if (!graph_) return INT32_MIN;
-
-    const bool rev = (ai->dir() != 0);   // 0:'+' 1:'-'
-    const uint32_t k = (uint32_t)chainOpts_.k;
-
-    // Segment length: use index sequence length
-    auto seg_len = [&](uint32_t rid)->uint32_t {
-        return (rid < seqs_.size()) ? (uint32_t)seqs_[rid].size() : 0u;
-    };
-    const uint32_t lenA = seg_len(aj->r_id());
-    const uint32_t lenB = seg_len(ai->r_id());
-    if (lenA == 0 || lenB == 0) return INT32_MIN;
-
-    // Requested rule: dq += previous segment length
-    int32_t dq = int32_t(ai->q_off()) - int32_t(aj->q_off());
-    if (dq <= 0 || dq > (int64_t)chainOpts_.max_dist_x * 2) return INT32_MIN;
-
-    // Oriented vertices
-    const uint32_t ori    = rev ? 1u : 0u;
-    const uint32_t v_from = (aj->r_id() << 1) | ori;
-    const uint32_t v_to   = (ai->r_id() << 1) | ori;
-
-    // Fast connectivity pruning
-    if (!is_connected_vertex_(v_from, v_to)) return INT32_MIN;
-
-    // forward -> oriented offsets
-    // Start point (leave A covered tail):
-    //   '+': off_from = aj->r_off() + k
-    //   '-': off_from = lenA - aj->r_off()
-    uint32_t off_from = rev
-        ? clampu_(lenA >= aj->r_off() ? (lenA - aj->r_off()) : 0u, lenA)
-        : clampu_(aj->r_off() + k, lenA);
-
-    // Target point (enter B covered start):
-    //   '+': off_to = ai->r_off()
-    //   '-': off_to = lenB - (ai->r_off() + k)
-    uint32_t off_to = rev
-        ? ( (ai->r_off() + k <= lenB) ? (lenB - (ai->r_off() + k)) : 0u )
-        : clampu_(ai->r_off(), lenB);
-
-    // Graph shortest added-bases path (ow-aware)
-    uint64_t dist = 0;
-    if (!graph_->shortest_distance_between_offsets(v_from, off_from, v_to, off_to, dist, /*cap=*/200000))
-        return INT32_MIN;
-    if (dist > (uint64_t)INT32_MAX) dist = (uint64_t)INT32_MAX;
-    const int32_t dr = (int32_t)dist;
-
-    // mm2-style scoring (cross-segment as sidi!=sidj)
-    const int32_t dd = (dr > dq) ? (dr - dq) : (dq - dr);
-    const int32_t dg = (dr < dq) ? dr : dq;
-    const int32_t q_span = (int32_t)k;
-
-    int32_t sc = (q_span < dg ? q_span : dg);
-    if (dd || dg > q_span) {
-        float lin_pen = chainOpts_.chn_pen_gap * (float)dd + chainOpts_.chn_pen_skip * (float)dg;
-        float log_pen = (dd >= 1) ? (float)mm_log2_i32_(dd + 1) : 0.0f;
-        if (dr == 0) ++sc;  // Small reward for perfect junction
-        else sc -= (int)std::min(lin_pen, log_pen);
-    }
-    return sc;
-}
-
-// ==================== New: segment -> 64-bit bitmap ====================
-static inline uint64_t seg_bit_(uint32_t seg) noexcept {
-    // Uses splitmix64 in this file; 64-bit bitmap, O(1) lookup
-    return 1ull << (uint32_t)(splitmix64((uint64_t)seg) & 63);
-}
-
-
-// Same pattern as chain_dp(), but:
-// - candidate window clipped by read coord (q_off), no same r_id restriction
-// - scoring uses mm_comput_sc_graph_(), allowing cross-segment transitions
-void MinimizerIndex::chain_dp_graph(
-    const std::vector<MM128>& seeds,   // must be nondecreasing in read coords
-    std::vector<MM128>& b_out,
-    std::vector<Sc_Len>& u_out
-) const {
-    b_out.clear(); u_out.clear();
-    const int64_t n = (int64_t)seeds.size();
-    if (n == 0) return;
-
-    if (chainOpts_.max_dist_x < chainOpts_.bw) chainOpts_.max_dist_x = chainOpts_.bw;
-    if (chainOpts_.max_dist_y < chainOpts_.bw && !chainOpts_.is_cdna) chainOpts_.max_dist_y = chainOpts_.bw;
-    const int32_t max_drop = chainOpts_.is_cdna ? INT32_MAX : chainOpts_.bw;
-
-    std::vector<int32_t> f(n), v(n), t(n, 0);
-    std::vector<int64_t> p(n);
-    std::vector<uint64_t> used(n, 0); // bitmap: closed segments (already left)
-
-    int64_t st = 0, max_ii = -1;
-    int32_t mmax_f = 0;
-
-    for (int64_t i = 0; i < n; ++i) {
-        int64_t max_j = -1;
-        int32_t q_span = seeds[i].q_span();
-        int32_t max_f  = q_span;
-        int32_t n_skip = 0;
-        uint64_t best_used = 0; // best-path closed-seg bitmap for i
-
-        // Simple window (by read distance & count)
-        while (st < i && ( (int64_t)seeds[i].q_off() - (int64_t)seeds[st].q_off() > (int64_t)chainOpts_.max_dist_x * 2 ))
-            ++st;
-        if (i - st > chainOpts_.max_iter) st = i - chainOpts_.max_iter;
-
-        int64_t j;
-        for (j = i - 1; j >= st; --j) {
-            const MM128* ai = &seeds[i];
-            const MM128* aj = &seeds[j];
-
-            uint64_t new_used;
-            int32_t sc;
-
-            if (ai->r_id() == aj->r_id()) {
-                // Same segment: must be same direction; segment not closed
-                if (ai->dir() != aj->dir()) continue;
-                if (used[j] & seg_bit_(ai->r_id())) continue;
-
-                const bool plus = (ai->dir() == 0);
-                const int32_t dri = (int32_t)ai->r_off() - (int32_t)aj->r_off();
-                if (plus ? (dri <= 0) : (dri >= 0)) continue;
-
-                new_used = used[j];
-                sc = mm_comput_sc_(
-                    ai, aj,
-                    chainOpts_.max_dist_x, chainOpts_.max_dist_y, chainOpts_.bw,
-                    chainOpts_.chn_pen_gap, chainOpts_.chn_pen_skip,
-                    chainOpts_.is_cdna, chainOpts_.n_seg
-                );
-            } else {
-                // Cross-segment: do not return to closed seg; leaving aj closes aj
-                if (used[j] & seg_bit_(ai->r_id())) continue;
-                new_used = used[j] | seg_bit_(aj->r_id());
-                sc = mm_comput_sc_graph_(ai, aj);
-            }
-
-            if (sc == INT32_MIN) continue;
-            sc += f[j];
-
-            if (sc > max_f) {
-                max_f = sc; max_j = j;
-                best_used = new_used;
-                if (n_skip > 0) --n_skip;
-            } else if (t[j] == (int32_t)i) {
-                if (++n_skip > chainOpts_.max_skip) break;
-            }
-            if (p[j] >= 0) t[p[j]] = (int32_t)i;
-        }
-        int64_t end_j = j;
-
-        // Heuristic max_ii
-        if (max_ii < 0 || (int64_t)seeds[i].q_off() - (int64_t)seeds[max_ii].q_off() > (int64_t)chainOpts_.max_dist_x) {
-            int32_t best = INT32_MIN; max_ii = -1;
-            for (j = i - 1; j >= st; --j) if (best < f[j]) { best = f[j]; max_ii = j; }
-        }
-        if (max_ii >= 0 && max_ii < end_j) {
-            int32_t tmp;
-            uint64_t tmp_used = 0;
-
-            if (seeds[i].r_id() == seeds[max_ii].r_id()) {
-                if (seeds[i].dir() != seeds[max_ii].dir()) tmp = INT32_MIN;
-                else if (used[max_ii] & seg_bit_(seeds[i].r_id())) tmp = INT32_MIN;
-                else {
-                    // monotonic constraint within same segment
-                    const bool plus = (seeds[i].dir() == 0);
-                    const int32_t dri = (int32_t)seeds[i].r_off() - (int32_t)seeds[max_ii].r_off();
-                    if (plus ? (dri <= 0) : (dri >= 0)) {
-                        tmp = INT32_MIN;
-                    } else {
-                        tmp = mm_comput_sc_(
-                            &seeds[i], &seeds[max_ii],
-                            chainOpts_.max_dist_x, chainOpts_.max_dist_y, chainOpts_.bw,
-                            chainOpts_.chn_pen_gap, chainOpts_.chn_pen_skip,
-                            chainOpts_.is_cdna, chainOpts_.n_seg
-                        );
-                        tmp_used = used[max_ii];
-                    }
-                }
-            } else {
-                if (used[max_ii] & seg_bit_(seeds[i].r_id())) tmp = INT32_MIN;
-                else {
-                    tmp = mm_comput_sc_graph_(&seeds[i], &seeds[max_ii]);
-                    tmp_used = used[max_ii] | seg_bit_(seeds[max_ii].r_id());
-                }
-            }
-
-            if (tmp != INT32_MIN && max_f < tmp + f[max_ii]) {
-                max_f = tmp + f[max_ii];
-                max_j = max_ii;
-                best_used = tmp_used;
-            }
-        }
-
-        f[i] = max_f; p[i] = max_j;
-        used[i] = best_used;                   // store closed-seg bitmap
-        v[i] = (max_j >= 0 && v[max_j] > max_f) ? v[max_j] : max_f;
-
-        if (max_ii < 0 || ( (int64_t)seeds[i].q_off() - (int64_t)seeds[max_ii].q_off() <= (int64_t)chainOpts_.max_dist_x && f[max_ii] < f[i]) )
-            max_ii = i;
-
-        if (mmax_f < max_f) mmax_f = max_f;
-    }
-
-    // Backtrack + compact sort
-    int32_t n_u = 0, n_v = 0;
-    std::vector<Sc_Len> u = mm_chain_backtrack_(n, f, p, v, t, chainOpts_.min_cnt, chainOpts_.min_sc, max_drop, n_u, n_v);
-    if (n_u == 0) return;
-
-    mm_compact_sort_(seeds, v, u, b_out, u_out);
 }
 
 

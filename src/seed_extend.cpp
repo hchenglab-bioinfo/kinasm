@@ -1,4 +1,4 @@
-#include "../include/seed_extend.hpp"
+#include "seed_extend.hpp"
 
 #include <algorithm>
 #include <cassert>
@@ -71,18 +71,37 @@ build_frag_tasks_from_blocks(
 /* ================================================================== */
 /* Run WFA fragment                                                     */
 /* ================================================================== */
-static void run_wfa_fragment(
+void run_wfa_fragment(
     std::string_view rseq,
     std::string_view qseq,
     std::string& cigar_out,
     int& score_out, 
     const opt::ExtendOpts& ExtendOpts
 ) {
-    WFAlignerGapAffine aligner(ExtendOpts.match, ExtendOpts.gap_open, ExtendOpts.gap_extend, ExtendOpts.mismatch, WFAligner::Alignment, WFAligner::MemoryHigh);
-    aligner.alignEnd2End(rseq.data(), int(rseq.size()), qseq.data(), int(qseq.size()));
-    int sc = aligner.getAlignmentScore();
+    cigar_out.clear();
+    score_out = 0;
+
+    if (rseq.empty() || qseq.empty() || rseq.size() > static_cast<size_t>(INT_MAX) || qseq.size() > static_cast<size_t>(INT_MAX)) {
+        return;
+    }
+
+    WFAlignerGapAffine aligner(
+        ExtendOpts.match,
+        ExtendOpts.mismatch,
+        ExtendOpts.gap_open,
+        ExtendOpts.gap_extend,
+        WFAligner::Alignment,
+        WFAligner::MemoryHigh
+    );
+
+    const auto status = aligner.alignEnd2End(
+        rseq.data(), static_cast<int>(rseq.size()),
+        qseq.data(), static_cast<int>(qseq.size())
+    );
+    if (status != WFAligner::StatusAlgCompleted) return;
+
     cigar_out = aligner.getCIGAR(true);
-    score_out = sc;
+    score_out = aligner.getAlignmentScore();
 }
 
 /* ================================================================== */
@@ -275,7 +294,7 @@ static DynResResult dynamic_extend_end(
             std::string cig; int sc = 0;
             run_wfa_fragment(rseg, qseg, cig, sc, extendOpts);
 
-            if (sc - prev_sc < extendOpts.dyn_zdrop) break;
+            if (sc - prev_sc < -extendOpts.dyn_zdrop) break;
 
             q_beg = try_qb; r_beg = try_rb;
             out.used = true;
@@ -301,7 +320,7 @@ static DynResResult dynamic_extend_end(
             std::string cig; int sc = 0;
             run_wfa_fragment(rseg, qseg, cig, sc, extendOpts);
 
-            if (sc - prev_sc < extendOpts.dyn_zdrop) break;
+            if (sc - prev_sc < -extendOpts.dyn_zdrop) break;
 
             q_end = try_qe; r_end = try_re;
             out.used = true;
@@ -402,9 +421,9 @@ std::vector<FragAlign> extend_chain_wfa(
 
             // Check coordinates
             if (t.r_beg > t.r_end || t.q_beg > t.q_end) {
-                error_stream() << "Invalid fragment coordinates for " << read_name << " and " << ref_name << ": "
-                    << "ref=[" << t.r_beg << ", " << t.r_end << ") "
-                    << "qry=[" << t.q_beg << ", " << t.q_end << ")\n";
+                error_stream() << "Invalid alignment gap for read " << read_name << " on " << ref_name << ": "
+                    << "reference [" << t.r_beg << ", " << t.r_end << "), "
+                    << "read [" << t.q_beg << ", " << t.q_end << ")\n";
                 exit(1);
             } else if (t.r_beg == t.r_end && t.q_end > t.q_beg) {  // Insertion
                 t.align_success = true;

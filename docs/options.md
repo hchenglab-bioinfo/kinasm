@@ -1,0 +1,102 @@
+# Options
+
+These are the pipeline options worth changing. Every command uses 4 threads by default; change this with `-t`.
+
+## collapse
+
+`-i FILE`
+: the input table, see [The input table](pipeline.md#the-input-table).
+
+`--iterations INT` [3]
+: number of collapse rounds; in CTG mode, `0` stops after merging the samples.
+
+`--ctg_min_len INT` [2Mb]
+: CTG mode: drop unmerged and trim merged contigs under INT bp; `0` disables; `--keep_ends` keeps their unshared ends.
+
+`--repeat_mask INT,INT,INT` [24,6,2]
+: tandem repeats (min length, max period, max mismatches): in UTG mode they stay unmerged, in CTG mode their bubbles take the alleles of `--repeat_sample`; `0,0,0` disables, as for a family graph.
+
+`--repeat_sample STR ...` [all, by contig N50]
+: CTG mode: samples to take repeat alleles from, best first.
+
+`--resume`
+: continue a stopped run from the step it stopped in. For other `--repeat_mask` or `--repeat_sample` values, a CTG run needs only its last round again: delete the last round's graph (`out.iter3.collapse.gfa.gz` by default) and rerun with `--resume`.
+
+## msreads
+
+`-m FILE ...`
+: all `.map.gz` files from `collapse`, including the `out.<sample>.reads.map.gz` files.
+
+`--min_contig INT` [1Mb]
+: leave out contigs shorter than INT bp; give `msfix` and `gapfill` the same value.
+
+`--haploid_overlap FLOAT` [0.5]
+: move a component's shorter haplotype into the longer when less than FLOAT of it overlaps, e.g. a chrX/chrY split over both; `0` disables.
+
+`--haploid_dup FLOAT` [0.999]
+: remove the duplicates that move leaves, at least FLOAT similar; `0` disables.
+
+`--misplaced_overlap FLOAT` [0.9]
+: move a contig that overlaps its haplotype by FLOAT into a gap of the other; `0` disables.
+
+## msfix
+
+`-a FILE`
+: co-assembly table with the columns `region`, `ctg1` and `ctg2`: each region's hap1 and hap2 `p_ctg` GFAs.
+
+Give `--min_contig`, `--haploid_overlap`, `--haploid_dup` and `--misplaced_overlap` the values used in [msreads](#msreads).
+
+## gapfill
+
+`-g FILE`
+: graph from CTG-mode `collapse` or `msfix`; with `--trio`, the whole collapse graph.
+
+### Phase options
+
+`--trio PAT,MAT`
+: parents of the `--full_phase` children; needs `collapse --repeat_mask 0,0,0`.
+
+`--full_phase STR ...`
+: trio-binned children, each haplotype from one parent; needs `--trio`.
+
+`--part_phase STR ...`
+: Hi-C or Pore-C phased samples, `coasm` for such co-assemblies, or `all`.
+
+`--phase_prob FLOAT` [0.9]
+: a `--part_phase` join needs FLOAT of the phase sites to agree; `0` disables.
+
+`--phase_guides INT` [1]
+: a `--part_phase` join needs INT other samples' bridges to pass `--phase_prob`.
+
+`--utg_votes INT` [2]
+: join two primary phase blocks when at least INT unitigs of other samples link them and none disagrees; `0` disables.
+
+### Gap options
+
+`--min_contig INT` [1Mb]
+: use contigs of at least INT bp for gaps, and move shorter primary ones to lowQ.
+
+`--max_gap INT` [2Mb]
+: fill gaps of at most INT bp; `msfix` co-assemblies may bridge larger ones.
+
+`--scaffold_n INT` [100]
+: put INT N's between neighbouring contigs that no fill joins; `0` disables.
+
+### Mutation options
+
+`--vcf_sample STR` [primary]
+: use the contigs of sample STR as the VCF reference; for `--trio`, see [Families](phasing.md#families-with-trio-binned-children).
+
+`--vcf_coord STR` [gapfill]
+: VCF positions after gap filling, or on the input contigs (`original`, not for the primary).
+
+`--mosaic_freq FLOAT` [0]
+: mark VCF alleles carried by at most FLOAT of the samples as mosaic; `0` disables.
+
+### Misplaced contig options
+
+`--haploid_overlap FLOAT` [0], `--misplaced_overlap FLOAT` [0]
+: move contigs as `msreads` does; on a graph not from `msfix`, set e.g. `0.5` and `0.9`; not with `--trio`.
+
+`--haploid_ref FILE`
+: FASTA of the haploid chromosomes, see [Haploid chromosomes](phasing.md#haploid-chromosomes).

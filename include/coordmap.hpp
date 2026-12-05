@@ -6,7 +6,6 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <sstream>
-#include <fstream>
 #include <algorithm>
 #include <optional>
 #include <limits>
@@ -16,6 +15,7 @@
 #include <utility>
 
 #include "logger.hpp"
+#include "GZ_chunk_reader.hpp"
 
 namespace coordmap {
 
@@ -112,57 +112,66 @@ struct TransparentStringEq {
 
 class CoordMap {
 public:
-    bool load(const std::string& path) {
+    bool load(const std::vector<std::string>& paths, uint32_t threads) {
         clear();
 
-        std::ifstream in(path);
-        if (!in) {
-            error_stream() << path << ": No such file or directory" << std::endl;
+        if (paths.empty()) {
+            error_stream() << "No homology mapping file provided." << std::endl;
             std::exit(1);
         }
 
-        std::string line;
-        line.reserve(512);
-        uint32_t n_line = 0;
         std::vector<Record> tmp;
         tmp.reserve(1u << 20);
 
-        while (std::getline(in, line)) {
-            ++n_line;
-            trim(line);
-            if (line.empty() || line[0] == '#') continue;
+        stage_stream() << "Loading homology mappings ...\n";
+        for (const auto& path : paths) {
+            log_stream() << "  - " << path << "\n";
 
-            std::string_view L, R;
-            if (!split_two_tokens(line, L, R)) {
-                error_stream() << path << ": Bad line (need two columns) at line " << n_line << std::endl;
-                std::exit(1);
+            GzChunkReader in(path, threads);
+
+            std::string line;
+            line.reserve(512);
+            uint32_t n_line = 0;
+
+            while (in.readLine(line)) {
+                ++n_line;
+                trim(line);
+                if (line.empty() || line[0] == '#') continue;
+
+                std::string_view L, R;
+                if (!split_two_tokens(line, L, R)) {
+                    error_stream() << path << ": Bad line (need two columns) at line " << n_line << std::endl;
+                    std::exit(1);
+                }
+
+                SidePlan A, B;
+                if (!parse_side(L, A, n_line)) return false;
+                if (!parse_side(R, B, n_line)) return false;
+
+                std::vector<Piece> As = slice_on_virtual(A);
+                std::vector<Piece> Bs = slice_on_virtual(B);
+
+                apply_sign_to_consumption(As, A.sign_plus);
+                apply_sign_to_consumption(Bs, B.sign_plus);
+
+                // length check
+                uint64_t lenA = total_len(As), lenB = total_len(Bs);
+                if (lenA != lenB) {
+                    error_stream() << path << ": Length mismatch at line " << n_line << std::endl;
+                    std::exit(1);
+                }
+                if (lenA == 0) continue;
+
+                fuse_to_records(As, Bs, tmp);
             }
-
-            SidePlan A, B;
-            if (!parse_side(L, A, n_line)) return false;
-            if (!parse_side(R, B, n_line)) return false;
-
-            std::vector<Piece> As = slice_on_virtual(A);
-            std::vector<Piece> Bs = slice_on_virtual(B);
-
-            apply_sign_to_consumption(As, A.sign_plus);
-            apply_sign_to_consumption(Bs, B.sign_plus);
-
-            // length check
-            uint64_t lenA = total_len(As), lenB = total_len(Bs);
-            if (lenA != lenB) {
-                error_stream() << path << ": Length mismatch at line " << n_line << std::endl;
-                std::exit(1);
-            }
-            if (lenA == 0) continue;
-
-            fuse_to_records(As, Bs, tmp);
         }
-        in.close();
 
         recs_ = std::move(tmp);
         normalize_records(recs_);
         build_bin_index();
+
+        log_stream() << "  - Mapped interval pairs: " << num_records() << "\n";
+
         return true;
     }
 
@@ -172,18 +181,17 @@ public:
      * @param ctg             Query contig name
      * @param qbeg            Query start position (0-based, inclusive)
      * @param qend            Query end position (0-based, exclusive)
-     * @param max_hops        Maximum number of hops (0=direct hits only, 1=second layer, etc.)
-     * @param max_fanout      Maximum number of hits to expand per node (limits branching)
-     * @param min_len         Minimum absolute hit length in bp (shorter hits are filtered)
-     * @param min_frac        Minimum relative hit length as fraction of query length
-     * @param max_total_hits  Global hits limit to prevent explosion
+     * @param hops            Chain at most this many map records (1 = direct hits only)
+     * @param branch          At each hop, go on only from this many longest hits
+     * @param min_len         From the second hop on, drop hits shorter than this (bp)
+     * @param min_frac        ... or shorter than this fraction of the interval they come from
+     * @param max_steps       Intervals looked up in one search, to prevent explosion
      * @param merge_indels    Whether to merge indels to output a single hit
      * @return                Vector of Hit structs with target positions and orientations
      */
     std::vector<Hit> map_range(
         std::string_view ctg, uint32_t qbeg, uint32_t qend,
-        int max_hops = 15, size_t max_fanout = 512, uint32_t min_len = 15,
-        double min_frac = 0.1, size_t max_total_hits = 2000, bool merge_indels = false
+        int hops, size_t branch, uint32_t min_len, double min_frac, size_t max_steps, bool merge_indels = false
     ) const {
         std::vector<Hit> out;
         if (qbeg >= qend) return out;
@@ -228,7 +236,7 @@ public:
 
         std::vector<Node> q;
         q.reserve(256);
-        q.push_back(Node{src_ctg, qbeg, qend, qbeg, qend, false, 0});
+        q.push_back(Node{src_ctg, qbeg, qend, qbeg, qend, false, 1});
 
         auto to_src_interval = [](const Node& cur, uint32_t sub_qbeg, uint32_t sub_qend) -> std::pair<uint32_t,uint32_t> {
             if (!cur.rev_to_src) {
@@ -254,10 +262,10 @@ public:
             return m;
         };
 
-        size_t total_nodes = 0;
+        size_t steps = 0;
 
         for (size_t qi = 0; qi < q.size(); ++qi) {
-            if (++total_nodes > max_total_hits) break;
+            if (++steps > max_steps) break;
 
             const Node cur = q[qi];
             const uint32_t cur_len = cur.end - cur.beg;
@@ -266,9 +274,9 @@ public:
             std::vector<Hit> step_hits = map_range_internal_(cur.ctg, cur.beg, cur.end, ws);
             if (step_hits.empty()) continue;
 
-            // 1. First hop (depth==0): don't filter
-            // 2. Next hops (depth>0): filter using min_keep_len(cur_len)
-            if (cur.depth > 0) {
+            // 1. First hop (depth==1): don't filter
+            // 2. Next hops (depth>1): filter using min_keep_len(cur_len)
+            if (cur.depth > 1) {
                 const uint32_t min_keep = min_keep_len(cur_len);
                 size_t w = 0;
                 for (size_t i = 0; i < step_hits.size(); ++i) {
@@ -288,7 +296,7 @@ public:
             if (step_hits.empty()) continue;
 
             // Keep top K longest hits for expansion
-            size_t expand_limit = std::min(step_hits.size(), max_fanout);
+            size_t expand_limit = std::min(step_hits.size(), branch);
             if (expand_limit < step_hits.size()) {
                 std::nth_element(
                     step_hits.begin(),
@@ -326,7 +334,7 @@ public:
                 out.push_back(out_h);
 
                 // Depth limit
-                if (cur.depth >= max_hops) continue;
+                if (cur.depth >= hops) continue;
 
                 // Only allow the top K longest hits to enter the next level, limiting fan-out
                 if (i < expand_limit) {
@@ -538,6 +546,7 @@ public:
         name2id_.clear();
         id2name_.clear();
         idx_.clear();
+        warned_same_ctg_.clear();
     }
 
 private:
@@ -640,7 +649,7 @@ private:
         out = SidePlan{};
         trim_view(sv);
         if (sv.empty()) {
-            error_stream() << "Empty side at line " << line_no << std::endl;
+            error_stream() << "Empty column at line " << line_no << std::endl;
             std::exit(1);
         }
 
@@ -666,7 +675,7 @@ private:
         }
 
         if (parts.empty()) {
-            error_stream() << "Bad side at line " << line_no << std::endl;
+            error_stream() << "Bad column at line " << line_no << std::endl;
             std::exit(1);
         }
 
@@ -676,7 +685,7 @@ private:
 
         size_t first_colon = last.find(':');
         if (first_colon == std::string_view::npos) {
-            error_stream() << "Missing ':' in side at line " << line_no << std::endl;
+            error_stream() << "Missing ':' in column at line " << line_no << std::endl;
             std::exit(1);
         }
 
@@ -687,7 +696,7 @@ private:
             std::string_view sub = last.substr(last_colon + 1);
             uint32_t sb = 0, se = 0;
             if (!parse_numdash_num(sub, sb, se) || sb > se) {
-                error_stream() << "Bad slice at line " << line_no << std::endl;
+                error_stream() << "Bad range after the last ':' at line " << line_no << std::endl;
                 std::exit(1);
             }
             gslice = Slice{sb, se, true};
@@ -699,7 +708,7 @@ private:
             trim_view(p);
             size_t c = p.find(':');
             if (c == std::string_view::npos) {
-                error_stream() << "Bad piece (no ':') at line " << line_no << std::endl;
+                error_stream() << "Missing ':' between name and range at line " << line_no << std::endl;
                 std::exit(1);
             }
 
@@ -799,6 +808,17 @@ private:
         return s;
     }
 
+    void warn_same_ctg_once_(uint32_t ctg) const {
+        if (warned_same_ctg_.insert(ctg).second) {
+            constexpr size_t kMaxDetailedWarnings = 10;
+            if (warned_same_ctg_.size() <= kMaxDetailedWarnings) {
+                warning_stream() << "  ! Reference and query contig names must be different: " << contig_name(ctg) << "\n";
+            } else if (warned_same_ctg_.size() == kMaxDetailedWarnings + 1) {
+                warning_stream() << "  ! Reference and query contig names must be different: " << "too many cases; further warnings are suppressed.\n";
+            }
+        }
+    }
+
     // Example:
     //   A: [ [A1,100,110,+1], [A2,200,206,-1] ]   (total 10+6=16)
     //   B: [ [B1,500,508,+1], [B2,900,908,-1] ]   (total  8+8=16)
@@ -818,11 +838,8 @@ private:
             assert(pa.dir == +1 || pa.dir == -1);
             assert(pb.dir == +1 || pb.dir == -1);
 
-            if (pa.ctg == pb.ctg) {
-                if (warned_same_ctg_.insert(pa.ctg).second) {
-                    warning_stream() << "Reference and query contig names must be different: " << contig_name(pa.ctg) << "\n";
-                }
-            }
+            const bool same_ctg = (pa.ctg == pb.ctg);
+            if (same_ctg) warn_same_ctg_once_(pa.ctg);
 
             uint32_t a_rem = (pa.dir > 0 ? (pa.end - a_pos) : (a_pos - pa.beg));
             uint32_t b_rem = (pb.dir > 0 ? (pb.end - b_pos) : (b_pos - pb.beg));
@@ -858,7 +875,7 @@ private:
                 b_pos -= delta;
             }
 
-            outRecs.push_back(r);
+            if (!same_ctg) outRecs.push_back(r);
 
             // Move to next piece when the current one is fully consumed
             if ((pa.dir > 0 && a_pos == pa.end) || (pa.dir < 0 && a_pos == pa.beg)) {
@@ -966,6 +983,12 @@ private:
 
         for (uint32_t i = 0; i < recs_.size(); ++i) {
             const Record& r = recs_[i];
+
+            // Same contig on both sides
+            if (r.a_ctg == r.b_ctg) {
+                warn_same_ctg_once_(r.a_ctg);
+                continue;
+            }
 
             // A -> B
             bins.clear();

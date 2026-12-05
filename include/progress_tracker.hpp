@@ -1,7 +1,9 @@
 #pragma once
 #include <cstddef>
-#include <string>
 #include <iomanip>
+#include <memory>
+#include <mutex>
+#include <string>
 #include "logger.hpp"
 
 /*
@@ -17,9 +19,9 @@ Usage:
    tracker.finish(); // ensure the final 100% is printed
 
    Example output:
-   [I::...::check_progress....] [Progress]  10% ( 50/492) done
+   [M::check_prog::8.0014*1.72]   #  10% ( 50/492) done
    ...
-   [I::...::check_progress....] [Progress] 100% (492/492) done
+   [M::check_prog::8.0014*1.72]   # 100% (492/492) done
 
 2. Step mode (unknown total number of tasks)
    -----------------------------------------
@@ -32,10 +34,10 @@ Usage:
    tracker.finish(); // print final processed count
 
    Example output:
-   [I::...::check_progress....] [Progress] processed 1000 items
-   [I::...::check_progress....] [Progress] processed 2000 items
+   [M::check_prog::8.0014*1.72]   # 1000 done
+   [M::check_prog::8.0014*1.72]   # 2000 done
    ...
-   [I::...::check_progress....] [Progress] processed 5234 items (done)
+   [M::check_prog::8.0014*1.72]   # all 5234 done
 */
 
 class ProgressTracker {
@@ -68,26 +70,35 @@ public:
     }
 
     void hit() {
+        std::lock_guard<std::mutex> lock(*mutex_);
         ++processed_;
         check_progress_();
     }
 
+    void add(std::size_t count) {
+        std::lock_guard<std::mutex> lock(*mutex_);
+        processed_ += count;
+        check_progress_();
+    }
+
     void update(std::size_t done) {
+        std::lock_guard<std::mutex> lock(*mutex_);
         processed_ = done;
         check_progress_();
     }
 
     void finish() {
+        std::lock_guard<std::mutex> lock(*mutex_);
         if (mode_ == Mode::Percent) {  // Mode::Percent
             if (!finished_printed_ && total_ > 0) {
                 log_stream()
-                    << " [Progress] " << std::setw(3) << 100 << "% ("
+                    << "  # " << std::setw(3) << 100 << "% ("
                     << std::setw(width_count_) << processed_ << "/" << total_
                     << ") done\n";
                 finished_printed_ = true;
             }
         } else {  // Mode::Step
-            log_stream() << " [Progress] processed " << processed_ << " items (done)\n";
+            log_stream() << "  # all " << processed_ << " done\n";
             finished_printed_ = true;
         }
     }
@@ -105,7 +116,7 @@ private:
 
             if (percent >= 100.0 && !finished_printed_) {
                 log_stream()
-                    << " [Progress] " << std::setw(3) << 100 << "% ("
+                    << "  # " << std::setw(3) << 100 << "% ("
                     << std::setw(width_count_) << processed_ << "/" << total_
                     << ") done\n";
                 finished_printed_ = true;
@@ -114,7 +125,7 @@ private:
 
             if (!finished_printed_ && percent >= next_step_) {
                 log_stream()
-                    << " [Progress] " << std::setw(3) << static_cast<int>(percent) << "% ("
+                    << "  # " << std::setw(3) << static_cast<int>(percent) << "% ("
                     << std::setw(width_count_) << processed_ << "/" << total_
                     << ") done\n";
                 next_step_ += step_percent_;
@@ -122,7 +133,7 @@ private:
         } else {  // Mode::Step
             if (step_count_ == 0) return;
             if (processed_ >= next_count_ && !finished_printed_) {
-                log_stream() << " [Progress] processed " << processed_ << " items\n";
+                log_stream() << "  # " << processed_ << " done\n";
                 next_count_ += step_count_;
             }
         }
@@ -142,4 +153,5 @@ private:
     bool        finished_printed_{false};
     int         width_count_{1};
     std::string task_name_;        // Reserved, not used in logic
+    std::shared_ptr<std::mutex> mutex_{std::make_shared<std::mutex>()};
 };

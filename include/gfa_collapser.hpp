@@ -2,93 +2,204 @@
 #include <vector>
 #include <string>
 #include <cstdint>
+#include <unordered_set>
+#include <utility>
 
 #include "gfa_parser.hpp"
 #include "logger.hpp"
 #include "CIGAR.hpp"
-#include "gfa_deoverlapper.hpp"
+#include "gfa_augment.hpp"
 #include "gfa_bubble.hpp"
+#include "path_pair_split.hpp"
 #include "seg_replace.hpp"
 #include "progress_tracker.hpp"
 #include "options.hpp"
 
-#include "bindings/cpp/WFAligner.hpp"
 
-class GfaCollapser : public GfaDeoverlapper {
+class GfaPathCycleGuard;
+
+class GfaCollapser : public GfaAugmenter {
+
 public:
-    GfaCollapser(double min_jaccard, double min_new_frac, int min_eq, int max_prop_iters)
-    : GfaDeoverlapper(min_eq, max_prop_iters)
-    {
-        MIN_JACCARD_FOR_ALIGN_ = min_jaccard;
-        MIN_NEW_LEN_FRAC_ = min_new_frac;
-        set_forbid_overlap(true);
+    explicit GfaCollapser(CollapseOpts params)
+        : GfaAugmenter(params),
+          collapser_params_(std::move(params)),
+          mm_opt_{
+              /*k=*/collapser_params_.homo_k,
+              /*w=*/collapser_params_.homo_w,
+              /*seek_reverse=*/false,
+              /*seed=*/0x8a5cd789635d2dffULL
+          }
+    {}
+
+    /**
+     * @brief Merge linear chains in a de-overlap graph.
+     * 
+     *  Example:
+     *
+     *   Before: X -> A -> B -> C -> D -> Y
+     *    After: X -> (A-B-C-D) -> Y
+     *
+     * Overlap graphs are not supported. If any active arc has positive overlap, this step is skipped.
+    */
+    void merge_linear_chains();
+
+    void normalize_homopolymer_bubbles(
+        const std::vector<GfaBubble::Bubble>& bubbles,
+        uint32_t max_path_len
+    );
+
+    void disable_repeat_mask() {
+        collapser_params_.repeat_mask_min_len = 0;
+        collapser_params_.repeat_mask_max_period = 0;
+        collapser_params_.repeat_mask_max_mismatch = 0;
     }
 
     /**
-     * @brief Collapse linear unitigs in the GFA graph (no overlaps GFA as input).
-     * @date 2025-08-27
-     * @author Zezhen Du
-     *
-     * This function searches for all linear chains (unitigs) in the directed
-     * segment graph that satisfy:
-     *   - The head (first vertex) has exactly one outgoing non-deletion edge.
-     *   - The tail (last vertex) has exactly one incoming non-deletion edge.
-     *   - Every internal vertex has indegree = 1 and outdegree = 1.
-     *
-     * For each such chain:
-     *   1. Concatenate the oriented sequences of all nodes to form a new merged segment.
-     *   2. Redirect all external edges:
-     *        - In-edges of the chain head are rewired to the new segment.
-     *        - Out-edges of the chain tail are rewired from the new segment.
-     *   3. Delete all internal edges of the chain.
-     *   4. Delete all original segments in the chain.
+     * @brief Collapse homologous sequences within bubbles/paths into a single node.
+     * @date 2026-04-03
+     * @version 0.1.3
+     * 
+     * @param bubbles          list of bubbles detected in the graph
+     * @param homologous_paths list of homologous paths detected in the graph
+     * @param prefix           prefix for output files
      */
-    void collapse_unitigs();
-
-    /**
-     * @brief Collapse homologous sequences within bubbles into a single node (no overlaps GFA as input).
-     * @date 2025-11-17
-     * @author Zezhen Du
-     */
-    void collapse_bubbles(const std::vector<GfaBubble::Bubble>& bubbles, const std::vector<GfaBubble::ForkGroup>& forks, const std::string& prefix, const GfaBubble::GfaBubbleFinder& bubble_finder);
+    void collapse_homologous_seq(
+        const std::vector<GfaBubble::Bubble>& bubbles, 
+        const std::vector<GfaBubble::HomologousPath>& homologous_paths, 
+        const std::string& prefix
+    );
 
 protected:
 
-    float MIN_JACCARD_FOR_ALIGN_;    // Threshold: only when Jaccard >= 0.8, perform alignment
-    double MIN_NEW_LEN_FRAC_;        // --min-new-frac: submit align only if the unaligned fraction ≥ threshold
+    CollapseOpts collapser_params_;
+    const minimizerdna::Options mm_opt_;     // minimizer settings for the containment of two homologous paths (--min_cov)
+
+    static uint32_t aligned_length_(
+        uint32_t beg_a, uint32_t end_a,
+        uint32_t beg_b, uint32_t end_b
+    ) noexcept;
+
+    bool keep_homologous_alignment_(
+        uint32_t aligned_len,
+        uint64_t ref_len,
+        uint64_t qry_len
+    ) const noexcept;
+
+    void filter_short_homologous_alignments_(
+        std::vector<BubbleAlignment>& alignments,
+        uint64_t ref_len,
+        uint64_t qry_len
+    ) const;
 
 private:
-    /* -------------------------------------------- collapse unitigs -------------------------------------------- */
-    // Extend from start forward to get a linear chain; if successful, chain.size() >= 2
+    friend class GfaPathCycleGuard;
+
+    /* -------------------------------------------- merge_linear_chains -------------------------------------------- */
+    /**
+     * @brief Extend from a starting vertex to build a linear chain (unitig).
+     *
+     *   - each internal node has indegree = 1 and outdegree = 1
+     *   - extension stops when branching or dead-end is encountered, or where a P line ends
+     *
+     * @param start          starting vertex ID
+     * @param path_end       1 at each vertex where a P line ends: its last step, and its first step flipped
+     * @param chain          output vector of vertex IDs forming the chain
+     * @param edge_idx_seq   output indices of arcs used in the chain
+     *
+     * @return true if a valid chain (length >= 2) is found, false otherwise
+     */
     bool try_build_chain_(
-        uint32_t start,
-        std::vector<uint32_t>& chain,
+        Vertex start,
+        const std::vector<uint8_t>& path_end,
+        std::vector<Vertex>& chain,
         std::vector<size_t>& edge_idx_seq
     );
 
     /* -------------------------------------------- collapse bubbles -------------------------------------------- */
-    std::vector<std::pair<std::vector<uint32_t>, std::vector<uint32_t>>> split_paths_(const std::vector<uint32_t> &path1, const std::vector<uint32_t> &path2);
-    std::string vertex_name_(uint32_t vtx) const;
-    void build_concat_seq_(const std::vector<uint32_t>& path, std::string &seq, std::vector<uint32_t> &offsets);
-    std::pair<size_t,uint32_t> find_node_idx_(uint32_t pos, const std::vector<uint32_t> &offs) const;
-    std::vector<BubbleAlignment> split_cigar_(
-        const std::vector<uint32_t> &pathA,
-        const std::vector<uint32_t> &pathB,
-        const std::vector<uint32_t> &offsA,
-        const std::vector<uint32_t> &offsB,
-        const BubbleAlignment &big
-    );
     std::vector<BubbleAlignment> align_subpaths_(
-        const std::vector<uint32_t> &subA,
-        const std::vector<uint32_t> &subB
+        const std::vector<Vertex>& subA,
+        const std::vector<Vertex>& subB,
+        const path_pair_split::Span& spanA,
+        const path_pair_split::Span& spanB
     );
-    /**
-     * @brief Align bubble branches pairwise to find homologous regions for cutting.
-     * @date 2025-11-15
-     * @author Zezhen Du
-     */
-    void bubbles_align_(const std::vector<GfaBubble::Bubble>& bubbles, const std::vector<GfaBubble::ForkGroup>& forks, const GfaBubble::GfaBubbleFinder& bubble_finder);
-    
 
-    void expand_and_rewire_edges_(const SegReplace::Expander& ex);  // Expand and replace edges based on rule index (retain original logs and structure updates), and finally rebuild
+    std::vector<BubbleAlignment> align_paths_(
+        const std::vector<std::vector<Vertex>>& paths,
+        const std::vector<uint32_t>& clusters,
+        GfaBubble::Type path_type,
+        const bool skip_same_start,
+        path_pair_split::ComparedIndex& compared,
+        uint32_t idx = UINT32_MAX
+    );
+
+    struct AlignmentCandidate_ {
+        bool homologous{false};
+        size_t source_index{0};
+        GfaBubble::Type type{GfaBubble::Type::Normal};
+        bool skip_same_start{false};
+        uint32_t idx{UINT32_MAX};
+        uint64_t priority{0};
+        std::vector<NodeId> conflict_nodes;
+    };
+
+    std::vector<AlignmentCandidate_> build_alignment_candidates_(
+        const std::vector<GfaBubble::Bubble>& bubbles,
+        const std::vector<GfaBubble::HomologousPath>& homologous_paths
+    ) const;
+
+    std::vector<std::vector<size_t>> group_alignment_candidates_(
+        const std::vector<AlignmentCandidate_>& candidates
+    ) const;
+
+    std::vector<BubbleAlignment> align_candidate_group_(
+        const std::vector<size_t>& group,
+        const std::vector<AlignmentCandidate_>& candidates,
+        const std::vector<GfaBubble::Bubble>& bubbles,
+        const std::vector<GfaBubble::HomologousPath>& homologous_paths
+    );
+
+    void reset_collapse_cuts_();
+
+    // Align the paths of bubbles and homologous path sets to find the regions to cut
+    void homologous_align_(
+        const std::vector<GfaBubble::Bubble>& bubbles, 
+        const std::vector<GfaBubble::HomologousPath>& homologous_paths
+    );
 };
+
+/* ================================================================================================================
+ *                                         PATH CYCLE GUARD START
+ * ================================================================================================================ */
+class GfaPathCycleGuard {
+public:
+    explicit GfaPathCycleGuard(GfaCollapser& graph);
+
+    void filter_rules(const std::vector<GfaPath>& paths, SegReplace::Expander& expander) const;
+
+private:
+    struct ExpandedStep {
+        SegReplace::Seg interval{0};
+        SegReplace::Seg owner{0};
+        bool replaced{false};
+    };
+
+    struct PathScan {
+        std::vector<ExpandedStep> steps;
+        std::vector<SegReplace::Seg> bad_rules;
+    };
+
+    struct CycleIndex {
+        std::vector<uint32_t> component;
+        std::vector<uint8_t> cyclic;
+    };
+
+    GfaCollapser& graph_;
+
+    std::unordered_set<SegReplace::Seg, SegReplace::U128Hash, SegReplace::U128Eq> find_bad_rules_(const std::vector<const GfaPath*>& paths, const SegReplace::Expander& expander) const;
+    PathScan scan_path_(const GfaPath& path, const SegReplace::Expander& expander) const;
+    static CycleIndex find_cycles_(uint32_t node_count, const std::vector<uint64_t>& edges);
+};
+/* ================================================================================================================
+ *                                          PATH CYCLE GUARD END
+ * ================================================================================================================ */

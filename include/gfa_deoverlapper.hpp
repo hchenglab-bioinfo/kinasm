@@ -4,13 +4,14 @@
 #include <utility>
 #include <optional>
 
+#include "CommandOptions.hpp"
 #include "gfa_parser.hpp"
 #include "seg_replace.hpp"
 #include "logger.hpp"
 #include "seq_utils.hpp"
 #include "options.hpp"
 #include "gfa_name.hpp"
-#include "aligner.hpp"
+#include "CIGAR.hpp"
 
 // GfaDeoverlapper
 // ------------------------------------------------------------------
@@ -33,8 +34,11 @@
 //   deoverlapper.deoverlap();
 //   deoverlapper.write_to_GFA(FILE);
 
+class GfaDeoverlapExpandRewirer;
+
 class GfaDeoverlapper : public GfaGraph {
 public:
+    friend class GfaDeoverlapExpandRewirer;
 
     struct Cuts {
         std::vector<uint32_t> v;
@@ -43,27 +47,25 @@ public:
 
 public:
 
-    GfaDeoverlapper(int min_eq, int max_prop_iters) {
+    explicit GfaDeoverlapper(CollapseOpts params)
+        : params_(std::move(params)) {
         set_forbid_overlap(false);
-        MIN_EQ_FOR_CUT_ = min_eq;
-        MAX_PROPAGATION_ITERS_ = max_prop_iters;
     }
 
-    void set_opts(
-        const opt::ChainOpts&  chain, const opt::AnchorOpts& anchor,
-        const opt::ExtendOpts& extend, const opt::AlignOpts&  align, 
-        bool use_wfa
-    ) {
-        chainOpts_ = chain; anchorOpts_ = anchor; extendOpts_ = extend; alignOpts_ = align; use_wfa_ = use_wfa;
+    void set_opts(const opt::AlignmentOptions& options) {
+        alignment_options_ = options;
     }
 
     void deoverlap(const std::string& prefix);
 
 protected:  // data will be used in rulemap building
+    const CollapseOpts params_;
+
     /* -------------------------------------------- collapse bubbles -------------------------------------------- */
     struct MmWfaHit {
         uint32_t r_beg = 0, r_end = 0;     // alignment start/end on reference (0-based, end-exclusive)
         uint32_t q_beg = 0, q_end = 0;     // alignment start/end on query (0-based, end-exclusive, excluded soft-clip)
+        uint8_t mapq = 0;
         std::string cigar;
     };
     struct BubbleAlignment {
@@ -74,134 +76,104 @@ protected:  // data will be used in rulemap building
         std::uint32_t           end_a;    // alignment end on A (0-based, exclusive)
         std::uint32_t           beg_b;    // alignment start on B (0-based, inclusive), excluded soft-clip
         std::uint32_t           end_b;    // alignment end on B (0-based, exclusive), excluded soft-clip
-        uint32_t                v_a;      // [31:1]=segment id, [0]=rev, A vertex id
-        uint32_t                v_b;      // [31:1]=segment id, [0]=rev, B vertex id
+        Vertex                  v_a;      // A on the aligned strand
+        Vertex                  v_b;      // B on the aligned strand
         std::vector<CIGAR::COp> ops;      // alignment cigar (sega vs segb)
+        uint8_t                 mapq;     // mapping quality
+        int32_t                 idx = INT32_MAX;    // Index of this alignment in bubbles and homologous paths. Used for deduplication.
+        bool                    force_cuts = false; // preserve exact boundaries for externally supplied alignments (augment)
+        bool                    min_eq_checked = false; // retained match runs passed min_eq before graph-boundary splitting
+        bool                    direct_equal = false;   // complete compared sequences are identical; short exact replacement is safe
 
         BubbleAlignment() = default;
 
-        BubbleAlignment(std::string na, std::string nb, std::uint32_t ba, std::uint32_t ea, std::uint32_t bb, std::uint32_t eb, uint32_t va, uint32_t vb, std::vector<CIGAR::COp>&& o)
-            : name_a(std::move(na)), name_b(std::move(nb)), beg_a(ba), end_a(ea), beg_b(bb), end_b(eb), v_a(va), v_b(vb), ops(std::move(o)) {}
+        BubbleAlignment(std::string na, std::string nb, std::uint32_t ba, std::uint32_t ea, std::uint32_t bb, std::uint32_t eb, Vertex va, Vertex vb, uint8_t mq, std::vector<CIGAR::COp>&& o, int32_t i = UINT32_MAX)
+            : name_a(std::move(na)), name_b(std::move(nb)), beg_a(ba), end_a(ea), beg_b(bb), end_b(eb), v_a(va), v_b(vb), mapq(mq), ops(std::move(o)), idx(i) {}
     };
 
     std::vector<BubbleAlignment> bubble_aligns_;  // Pairwise alignments between bubble branches
 
     std::vector<Cuts> cuts_;  // Cutting points for each segment
     SegReplace::RuleMap rulemap_;  // Replacement rules for segments
+    std::vector<uint8_t> keep_unused_nodes_;  // Whether to keep segments that are not involved in any alignment-based replacement rule.
 
-    int   MIN_EQ_FOR_CUT_ ;          // Threshold: only when the length of '=' in CIGAR >= 100, a cut point is made / rulemap is established
-    int   MAX_PROPAGATION_ITERS_;    // Maximum number of propagation iterations
-    opt::ChainOpts  chainOpts_;
-    opt::AnchorOpts anchorOpts_;
-    opt::ExtendOpts extendOpts_;
-    opt::AlignOpts  alignOpts_;
-    bool            use_wfa_ = false;  // whether to use WFA for alignment (default: use minimap2)
+    opt::AlignmentOptions alignment_options_;
+
+
+// Used to prevent generating cycle in graph.
+protected:
+    struct PairRuleWin_ {
+        uint32_t a_sid = UINT32_MAX;
+        uint32_t a_beg = 0, a_end = 0;
+        bool     a_rev = false;
+
+        uint32_t b_sid = UINT32_MAX;
+        uint32_t b_beg = 0, b_end = 0;
+        bool     b_rev = false;
+
+        int64_t  delta = 0;
+    };
+
+    using PairRuleIndex_ = std::unordered_map<uint64_t, std::vector<PairRuleWin_>>;
+
 
 protected:
-    // offset -> index
-    static inline uint32_t find_index_by_offset(int32_t offset, const std::vector<int32_t>& offsets) {
-        auto it = std::lower_bound(offsets.begin(), offsets.end(), offset);
-        if (it != offsets.end() && *it == offset) {
-            return static_cast<uint32_t>(it - offsets.begin());
-        }
-        return UINT32_MAX;
-    }
+    /**
+     * @brief Decide which segment should be treated as the leaf between two segments.
+     *
+     * If @p by_name is false, the decision is based on segment IDs; otherwise, it is
+     * based on lexicographical order of segment names. If both segment IDs are equal,
+     * no decision is made.
+     *
+     * @param v_seg_id   Segment ID of v.
+     * @param w_seg_id   Segment ID of w.
+     * @param v_is_leaf  Output flag; set to true if v is chosen as the leaf.
+     * @param by_name    Whether to compare by segment name instead of ID.
+     *
+     * @return True if a decision was made, false if v and w refer to the same segment.
+     */
+    bool prefer_v_as_leaf_(uint32_t v_seg_id, uint32_t w_seg_id, bool& v_is_leaf, bool by_name=false) const;
 
-    inline uint64_t encode_edge_u64_(uint32_t v, uint32_t w) {
-        return (uint64_t(v) << 32) | w;
-    };
-    inline std::pair<uint32_t, uint32_t> decode_edge_u64_(uint64_t e) {
-        uint32_t v = (uint32_t)(e >> 32);
-        uint32_t w = (uint32_t)(e & 0xFFFFFFFF);
-        return {v, w};
-    };
+    /**
+     * @brief Merge new cut positions into an existing sorted cut list with deduplication.
+     *
+     * The input @p new_cuts may be unsorted or reversed; it will be normalized (sorted ascending
+     * and deduplicated) before merging. If all elements already exist in @p cuts, no modification
+     * is performed.
+     *
+     * @param cuts      Existing sorted and deduplicated cut vector (will be updated in-place).
+     * @param new_cuts  Candidate cut positions to merge.
+     *
+     * @return True if @p cuts was modified (i.e., at least one new cut was added), false otherwise.
+     */
+    bool merge_and_dedup_cuts_(std::vector<uint32_t>& cuts, const std::vector<uint32_t>& new_cuts);
 
-    static inline uint32_t clamp32_(int64_t x, uint32_t L) {
-        if (x < 0) return 0u;
-        if ((uint64_t)x > (uint64_t)L) return L;
-        return (uint32_t)x;
-    }
+    /**
+     * @brief Build hash sets of cut positions for all segments.
+     *
+     * The returned sets are used for fast cut existence lookup during rule generation.
+     *
+     * @return One unordered_set per segment, containing all cut positions on segments.
+     */
+    std::vector<std::unordered_set<uint32_t>> build_cut_sets_() const;
 
-    // Check if an expansion is an identity mapping
-    static inline bool is_identity_(const SegReplace::Expansion& e, SegReplace::Seg k) {
-        return e.size() == 1 && e[0] == k;
-    }
-
-    // touchable: same chr & same direction, and end-to-end
-    static inline bool touchable_(SegReplace::Seg a, SegReplace::Seg b) {
-        if (SegReplace::Interval::seg_id(a) != SegReplace::Interval::seg_id(b)) return false;
-        if (SegReplace::Interval::is_reverse(a) != SegReplace::Interval::is_reverse(b)) return false;
-        uint32_t ab = SegReplace::Interval::beg(a), ae = SegReplace::Interval::end(a);
-        uint32_t bb = SegReplace::Interval::beg(b), be = SegReplace::Interval::end(b);
-        return (ae == bb) || (be == ab);
-    }
-
-    // On segment v, take the overlap window [vb, ve) based on the direction
-    static inline std::pair<uint32_t,uint32_t> v_overlap_pos_(uint32_t Lseg, uint32_t OV, bool rev) {
-        if (!rev) return {Lseg - OV, Lseg};
-        else      return {0u, OV};
-    }
-
-    // On segment w, take the overlap window [wb, we) based on the direction
-    static inline std::pair<uint32_t,uint32_t> w_overlap_pos_(uint32_t Lseg, uint32_t OW, bool rev) {
-        if (!rev) return {0u, OW};
-        else      return {Lseg - OW, Lseg};
-    }
-
-    bool prefer_v_as_leaf_(uint32_t v_seg_id, uint32_t w_seg_id, bool& v_is_leaf, bool by_name=false) const {
-        if (v_seg_id == w_seg_id) return false;
-
-        if (!by_name) {
-            v_is_leaf = v_seg_id < w_seg_id;
-            return true;
-        }
-
-        // by name
-        if (v_seg_id >= nodes_.size() || w_seg_id >= nodes_.size()) {
-            error_stream() << "Invalid segment IDs provided: " 
-                   << v_seg_id << ", " << w_seg_id 
-                   << ". Segment ID exceeds current node list size (" 
-                   << nodes_.size() << ").\n";
-            std::exit(1);
-        }
-        const std::string& vn = nodes_[v_seg_id].name;
-        const std::string& wn = nodes_[w_seg_id].name;
-
-        v_is_leaf = vn < wn;
-    
-        return true;
-    }
-
-    bool merge_and_dedup_cuts_(std::vector<uint32_t>& cuts, const std::vector<uint32_t>& new_cuts) {
-        if (new_cuts.empty()) return false;
-
-        // Remember original information
-        const bool was_rev = cuts.size() < 2 ? false : cuts.front() > cuts.back();
-        const size_t old_sz = cuts.size();
-
-        // merge and dedup
-        cuts.insert(cuts.end(), new_cuts.begin(), new_cuts.end());
-        std::sort(cuts.begin(), cuts.end());
-        cuts.erase(std::unique(cuts.begin(), cuts.end()), cuts.end());
-
-        // Restore direction
-        if (was_rev) { std::reverse(cuts.begin(), cuts.end()); }
-
-        return cuts.size() != old_sz;
-    }
-
-    void emit_node_expansion_edges_(
-        const SegReplace::Expansion& node_expansion,
-        std::unordered_set<uint64_t>& seen_edges,
-        gfaName& namer,
-        const std::string& v_name,
-        const std::string& w_name,
-        bool v_is_rev,
-        bool w_is_rev,
-        std::optional<std::pair<uint32_t,uint32_t>> v_span = std::nullopt,
-        std::optional<std::pair<uint32_t,uint32_t>> w_span = std::nullopt
+    /**
+     * @brief Merge candidate cuts into an existing cut list using a hash set for deduplication.
+     *
+     * Only cuts not already present in @p cut_set are appended to the merge input. If no truly new
+     * cut exists, the function returns false.
+     *
+     * @param cuts            Sorted/deduplicated cut vector to update.
+     * @param cut_set         Hash set tracking existing cuts.
+     * @param candidate_cuts  Candidate cut positions to insert.
+     *
+     * @return True if new cuts were added to @p cuts, false otherwise.
+     */
+    bool merge_and_dedup_cuts_with_set_(
+        std::vector<uint32_t>& cuts,
+        std::unordered_set<uint32_t>& cut_set,
+        const std::vector<uint32_t>& candidate_cuts
     );
-
 
 protected:
     // Generate and filter the "forward and reverse inconsistent overlap" mapping, and mark the edges that need to be removed in arcs_
@@ -211,13 +183,23 @@ protected:
     void initialize_cuts_();
 
     // Align v-slice (reference) against w-slice (query) and pack as BubbleAlignment.
-    std::vector<MmWfaHit> filter_aligns_(std::vector<MmWfaHit> a);
-    std::vector<MmWfaHit> align_wfa_(
+    bool trim_small_overlap_(MmWfaHit& hit, const MmWfaHit& kept) const;
+    std::vector<MmWfaHit> filter_aligns_(std::vector<MmWfaHit> a, uint32_t ref_len, uint32_t qry_len) const;
+
+    std::vector<MmWfaHit> align_short_wfa_(
         const std::string& v_name,
         const std::string& w_name,
         const std::string& v_seq_slice,
         const std::string& w_seq_slice
     );
+
+    std::vector<MmWfaHit> align_short_mm2_(
+        const std::string& v_name,
+        const std::string& w_name,
+        const std::string& v_seq_slice,
+        const std::string& w_seq_slice
+    );
+
     std::vector<MmWfaHit> align_mm2_(
         const std::string& v_name,
         const std::string& w_name,
@@ -225,8 +207,8 @@ protected:
         const std::string& w_seq_slice
     );
     std::vector<BubbleAlignment> align_and_pack_(
-        uint32_t            v_vertex,           // packed vertex id for A
-        uint32_t            w_vertex,           // packed vertex id for B
+        Vertex              v_vertex,           // A on the aligned strand
+        Vertex              w_vertex,           // B on the aligned strand
         const std::string&  v_name,             // segment name of A
         const std::string&  w_name,             // segment name of B
         const std::string&  v_seq_slice,        // oriented slice sequence of A (already rev-comp if needed)
@@ -237,30 +219,64 @@ protected:
     // Align overlaps between edges
     void overlaps_align_();
 
-    // Deduplicate alignments (keep the longest among identical segment pairs)
-    void dedup_aligns_();
+    // Reject overlapping duplicate candidates while retaining disjoint intervals.
+    void dedup_aligns_(size_t begin = 0);
 
-    // Build cuts_ from alignments
-    void build_cuts_from_cigar_();
+    // Build alignment groups by connected segments. (2026-05-25, v0.1.3-r7)
+    std::vector<std::vector<size_t>> build_align_groups_() const;
 
-    // Propagate cut points (align mutual projections within the window by offset)
-    void propagate_cuts_();
+    // Build, propagate and prune cuts based on alignment results. (2026-05-25, v0.1.3-r7)
+    void normalize_all_cuts_();
+    bool match_can_collapse_(const BubbleAlignment& align, const CIGAR::COp& op) const;
+    bool add_cuts_from_one_alignment_(const BubbleAlignment& align);
+    void normalize_group_cuts_(const std::vector<size_t>& group);
+    uint64_t propagate_cuts_run_(const std::vector<size_t>& group);
+    uint64_t prune_cuts_run_(const std::vector<size_t>& group);
+    std::pair<uint64_t, uint64_t> build_propagate_prune_cuts_run_(const std::vector<size_t>& group);
+    void build_propagate_prune_cuts_(const std::vector<std::vector<size_t>>& groups);
 
-    // Print/verify expansion index (retain original log behavior)
-    static void rulemap_verify(const std::vector<GfaNode>& nodes, const SegReplace::RuleMap& idx);
+    // Build replacement rules rulemap
+    void build_rulemap_(const std::vector<std::vector<size_t>>& groups);
+    SegReplace::RuleMap build_rulemap_run_(
+        const std::vector<size_t>& align_ids,
+        std::vector<std::unordered_set<uint32_t>>& cut_sets
+    );
+    SegReplace::Expander build_SegReplace_();
 
-    // Build replacement rules rulemap (retain original logic and logs)
-    void build_rulemap_();
-    SegReplace::Expander build_SegReplace_(bool filter_abnormal = true);
+    NodeId materialized_segment_(SegReplace::Seg interval) const;
+    void rewrite_paths_(const SegReplace::Expander& expander);
 
-    // Expand and replace edges based on rule index (retain original logs and structure updates), and finally rebuild
+    // Print/verify expansion index
+    void rulemap_verify_(const SegReplace::RuleMap& idx) const;
+
+    /**
+     * @brief Expand segment intervals around each arc and rewire the graph with new edges.
+     * 
+     * Example:
+     *
+     *   Suppose overlap and de-overlap graph:
+     *
+     *       v ----overlap----> w
+     *
+     *   and the cuts split the segments into:
+     *
+     *       v: [left non-overlap]  [overlap pieces]
+     *       w:                     [overlap pieces]  [right non-overlap]
+     *
+     *   Expands the corresponding interval pieces and produces a single rewritten chain like:
+     *
+     *       [v_left_1] | [v_left_2] | [v_ov_1] | [v_ov_2] | [w_right_1] | [w_right_2]
+     *
+     * @param ex  the expander used to query replacement expansions for segment intervals
+     * 
+     */
     void expand_and_rewire_edges_(const SegReplace::Expander& ex);
 
     // Remove unused nodes
     void remove_unused_nodes_();
 
     // Print cut points (use after initialize_cuts_ and propagate_cuts_)
-    static void print_cuts(const std::vector<Cuts>& cuts);
+    static void print_cuts_(const std::vector<Cuts>& cuts);
 
     void build_rules_from_pair_windows_(
         SegReplace::RuleMap& rulemap,
@@ -272,28 +288,149 @@ protected:
         const std::vector<uint32_t>& new_cuts_leaf,
         const std::vector<int32_t>&  new_offsets_leaf,
         // leaf older cuts (in overlap region only)
-        const std::vector<uint32_t>& cut_in_overlap_leaf
+        const std::vector<uint32_t>& cut_in_overlap_leaf, 
+        PairRuleIndex_& index
     ) const;
 
-    // Convert an overlap window v->w and the cuts at both ends into rules and write them into the rulemap.
-    // This is essentially a functionalized version of your original large code block.
-    // Convention: the overlap of v/w is [vb,ve), [wb,we) (half-open interval), and cuts are already sorted and deduplicated (the function will still sort/unique as needed internally).
-    //
-    // Parameter description:
-    //   v_seg_id, w_seg_id : segment id
-    //   v_is_rev, w_is_rev : orientation
-    //   v_name, w_name     : segment name (for logging only)
-    //   vb,ve, wb,we       : overlap window on both ends of the edge in their respective sequences [beg,end)
-    //   v_cuts, w_cuts     : cut point vectors at both ends (will be read and new cut points may be appended during the process, but will not be sorted/unique at the end of this function)
-    //   rulemap            : rule table (output)
-    void record_rulemap(
+    /**
+     * @brief Convert an overlap window and the cuts at both ends into replacement rules and write them into the rulemap.
+     * 
+     * The overlap of v/w is [vb,ve), [wb,we) (half-open interval), and cuts are already sorted and deduplicated (the function will still sort/unique as needed internally).
+     * 
+     * @param v_seg_id    segment ID of v
+     * @param w_seg_id    segment ID of w
+     * @param v_is_rev    orientation of v
+     * @param w_is_rev    orientation of w
+     * @param v_name      segment name of v (for logging only)
+     * @param w_name      segment name of w (for logging only)
+     * @param vb, ve      overlap window on v in forward strand coordinates [vb, ve)
+     * @param wb, we      overlap window on w in forward strand coordinates [wb, we)
+     * @param rulemap     rule table to write the generated rules into (output)
+     * @param cut_sets    pre-built cut sets for quick lookup during rule generation
+     * 
+     */
+    void record_rulemap_(
         uint32_t v_seg_id, uint32_t w_seg_id,
         bool v_is_rev, bool w_is_rev,
         const std::string& v_name, const std::string& w_name,
         uint32_t vb, uint32_t ve, uint32_t wb, uint32_t we,
-        SegReplace::RuleMap& rulemap
+        SegReplace::RuleMap& rulemap, 
+        std::vector<std::unordered_set<uint32_t>>& cut_sets, 
+        PairRuleIndex_& index
     );
 
-    // Refine the "cross-boundary merging → re-expansion" within the chain
-    void refine_chain_(SegReplace::Expansion& chain, const SegReplace::Expander& ex) const;
+
+// Used to prevent generating cycle in graph.
+protected:
+    GfaDeoverlapper::PairRuleIndex_ build_pair_rule_index_(const SegReplace::RuleMap& rulemap) const;
+    void add_pair_rule_index_(PairRuleIndex_& index, SegReplace::Seg key, const std::vector<SegReplace::Seg>& value) const;
+
+    /**
+     * @brief Check if there is a conflicting pair rule in the existing rulemap for the current trunk and leaf segments. A conflicting pair rule is defined as follows:
+     *   - If exist_segs and leaf_segs already have an old relation in rulemap, but that relation is different from the current candidate mapping, skip the current mapping to avoid introducing conflicting replacement cycles.
+     * @date 2026-05-18
+     * @version 0.1.3-r2
+     * @note This check is necessary to prevent cycles from being introduced into the graph.
+     */
+    bool has_conflicting_pair_rule_(
+        PairRuleIndex_& index,
+        const std::vector<SegReplace::Seg>& exist_segs,
+        const std::vector<SegReplace::Seg>& leaf_segs
+    ) const;
 };
+
+
+/* ================================================================================================================
+ *                                         EXPAND REWIRER START
+ * ================================================================================================================ */
+class GfaDeoverlapExpandRewirer {
+public:
+    GfaDeoverlapExpandRewirer(GfaDeoverlapper& graph, const SegReplace::Expander& expander);
+
+    void run();
+
+private:
+    struct PieceQuery_ {
+        SegReplace::Seg original{};
+        SegReplace::Expansion query;
+        bool use_original{false};
+    };
+
+    struct Chain_ {
+        SegReplace::Expansion expansion;
+        std::vector<std::vector<uint32_t>> sample_ids;
+        std::vector<GfaAux> variant_tags;
+    };
+
+    GfaDeoverlapper& graph_;
+    const SegReplace::Expander& expander_;
+
+    std::vector<uint32_t> active_degree_;
+    std::vector<std::vector<uint32_t>> input_sample_ids_;
+    std::unordered_map<SegReplace::Seg, PieceQuery_, SegReplace::U128Hash, SegReplace::U128Eq> pieces_;
+    std::unordered_set<uint64_t> seen_edges_;
+
+    uint64_t new_node_count_{0};
+    uint64_t new_edge_count_{0};
+    uint64_t reverted_piece_count_{0};
+    gfaName namer_;
+
+private:
+    void build_active_degree_();
+    void build_piece_queries_();
+    void sanitize_local_replacements_();
+    void preserve_isolated_identity_nodes_();
+    void take_input_sample_ids_();
+    void emit_isolated_expanded_nodes_();
+    void rewire_existing_edges_();
+    void replace_graph_edges_();
+
+    bool trivial_segment_(uint32_t sid) const;
+    bool piece_query_has_repeat_(const SegReplace::Expansion& query) const;
+    SegReplace::Expansion safe_expansion_(SegReplace::Seg piece) const;
+    void sanitize_arc_repeats_(const GfaArc& arc);
+    void sanitize_piece_repeats_(const std::vector<SegReplace::Seg>& local_pieces);
+
+    std::vector<SegReplace::Seg> collect_all_pieces_(uint32_t sid, bool rev) const;
+    std::vector<SegReplace::Seg> collect_non_overlap_pieces_(
+        uint32_t sid,
+        bool rev,
+        uint32_t win_beg,
+        uint32_t win_end,
+        bool left_side
+    ) const;
+    std::vector<SegReplace::Seg> collect_overlap_pieces_(
+        uint32_t sid,
+        bool rev,
+        const std::vector<uint32_t>& cuts
+    ) const;
+    std::vector<uint32_t> collect_overlap_cuts_(uint32_t sid, uint32_t beg, uint32_t end) const;
+
+    Chain_ build_chain_(
+        const std::vector<SegReplace::Seg>& source,
+        const std::vector<uint32_t>& source_sample_ids,
+        const GfaAux& source_tags,
+        const std::vector<SegReplace::Seg>& overlap,
+        const std::vector<uint32_t>& overlap_sample_ids,
+        const GfaAux& overlap_tags,
+        const std::vector<SegReplace::Seg>& target,
+        const std::vector<uint32_t>& target_sample_ids,
+        const GfaAux& target_tags
+    ) const;
+    void append_piece_group_(
+        const std::vector<SegReplace::Seg>& pieces,
+        const std::vector<uint32_t>& sample_ids,
+        const GfaAux& variant_tags,
+        Chain_& chain
+    ) const;
+    bool revert_piece_(SegReplace::Seg piece);
+    bool mark_piece_original_(SegReplace::Seg piece);
+
+    std::vector<Vertex> materialize_chain_(const Chain_& chain);
+    NodeId materialize_segment_(SegReplace::Seg s, const std::vector<uint32_t>& sample_ids, const GfaAux& variant_tags);
+    void emit_chain_edges_(const Chain_& chain);
+    void emit_bridge_edge_(Vertex from, Vertex to);
+};
+/* ================================================================================================================
+ *                                         EXPAND REWIRER END
+ * ================================================================================================================ */
