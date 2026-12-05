@@ -12,12 +12,12 @@
 #include <htslib/bgzf.h>
 #include <htslib/kseq.h>
 
-#include "../include/logger.hpp"
-#include "../include/GZ_chunk_reader.hpp"
-#include "../include/coordmap.hpp"
-#include "../include/liftover.hpp"
-#include "../include/progress_tracker.hpp"
-#include "../include/ThreadPool.hpp"
+#include "logger.hpp"
+#include "GZ_chunk_reader.hpp"
+#include "coordmap.hpp"
+#include "liftover.hpp"
+#include "progress_tracker.hpp"
+#include "ThreadPool.hpp"
 
 KSEQ_INIT(BGZF*, bgzf_read)
 
@@ -855,7 +855,7 @@ void save_liftover_results(const std::string out_file, const std::vector<std::st
     if (!out_file.empty() && out_file != "-") {
         fout.open(out_file);
         if (!fout) {
-            error_stream() << out_file << ": No such file or directory";
+            error_stream() << out_file << ": No such file or directory\n";
             std::exit(1);
         }
         out = &fout;
@@ -863,6 +863,12 @@ void save_liftover_results(const std::string out_file, const std::vector<std::st
 
     for (const auto& s : blocks) {
         (*out) << s;
+    }
+    if (out == &fout) fout.close();
+    else out->flush();
+    if (!*out) {
+        error_stream() << (out == &fout ? out_file : "stdout") << ": write error\n";
+        std::exit(1);
     }
 }
 

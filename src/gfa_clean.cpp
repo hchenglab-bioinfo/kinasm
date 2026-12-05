@@ -1,7 +1,7 @@
-#include "../include/gfa_clean.hpp"
-#include "../include/logger.hpp"
-#include "../include/progress_tracker.hpp"
-#include "../include/save.hpp"
+#include "gfa_clean.hpp"
+#include "logger.hpp"
+#include "progress_tracker.hpp"
+#include "save.hpp"
 
 #include <algorithm>
 #include <sstream>

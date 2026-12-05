@@ -1,6 +1,6 @@
-#include "../include/gfa_bubble_logger.hpp"
+#include "gfa_bubble_logger.hpp"
 
-#include "../include/logger.hpp"
+#include "logger.hpp"
 
 
 namespace GfaBubble {

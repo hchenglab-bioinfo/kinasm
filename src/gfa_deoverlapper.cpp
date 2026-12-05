@@ -1,7 +1,7 @@
-#include "../include/gfa_deoverlapper.hpp"
-#include "../include/progress_tracker.hpp"
-#include "../include/seed_extend.hpp"
-#include "../include/ThreadPool.hpp"
+#include "gfa_deoverlapper.hpp"
+#include "progress_tracker.hpp"
+#include "seed_extend.hpp"
+#include "ThreadPool.hpp"
 #include "bindings/cpp/WFAligner.hpp"
 
 #include <set>

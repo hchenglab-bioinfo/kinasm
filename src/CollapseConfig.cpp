@@ -1,6 +1,6 @@
-#include "../include/CollapseConfig.hpp"
-#include "../include/gfa_name_check.hpp"
-#include "../include/logger.hpp"
+#include "CollapseConfig.hpp"
+#include "gfa_name_check.hpp"
+#include "logger.hpp"
 
 #include <cstdlib>
 #include <fstream>

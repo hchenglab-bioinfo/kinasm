@@ -1,7 +1,7 @@
-#include "../include/gfa_augment.hpp"
-#include "../include/kvcf.hpp"
-#include "../include/gfa_name.hpp"
-#include "../include/logger.hpp"
+#include "gfa_augment.hpp"
+#include "kvcf.hpp"
+#include "gfa_name.hpp"
+#include "logger.hpp"
 
 #include <algorithm>
 #include <cctype>

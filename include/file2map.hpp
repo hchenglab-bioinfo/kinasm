@@ -162,7 +162,7 @@ static inline void file_to_map_auto(const File2mapOpts& params) {
         std::exit(1);
     }
     
-    SAVE out(params.output_file == "-" ? "" : params.output_file, params.threads);
+    SAVE out(params.output_file, params.threads);
 
     std::vector<std::string> gfa_files;
     std::vector<std::string> paf_files;

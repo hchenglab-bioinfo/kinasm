@@ -1,4 +1,4 @@
-#include "../include/seg_replace.hpp"
+#include "seg_replace.hpp"
 
 #include <algorithm>
 #include <cstdlib>

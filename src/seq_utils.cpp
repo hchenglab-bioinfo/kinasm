@@ -1,4 +1,4 @@
-#include "../include/seq_utils.hpp"
+#include "seq_utils.hpp"
 #include <array>
 
 namespace seqUtils {

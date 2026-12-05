@@ -40,4 +40,4 @@ jobs:
 
       - name: Run (sanity)
         run: |
-          ./build/liftasm --help || true
+          ./build/kinasm --help

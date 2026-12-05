@@ -2,7 +2,7 @@
 #include "gfa_bubble.hpp"
 #include "gfa_gapfill_logger.hpp"
 
-#include "../include/ThreadPool.hpp"
+#include "ThreadPool.hpp"
 #include "OptionParser_helper.hpp"
 #include "logger.hpp"
 #include "progress_tracker.hpp"

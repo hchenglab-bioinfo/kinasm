@@ -1,4 +1,4 @@
-#include "../include/CIGAR.hpp"
+#include "CIGAR.hpp"
 
 #include <cctype>
 

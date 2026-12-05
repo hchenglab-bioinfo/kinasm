@@ -1,6 +1,6 @@
 # Options
 
-These are the options worth changing; `liftasm <command> -H` shows all of them. `-t` sets the threads of every command [4]; `collapse` can need about 5 GB of memory per thread.
+These are the pipeline options worth changing. Every command uses 4 threads by default; change this with `-t`.
 
 ## collapse
 
@@ -44,7 +44,7 @@ These are the options worth changing; `liftasm <command> -H` shows all of them. 
 `-a FILE`
 : co-assembly table with the columns `region`, `ctg1` and `ctg2`: each region's hap1 and hap2 `p_ctg` GFAs.
 
-Give `--min_contig` [1Mb], `--haploid_overlap` [0.5], `--haploid_dup` [0.999] and `--misplaced_overlap` [0.9] the values used in [msreads](#msreads).
+Give `--min_contig`, `--haploid_overlap`, `--haploid_dup` and `--misplaced_overlap` the values used in [msreads](#msreads).
 
 ## gapfill
 
@@ -74,7 +74,7 @@ Give `--min_contig` [1Mb], `--haploid_overlap` [0.5], `--haploid_dup` [0.999] an
 ### Gap options
 
 `--min_contig INT` [1Mb]
-: use contigs of at least INT bp for gaps, and move shorter primary ones to lowQ; give the value used in `msreads`.
+: use contigs of at least INT bp for gaps, and move shorter primary ones to lowQ.
 
 `--max_gap INT` [2Mb]
 : fill gaps of at most INT bp; `msfix` co-assemblies may bridge larger ones.
@@ -85,7 +85,7 @@ Give `--min_contig` [1Mb], `--haploid_overlap` [0.5], `--haploid_dup` [0.999] an
 ### Mutation options
 
 `--vcf_sample STR` [primary]
-: use the contigs of sample STR as the VCF reference; with `--trio` the default is the child, and with two or more children there is no VCF unless STR is given.
+: use the contigs of sample STR as the VCF reference; for `--trio`, see [Families](phasing.md#families-with-trio-binned-children).
 
 `--vcf_coord STR` [gapfill]
 : VCF positions after gap filling, or on the input contigs (`original`, not for the primary).
@@ -100,39 +100,3 @@ Give `--min_contig` [1Mb], `--haploid_overlap` [0.5], `--haploid_dup` [0.999] an
 
 `--haploid_ref FILE`
 : FASTA of the haploid chromosomes, see [Haploid chromosomes](phasing.md#haploid-chromosomes).
-
-## file2map
-
-`--min_ali_len INT` [50kb], `--min_mapq INT` [5]
-: use only PAF records of at least `--min_ali_len` bp with mapping quality at least `--min_mapq`.
-
-## mapq_boost
-
-`--mapq_low INT` [3]
-: only alignments with MAPQ at most INT get a new MAPQ.
-
-`--mapq_cap INT` [60]
-: cap the new MAPQ at INT.
-
-`--name_check`
-: stop with an error if the input is not sorted by read name.
-
-`-g FILE`, `-e STR ...`, `--rc`
-: for enzyme-cut data such as Hi-C, Pore-C or CiFi: the reference FASTA of the alignments, the restriction sites with the cut marked `^` (e.g. `G^AATTC`), and also their reverse complements.
-
-## liftover
-
-`-m FILE ...`
-: the `.map` files, in any order that connects.
-
-`--paf FILE`
-: also lift directly through this PAF, made with minimap2 `-c`.
-
-`--min_frac FLOAT` [0.9]
-: report a map hit only if it covers at least FLOAT of the interval.
-
-`--regex STR`
-: keep only hits whose contig name matches STR.
-
-`--check`, `-r FILE`
-: check the maps instead: lift windows of each sequence in the FASTA/FASTQ of the source and target contigs and compare the bases; no BED is needed, and the summary goes to the log.

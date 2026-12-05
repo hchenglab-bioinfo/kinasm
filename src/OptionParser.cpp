@@ -1,10 +1,10 @@
-#include "../include/OptionParser.hpp"
-#include "../include/OptionParser_helper.hpp"
-#include "../include/CollapseConfig.hpp"
-#include "../include/gfa_name_check.hpp"
-#include "../include/ProgramMetadata.hpp"
-#include "../include/logger.hpp"
-#include "../include/get_time.hpp"
+#include "OptionParser.hpp"
+#include "OptionParser_helper.hpp"
+#include "CollapseConfig.hpp"
+#include "gfa_name_check.hpp"
+#include "ProgramMetadata.hpp"
+#include "logger.hpp"
+#include "get_time.hpp"
 
 #include <getopt.h>
 #include <cerrno>
@@ -1001,7 +1001,9 @@ void help(std::ostream& out, char** argv, bool advanced) {
     out
         << "Usage: " << argv[0] << " <subcommand> [options]\n\n"
         << program::description << "\n"
-        << "Typical run: collapse -> msreads -> (co-assemble the listed reads) -> msfix -> gapfill\n\n"
+        << "Typical runs:\n"
+        << "  trio:    collapse -> gapfill --trio\n"
+        << "  samples: collapse -> msreads -> (co-assemble the listed reads) -> msfix -> gapfill\n\n"
         << "Version: " << program::version << "\n"
         << "Date:    " << program::build_date << "\n";
 
@@ -2318,6 +2320,7 @@ AppConfig main_gapfill(int argc, char** argv) {
 
             case 4001: {
                 read_name_list_(optarg, argc, argv, optind, cfg.gapfill.trio);
+                for (std::string& name : cfg.gapfill.trio) name = gfa_name_check::normalize_name(name);
                 break;
             }
             case 4002: {
@@ -2407,7 +2410,7 @@ AppConfig main_gapfill(int argc, char** argv) {
                 break;
             }
             case 8001: {
-                cfg.gapfill.vcf_sample = optarg;
+                cfg.gapfill.vcf_sample = gfa_name_check::normalize_name(optarg);
                 break;
             }
             case 8002: {
@@ -2583,7 +2586,7 @@ AppConfig main_file2map(int argc, char** argv) {
 void help_mapq_boost(std::ostream& out, char** argv, bool advanced) {
     HelpPrinter hp(out);
     static const char* kTail =
-        "    | liftasm mapq_boost -m merge.map \\\n"
+        "    | kinasm mapq_boost -m merge.map \\\n"
         "    | samtools view -b -q 10 -o out.boost.bam\n";
 
     out
@@ -3375,7 +3378,7 @@ void help_bubble(std::ostream& out, char** argv, bool advanced) {
     hp.section("Input/Output");
     hp.line("-g, --gfa", "FILE ...", "input GFA file(s)");
     hp.line("-n, --name", "STR ...", "sample name of each GFA, in the same order");
-    hp.note(" * default: the names inside a liftasm GFA, else the file name prefix");
+    hp.note(" * default: the names inside a kinasm GFA, else the file name prefix");
     hp.line("-p, --prefix", "STR", "output prefix [" + BubbleOpts().prefix + "]");
     hp.note(" * <prefix>.bubbles.{gfa,noseq.gfa}.gz");
 
@@ -3827,7 +3830,7 @@ void help_deoverlap(std::ostream& out, char** argv, bool advanced) {
     hp.section("Input/Output");
     hp.line("-g, --gfa", "FILE ...", "input GFA file(s)");
     hp.line("-n, --name", "STR ...", "sample name of each GFA, in the same order");
-    hp.note(" * default: the names inside a liftasm GFA, else the file name prefix");
+    hp.note(" * default: the names inside a kinasm GFA, else the file name prefix");
     hp.line("-p, --prefix", "STR", "output prefix [" + CollapseOpts().prefix + "]");
     hp.note(" * <prefix>.deoverlap.{gfa,noseq.gfa,map}.gz");
 
@@ -4527,7 +4530,7 @@ void help_split(std::ostream& out, char** argv) {
     hp.section("Input/Output");
     hp.line("-g, --gfa", "FILE ...", "input GFA file(s)");
     hp.line("-n, --name", "STR ...", "sample name of each GFA, in the same order");
-    hp.note(" * default: the names inside a liftasm GFA, else the file name prefix");
+    hp.note(" * default: the names inside a kinasm GFA, else the file name prefix");
     hp.line("-p, --prefix", "STR", "output prefix [" + SplitOpts().prefix + "]");
     hp.note(" * <prefix>.compN.{gfa,noseq.gfa}.gz");
 

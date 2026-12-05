@@ -1,6 +1,6 @@
-#include "../include/GZ_chunk_reader.hpp"
-#include "../include/logger.hpp"
-#include "../include/ThreadPool.hpp"
+#include "GZ_chunk_reader.hpp"
+#include "logger.hpp"
+#include "ThreadPool.hpp"
 
 #include <cstring>
 #include <htslib/bgzf.h>

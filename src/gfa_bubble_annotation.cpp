@@ -1,5 +1,5 @@
-#include "../include/gfa_bubble_annotation.hpp"
-#include "../include/gfa_ctg_collapser.hpp"
+#include "gfa_bubble_annotation.hpp"
+#include "gfa_ctg_collapser.hpp"
 
 #include <algorithm>
 #include <cctype>

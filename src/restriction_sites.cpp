@@ -1,7 +1,6 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdlib>
-#include <fstream>
 #include <future>
 #include <stdexcept>
 #include <utility>
@@ -9,10 +8,11 @@
 #include <htslib/bgzf.h>
 #include <htslib/kseq.h>
 
-#include "../include/restriction_sites.hpp"
-#include "../include/logger.hpp"
-#include "../include/ThreadPool.hpp"
-#include "../include/progress_tracker.hpp"
+#include "restriction_sites.hpp"
+#include "save.hpp"
+#include "logger.hpp"
+#include "ThreadPool.hpp"
+#include "progress_tracker.hpp"
 
 KSEQ_INIT(BGZF*, bgzf_read)
 
@@ -428,12 +428,7 @@ QueryPair Index::flanking(std::string_view chr, uint32_t beg, uint32_t end) cons
 }
 
 void Index::save_bed(const std::string& out_bed) const {
-    std::ofstream os(out_bed);
-    if (!os) {
-        error_stream() << out_bed << ": No such file or directory" << std::endl;
-        std::exit(1);
-    }
-
+    SAVE out(out_bed);
     for (const auto& chr : chrom_order_) {
         auto itc = chrom_cuts_.find(chr);
         auto its = chrom_sites_.find(chr);
@@ -441,11 +436,8 @@ void Index::save_bed(const std::string& out_bed) const {
 
         for (const auto& s : its->second) {
             const auto& ez = enzymes_.at(s.enzyme_id);
-            os << chr << '\t'
-                << s.pos << '\t'
-                << (s.pos + 1) << '\t'
-                << (ez.name.empty() ? ez.spec : ez.name) << '\t'
-                << s.strand << '\n';
+            out.save(chr + '\t' + std::to_string(s.pos) + '\t' + std::to_string(s.pos + 1) + '\t'
+                + (ez.name.empty() ? ez.spec : ez.name) + '\t' + s.strand + '\n');
         }
     }
 }

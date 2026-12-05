@@ -2,7 +2,7 @@
 #include "gfa_name.hpp"
 #include "gfa_name_check.hpp"
 
-#include "../include/ThreadPool.hpp"
+#include "ThreadPool.hpp"
 #include "GZ_chunk_reader.hpp"
 #include "logger.hpp"
 

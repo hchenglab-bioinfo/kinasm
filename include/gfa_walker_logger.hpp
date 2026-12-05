@@ -7,8 +7,8 @@
 #include <unordered_set>
 #include <vector>
 
-#include "../include/gfa_parser.hpp"
-#include "../include/logger.hpp"
+#include "gfa_parser.hpp"
+#include "logger.hpp"
 
 class GfaWalkerLogger {
 public:

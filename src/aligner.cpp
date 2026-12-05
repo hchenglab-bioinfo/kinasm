@@ -6,7 +6,7 @@
 #include <htslib/bgzf.h>
 #include <htslib/kseq.h>
 
-#include "../include/aligner.hpp"
+#include "aligner.hpp"
 
 KSEQ_INIT(BGZF*, bgzf_read)
 

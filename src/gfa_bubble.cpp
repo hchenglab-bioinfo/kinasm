@@ -1,8 +1,8 @@
-#include "../include/gfa_bubble.hpp"
-#include "../include/gfa_bubble_annotation.hpp"
-#include "../include/gfa_origin.hpp"
-#include "../include/progress_tracker.hpp"
-#include "../include/ThreadPool.hpp"
+#include "gfa_bubble.hpp"
+#include "gfa_bubble_annotation.hpp"
+#include "gfa_origin.hpp"
+#include "progress_tracker.hpp"
+#include "ThreadPool.hpp"
 
 #include <filesystem>
 #include <iomanip>
@@ -4376,7 +4376,7 @@ std::vector<MosaicSite> BubbleWriter::save_vcf(
 
     // ------------------------------------------------ VCF header ------------------------------------------------
     oss << "##fileformat=VCFv4.3\n";
-    oss << "##source=liftasm bubble\n";
+    oss << "##source=kinasm bubble\n";
     std::vector<uint32_t> contig_order(reference_index.size());
     std::iota(contig_order.begin(), contig_order.end(), 0);
     std::sort(contig_order.begin(), contig_order.end(), [&](uint32_t a, uint32_t b) { return reference_index.name(a) < reference_index.name(b); });

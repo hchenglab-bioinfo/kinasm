@@ -1,6 +1,21 @@
 # Changelog
 
-Main work of this branch (v0.1.3 to v0.2): `collapse` gains CTG mode, which collapses the hap1/hap2 contigs of every sample into one graph. `msreads` then extracts the reads of the low-confidence and gap regions, the user co-assembles them, `msfix` brings the co-assemblies into the graph, and `gapfill` fills the contig gaps.
+Main work of this branch (v0.1.3 to v0.2): `collapse` gains CTG mode, which collapses the hap1/hap2 contigs of every sample into one graph. `msreads` then lists the reads of the low-confidence and gap regions, the user co-assembles them, `msfix` brings the co-assemblies into the graph, and `gapfill` fills the contig gaps.
+
+## v0.2-r57 (renamed to kinasm and Bioconda) (2026-12-04)
+
+### Added
+
+- kinasm can be installed from Bioconda (`conda create -n kinasm -c conda-forge -c bioconda kinasm`), with Bash completion on `conda activate`.
+
+### Changed
+
+- The program is renamed kinasm: the executable, `completion/kinasm.bash` and the CMake options `KINASM_*`. Before, it was called liftasm.
+
+### Fixed
+
+- `gfa2fa` writes to stdout without `-o`. `gfa2fa` and `ressit` write gzip-compressed with `-o FILE.gz`, and `-o -` means stdout wherever `-o` names one output file. Before, both wrote plain text to `.gz` names, `gfa2fa` wrote nothing without `-o`, and some commands wrote a file named `-`.
+- A command stops with an error when it cannot write its results to a plain file or stdout, e.g. when the disk is full. Before, it could exit 0 with a truncated output.
 
 ## v0.2-r56 (thread start errors and htslib thread cap) (2026-11-29)
 
@@ -68,7 +83,7 @@ Main work of this branch (v0.1.3 to v0.2): `collapse` gains CTG mode, which coll
 
 ### Changed
 
-- The GFA, `.map`, PAF and VCF files that liftasm names are written gzip-compressed (BGZF, with the `-t` threads), e.g. `out.iter3.collapse.gfa.gz`, `out.<sample>.reads.map.gz` and `out.primary.hap1.gapfill.bubbles.vcf.gz`, and the next commands read them; a file named with `-o` is written as named.
+- The GFA, `.map`, PAF and VCF files that kinasm names are written gzip-compressed (BGZF, with the `-t` threads), e.g. `out.iter3.collapse.gfa.gz`, `out.<sample>.reads.map.gz` and `out.primary.hap1.gapfill.bubbles.vcf.gz`, and the next commands read them; a file named with `-o` is written as named.
 
 ### Fixed
 
@@ -129,8 +144,8 @@ Main work of this branch (v0.1.3 to v0.2): `collapse` gains CTG mode, which coll
 
 ### Added
 
-- `gapfill --haploid_xy INT` (default 1 Mb): in a sample whose contigs carry this much chrY, found with k-mers of T2T-CHM13v2.0 built into liftasm, a component whose contigs of at least `--min_contig` are all chrX, or all chrY, has its shorter haplotype moved into the longer at any overlap and deduplicated as with `--haploid_dup`, with chrX on primary hap1 and chrY on hap2. Before, it was moved only when its haplotypes overlapped by less than `--haploid_overlap`, so a second copy, e.g. a hifiasm duplicate, could stay in the primary.
-- `sexkmers` writes such a library of chrX-only and chrY-only k-mers from FASTA files, to build into liftasm instead.
+- `gapfill --haploid_xy INT` (default 1 Mb): in a sample whose contigs carry this much chrY, found with k-mers of T2T-CHM13v2.0 built into kinasm, a component whose contigs of at least `--min_contig` are all chrX, or all chrY, has its shorter haplotype moved into the longer at any overlap and deduplicated as with `--haploid_dup`, with chrX on primary hap1 and chrY on hap2. Before, it was moved only when its haplotypes overlapped by less than `--haploid_overlap`, so a second copy, e.g. a hifiasm duplicate, could stay in the primary.
+- `sexkmers` writes such a library of chrX-only and chrY-only k-mers from FASTA files, to build into kinasm instead.
 
 ### Fixed
 

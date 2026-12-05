@@ -1,4 +1,4 @@
-_liftasm_completion()
+_kinasm_completion()
 {
     local cur
     COMPREPLY=()
@@ -36,14 +36,14 @@ _liftasm_completion()
 }
 
 
-_liftasm_register_completion()
+_kinasm_register_completion()
 {
     local cmd
 
     while IFS= read -r cmd; do
-        [[ "$cmd" == liftasm* ]] || continue
-        complete -F _liftasm_completion "$cmd"
+        [[ "$cmd" == kinasm* ]] || continue
+        complete -F _kinasm_completion "$cmd"
     done < <(compgen -c | sort -u)
 }
 
-_liftasm_register_completion
+_kinasm_register_completion

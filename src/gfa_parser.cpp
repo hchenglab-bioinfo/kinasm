@@ -1,11 +1,11 @@
-#include "../include/gfa_parser.hpp"
-#include "../include/gfa_name_check.hpp"
-#include "../include/gfa_origin.hpp"
-#include "../include/GZ_chunk_reader.hpp"
-#include "../include/logger.hpp"
-#include "../include/save.hpp"
-#include "../include/seq_utils.hpp"
-#include "../include/ThreadPool.hpp"
+#include "gfa_parser.hpp"
+#include "gfa_name_check.hpp"
+#include "gfa_origin.hpp"
+#include "GZ_chunk_reader.hpp"
+#include "logger.hpp"
+#include "save.hpp"
+#include "seq_utils.hpp"
+#include "ThreadPool.hpp"
 
 #include <algorithm>
 #include <cstdlib>
@@ -57,21 +57,21 @@ void to_upper(std::string& seq) {
     for (char& c : seq) c = (c >= 'a' && c <= 'z') ? static_cast<char>(c - 32) : c;
 }
 
-// Whether a GFA file was written by liftasm (TS:Z:liftasm in its header)
-bool gfa_is_liftasm_output(const std::string& path) {
+// Whether a GFA file was written by kinasm (TS:Z:kinasm in its header)
+bool gfa_is_kinasm_output(const std::string& path) {
     GzChunkReader reader(path);
     std::string line;
     while (reader.readLine(line)) {
         if (line.empty()) continue;
         if (line[0] != 'H') break;
-        if (line.find("\tTS:Z:liftasm") != std::string::npos) return true;
+        if (line.find("\tTS:Z:kinasm") != std::string::npos) return true;
     }
     return false;
 }
 
-// Sample of a GFA file from its name; "" for a liftasm output, whose nodes carry SN tags already
+// Sample of a GFA file from its name; "" for a kinasm output, whose nodes carry SN tags already
 std::string gfa_sample_name_from_path(const std::string& path) {
-    if (gfa_is_liftasm_output(path)) return "";
+    if (gfa_is_kinasm_output(path)) return "";
 
     size_t p = path.find_last_of("/\\");
     std::string s = (p == std::string::npos) ? path : path.substr(p + 1);
@@ -1676,7 +1676,7 @@ bool GfaGraph::same_node_sample(NodeId a, NodeId b) const {
 
 // GFA header lines: version, program, command line, then a comment for each tag the file uses
 std::string gfa_header(const std::string& command_line, std::initializer_list<GfaTagNote> tags) {
-    std::string header = "H\tVN:Z:1.0\nH\tTS:Z:liftasm\n";
+    std::string header = "H\tVN:Z:1.0\nH\tTS:Z:kinasm\n";
     if (!command_line.empty()) {
         std::string command = command_line;
         std::replace_if(command.begin(), command.end(), [](char c) { return c == '\t' || c == '\n' || c == '\r'; }, ' ');

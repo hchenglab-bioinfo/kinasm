@@ -1,4 +1,4 @@
-#include "../include/gfa_parser_AUX.hpp"
+#include "gfa_parser_AUX.hpp"
 
 #include <sstream>
 

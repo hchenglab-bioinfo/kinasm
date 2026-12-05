@@ -1,11 +1,7 @@
-#include "../include/gfa_gfa2fa.hpp"
-#include "../include/gfa_walker.hpp"
-#include "../include/save.hpp"
-#include <fstream>
+#include "gfa_gfa2fa.hpp"
+#include "gfa_walker.hpp"
+#include "save.hpp"
 #include <algorithm>
-#include <sstream>
-
-/* ---------- static / private helpers ---------- */
 
 uint32_t Gfa2fa::real_len_of_(const GfaNode& n) {
     if (n.sequence.empty() || n.sequence == "*") return 0u;
@@ -14,23 +10,25 @@ uint32_t Gfa2fa::real_len_of_(const GfaNode& n) {
 }
 
 void Gfa2fa::write_fasta_record_(
-    std::ostream& out,
+    SAVE& out,
     const std::string& name,
     const std::string& seq,
     uint32_t wrap_width
 ) {
-    out << '>' << name << '\n';
-    if (wrap_width == 0) { out << seq << '\n'; return; }
+    out.save('>' + name + '\n');
+    if (wrap_width == 0) {
+        out.save(seq);
+        out.save("\n");
+        return;
+    }
     for (size_t i = 0; i < seq.size(); i += wrap_width) {
-        const size_t take = std::min<size_t>(wrap_width, seq.size() - i);
-        out.write(seq.data() + i, take);
-        out.put('\n');
+        out.save(std::string_view(seq).substr(i, wrap_width));
+        out.save("\n");
     }
 }
 
-/* ---------- public I/O ---------- */
-
-void Gfa2fa::dump_to_stream(std::ostream& out) const {
+void Gfa2fa::dump_to_file(const std::string& fasta_path) const {
+    SAVE out(fasta_path, threads());
     const uint32_t N = static_cast<uint32_t>(node_count());
     const GfaWalker walker(*this);
     for (uint32_t i = 0; i < N; ++i) {
@@ -61,12 +59,4 @@ void Gfa2fa::dump_to_stream(std::ostream& out) const {
 
         write_fasta_record_(out, nd.name, all, static_cast<uint32_t>(params_.wrap_width));
     }
-}
-
-bool Gfa2fa::dump_to_file(const std::string& fasta_path) const {
-    std::ofstream ofs(fasta_path, std::ios::out | std::ios::binary);
-    if (!ofs) return false;
-    dump_to_stream(ofs);
-    ofs.flush();
-    return static_cast<bool>(ofs);
 }

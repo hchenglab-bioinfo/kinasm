@@ -1,9 +1,9 @@
-#include "../include/gfa_collapser.hpp"
-#include "../include/gfa_name.hpp"
-#include "../include/aligner.hpp"
-#include "../include/minimizer_dna.hpp"
-#include "../include/ThreadPool.hpp"
-#include "../include/progress_tracker.hpp"
+#include "gfa_collapser.hpp"
+#include "gfa_name.hpp"
+#include "aligner.hpp"
+#include "minimizer_dna.hpp"
+#include "ThreadPool.hpp"
+#include "progress_tracker.hpp"
 
 #include <algorithm>
 #include <limits>

@@ -1,10 +1,10 @@
-#include "../include/MapqBoost.hpp"
-#include "../include/ThreadPool.hpp"
-#include "../include/coordmap.hpp"
-#include "../include/restriction_sites.hpp"
-#include "../include/CIGAR.hpp"
-#include "../include/progress_tracker.hpp"
-#include "../include/logger.hpp"
+#include "MapqBoost.hpp"
+#include "ThreadPool.hpp"
+#include "coordmap.hpp"
+#include "restriction_sites.hpp"
+#include "CIGAR.hpp"
+#include "progress_tracker.hpp"
+#include "logger.hpp"
 
 #include <htslib/sam.h>
 #include <htslib/hts.h>

@@ -1,6 +1,6 @@
 #include "gfa_gapfill.hpp"
 #include "gfa_gapfill_logger.hpp"
-#include "../include/ThreadPool.hpp"
+#include "ThreadPool.hpp"
 #include "logger.hpp"
 #include "progress_tracker.hpp"
 

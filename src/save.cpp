@@ -1,6 +1,6 @@
-#include "../include/save.hpp"
-#include "../include/logger.hpp"
-#include "../include/ThreadPool.hpp"
+#include "save.hpp"
+#include "logger.hpp"
+#include "ThreadPool.hpp"
 
 #include <htslib/bgzf.h>
 
@@ -8,7 +8,7 @@
 /*                       constructor                         */
 /*------------------------------------------------------------*/
 SAVE::SAVE(const std::string& outFileName, uint32_t threads)
-    : outputFileName_(outFileName) {
+    : outputFileName_(outFileName == "-" ? std::string() : outFileName) {
     if (outputFileName_.ends_with(".gz")) {
         bgzfO_ = bgzf_open(outputFileName_.c_str(), "w");
         if (!bgzfO_) {
@@ -32,36 +32,55 @@ SAVE::SAVE(const std::string& outFileName, uint32_t threads)
 /*------------------------------------------------------------*/
 SAVE::~SAVE() {
     flush();
-    if (bgzfO_ && bgzf_close(bgzfO_) < 0) {
-        error_stream() << outputFileName_ << ": write error\n";
+    bool failed = false;
+    if (bgzfO_) {
+        failed = bgzf_close(bgzfO_) < 0;
+    } else if (!outputFileName_.empty()) {
+        fpO.close();
+        failed = !fpO;
+    } else {
+        failed = !output_stream().flush();
+    }
+    if (failed) {
+        error_stream() << (outputFileName_.empty() ? "stdout" : outputFileName_) << ": write error\n";
         std::exit(1);
     }
 }
 
 /*------------------------------------------------------------*/
-/*                          flush                             */
+/*                       write, flush                         */
 /*------------------------------------------------------------*/
+void SAVE::write_(std::string_view txt) {
+    bool failed = false;
+    if (bgzfO_) {
+        failed = bgzf_write(bgzfO_, txt.data(), txt.size()) < 0;
+    } else if (!outputFileName_.empty()) {
+        failed = !fpO.write(txt.data(), static_cast<std::streamsize>(txt.size()));
+    } else {
+        failed = !output_stream().write(txt.data(), static_cast<std::streamsize>(txt.size()));
+    }
+    if (failed) {
+        error_stream() << (outputFileName_.empty() ? "stdout" : outputFileName_) << ": write error\n";
+        std::exit(1);
+    }
+}
+
 void SAVE::flush() {
     if (buffer_.empty()) return;
-
-    if (bgzfO_) {
-        if (bgzf_write(bgzfO_, buffer_.data(), buffer_.size()) < 0) {
-            error_stream() << outputFileName_ << ": write error\n";
-            std::exit(1);
-        }
-    } else if (!outputFileName_.empty()) {
-        fpO.write(buffer_.data(), static_cast<std::streamsize>(buffer_.size()));
-    } else {
-        output_stream().write(buffer_.data(), static_cast<std::streamsize>(buffer_.size()));
-    }
+    write_(buffer_);
     buffer_.clear();
 }
 
 /*------------------------------------------------------------*/
 /*                           save                             */
 /*------------------------------------------------------------*/
-int SAVE::save(const std::string& outTxt) {
+int SAVE::save(std::string_view outTxt) {
     if (outTxt.empty()) return 0;
+    if (outTxt.size() >= cache_size_) {
+        flush();
+        write_(outTxt);
+        return 0;
+    }
 
     buffer_.append(outTxt);
 

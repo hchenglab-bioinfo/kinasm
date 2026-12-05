@@ -1,4 +1,4 @@
-#include "../include/seed_extend_scores.hpp"
+#include "seed_extend_scores.hpp"
 
 #include <cmath>
 #include <algorithm>

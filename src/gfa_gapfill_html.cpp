@@ -41,7 +41,7 @@ std::string json_string(const std::string& value) {
 // Page styles and layout; the script fills it from N (contigs) and E (joins)
 constexpr const char* PAGE_HEAD = R"HTML(<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>liftasm gapfill report</title>
+<title>kinasm gapfill report</title>
 <style>
 :root{--ink:#1b1f24;--ink2:#59636e;--ink3:#6e7781;--rule:#e3e6ea;--panel:#f6f7f9;--accent:#009e73}
 *{box-sizing:border-box}

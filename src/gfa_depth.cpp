@@ -1,12 +1,12 @@
 #include <cassert>
 #include <iostream>
 
-#include "../include/progress_tracker.hpp"
-#include "../include/logger.hpp"
-#include "../include/gfa_depth.hpp"
-#include "../include/ThreadPool.hpp"
-#include "../include/save.hpp"
-#include "../include/options.hpp"
+#include "progress_tracker.hpp"
+#include "logger.hpp"
+#include "gfa_depth.hpp"
+#include "ThreadPool.hpp"
+#include "save.hpp"
+#include "options.hpp"
 
 
 void GfaDepth::build_segment_offsets_(
@@ -107,7 +107,7 @@ void GfaDepth::write_kmer_depth_bed_(
     std::string line; line.reserve(1 * 1024 * 1024);
 
     // Header: average depth section
-    saver.save("## liftasm depth (from k-mer)\n");
+    saver.save("## kinasm depth (from k-mer)\n");
     saver.save("## Segment\tLength\tAvgDepth\n");
     for (size_t s = 0; s < nodes_.size(); ++s) {
         line.clear();
@@ -319,7 +319,7 @@ void GfaDepth::write_gaf_depth_bed_(
     std::string line; line.reserve(256);
 
     // header like k-mer version
-    saver.save("## liftasm depth (from GAF)\n");
+    saver.save("## kinasm depth (from GAF)\n");
     saver.save("## Segment\tLength\tAvgDepth\n");
 
     // average depth per segment
@@ -431,7 +431,7 @@ void GfaDepth::write_A_depth_bed_(
     SAVE saver(out_file);
     std::string line; line.reserve(256);
 
-    saver.save("## liftasm depth (from GFA A-lines)\n");
+    saver.save("## kinasm depth (from GFA A-lines)\n");
     saver.save("## Segment\tLength\tAvgDepth\n");
 
     // average depth per segment

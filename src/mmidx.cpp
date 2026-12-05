@@ -1,7 +1,7 @@
-#include "../include/mmidx.hpp"
-#include "../include/gfa_walker.hpp"
-#include "../include/ThreadPool.hpp"
-#include "../include/progress_tracker.hpp"
+#include "mmidx.hpp"
+#include "gfa_walker.hpp"
+#include "ThreadPool.hpp"
+#include "progress_tracker.hpp"
 
 #include <algorithm>
 #include <array>

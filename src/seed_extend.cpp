@@ -1,4 +1,4 @@
-#include "../include/seed_extend.hpp"
+#include "seed_extend.hpp"
 
 #include <algorithm>
 #include <cassert>

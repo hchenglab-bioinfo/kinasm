@@ -1,9 +1,9 @@
-#include "../include/gfa_gapfill_mosaic.hpp"
-#include "../include/gfa_origin.hpp"
+#include "gfa_gapfill_mosaic.hpp"
+#include "gfa_origin.hpp"
 
-#include "../include/gfa_parser_AUX.hpp"
-#include "../include/logger.hpp"
-#include "../include/save.hpp"
+#include "gfa_parser_AUX.hpp"
+#include "logger.hpp"
+#include "save.hpp"
 
 #include <algorithm>
 #include <sstream>

@@ -1,5 +1,5 @@
-#include "../include/gfa_walker.hpp"
-#include "../include/gfa_walker_logger.hpp"
+#include "gfa_walker.hpp"
+#include "gfa_walker_logger.hpp"
 
 #include <algorithm>
 #include <cctype>

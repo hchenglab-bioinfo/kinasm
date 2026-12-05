@@ -1,4 +1,4 @@
-project = "liftasm"
+project = "kinasm"
 copyright = "2026, Zezhen Du"
 
 extensions = ["myst_parser"]

@@ -1,7 +1,7 @@
-#include "../include/gfa_seq.hpp"
-#include "../include/gfa_walker.hpp"
-#include "../include/save.hpp"
-#include "../include/logger.hpp"
+#include "gfa_seq.hpp"
+#include "gfa_walker.hpp"
+#include "save.hpp"
+#include "logger.hpp"
 #include <fstream>
 #include <sstream>
 #include <stdexcept>

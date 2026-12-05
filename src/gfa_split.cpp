@@ -1,10 +1,10 @@
-#include "../include/gfa_split.hpp"
+#include "gfa_split.hpp"
 
 #include <algorithm>
 #include <vector>
 
-#include "../include/logger.hpp"
-#include "../include/save.hpp"
+#include "logger.hpp"
+#include "save.hpp"
 
 // One GFA (and its noseq copy) per connected component: the lines of every component are gathered in one pass
 uint32_t GfaSplitter::split_by_components(

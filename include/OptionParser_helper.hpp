@@ -1,6 +1,7 @@
 #pragma once
 
 #include "logger.hpp"
+#include "gfa_name_check.hpp"
 
 #include <algorithm>
 #include <cerrno>
@@ -243,6 +244,7 @@ static inline void read_name_list_(const char* arg, int argc, char** argv, int& 
 // Add the samples of a list option to samples, sorted, each sample once
 static inline void parse_sample_list_(const char* arg, int argc, char** argv, int& optind, std::vector<std::string>& samples) {
     read_name_list_(arg, argc, argv, optind, samples);
+    for (std::string& sample : samples) sample = gfa_name_check::normalize_name(sample);
     std::sort(samples.begin(), samples.end());
     samples.erase(std::unique(samples.begin(), samples.end()), samples.end());
 }

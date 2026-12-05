@@ -1,6 +1,6 @@
-#include "../include/gfa_walker_logger.hpp"
+#include "gfa_walker_logger.hpp"
 
-#include "../include/logger.hpp"
+#include "logger.hpp"
 
 
 GfaWalkerLogger::GfaWalkerLogger(const GfaGraph& graph, bool enabled)

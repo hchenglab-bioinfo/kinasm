@@ -13,7 +13,7 @@
 
 #include "CommandOptions.hpp"
 #include "gfa_parser.hpp"
-#include "../include/kgaf.hpp"
+#include "kgaf.hpp"
 #include "mmidx.hpp"
 
 

@@ -1,13 +1,13 @@
-#include "../include/gfa_ctg_collapser.hpp"
-#include "../include/gfa_origin.hpp"
+#include "gfa_ctg_collapser.hpp"
+#include "gfa_origin.hpp"
 
-#include "../include/GZ_chunk_reader.hpp"
-#include "../include/OptionParser_helper.hpp"
-#include "../include/ThreadPool.hpp"
-#include "../include/gfa_name_check.hpp"
-#include "../include/logger.hpp"
-#include "../include/progress_tracker.hpp"
-#include "../include/save.hpp"
+#include "GZ_chunk_reader.hpp"
+#include "OptionParser_helper.hpp"
+#include "ThreadPool.hpp"
+#include "gfa_name_check.hpp"
+#include "logger.hpp"
+#include "progress_tracker.hpp"
+#include "save.hpp"
 
 #include <algorithm>
 #include <cctype>
