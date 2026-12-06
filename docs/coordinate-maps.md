@@ -31,7 +31,7 @@ kinasm file2map -i aln.paf -o aln.map
 
 ```{include} ../README.md
 :start-after: "### Move BED intervals with `liftover`"
-:end-before: "## Help and documentation"
+:end-before: "## Documentation"
 ```
 
 `-m FILE ...`

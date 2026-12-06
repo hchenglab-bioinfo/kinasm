@@ -10,7 +10,9 @@ List the child NA12877, its father NA12889 and its mother NA12890 in `family.tsv
 # 1. merge the family's graphs
 kinasm collapse -t 16 -i family.tsv --repeat_mask 0,0,0
 # 2. fill the gaps and write the child's variants on its hifiasm contigs
-kinasm gapfill -t 16 -g out.iter3.collapse.gfa.gz --trio NA12889,NA12890 --full_phase NA12877 --vcf_coord original
+kinasm gapfill -t 16 -g out.iter3.collapse.gfa.gz \
+    --trio NA12889,NA12890 --full_phase NA12877 \
+    --vcf_coord original
 # 3. filter out.NA12877.hap1.bubbles.vcf.gz and hap2 with denovocall
 ```
 
@@ -36,8 +38,10 @@ kinasm gapfill -t 16 -g out.msfix.gfa.gz
 
 ## Installation
 
+From Bioconda (beta):
+
 ```{include} ../README.md
-:start-after: "### Bioconda"
+:start-after: "### Bioconda (beta)"
 :end-before: "## Quick start: a family trio"
 ```
 
