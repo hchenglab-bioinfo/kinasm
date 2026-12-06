@@ -42,7 +42,7 @@ fi
 unset _kinasm_completion_file
 ```
 
-### Bioconda
+### Bioconda (beta)
 
 ```bash
 conda create -n kinasm -c conda-forge -c bioconda kinasm
@@ -73,7 +73,9 @@ kinasm collapse -t 16 -i family.tsv --repeat_mask 0,0,0
 ### 2. Find the child's variants
 
 ```bash
-kinasm gapfill -t 16 -g out.iter3.collapse.gfa.gz --trio NA12889,NA12890 --full_phase NA12877 --vcf_coord original
+kinasm gapfill -t 16 -g out.iter3.collapse.gfa.gz \
+    --trio NA12889,NA12890 --full_phase NA12877 \
+    --vcf_coord original
 ```
 
 `--trio` takes the father and then the mother, and `--full_phase` the child, with the names from the table. Each child haplotype takes gap sequence only from the parent it came from. The child's variants are in `out.NA12877.hap1.bubbles.vcf.gz` and `hap2`, on its own hifiasm contigs (`--vcf_coord original`). `gapfill` also writes each person's gap-filled haplotypes, `out.<sample>.hap1.gapfill.gfa.gz` and `hap2`, but no `out.primary.*` files. With two or more children, give `--vcf_sample` the child to check; otherwise no VCF is written.
@@ -90,7 +92,7 @@ conda activate denovocall
 denovocall -h
 ```
 
-or from Bioconda:
+or from Bioconda (beta):
 
 ```bash
 conda create -n denovocall -c conda-forge -c bioconda denovocall
@@ -195,7 +197,8 @@ When reads are aligned to a diploid genome (hap1 + hap2), reads from sequence th
 minimap2 -t 8 --eqx -cx asm5 --secondary=no hap1.fa hap2.fa -o hap1_hap2.paf
 kinasm file2map -i hap1_hap2.paf -o hap1_hap2.map
 samtools sort -n -@ 8 -o reads.namesort.bam reads.bam
-kinasm mapq_boost -t 8 --name_check -m hap1_hap2.map -i reads.namesort.bam -o reads.boosted.bam
+kinasm mapq_boost -t 8 --name_check -m hap1_hap2.map \
+    -i reads.namesort.bam -o reads.boosted.bam
 ```
 
 Only alignments with MAPQ at most 3 get a new MAPQ, at most 60 (`--mapq_low`, `--mapq_cap`).
@@ -210,7 +213,7 @@ kinasm liftover -t 8 -m out.*.collapse.map.gz -b regions.bed -o regions.lifted.b
 
 ## Documentation
 
-The [kinasm documentation](https://kinasm.readthedocs.io) explains each command and the options worth changing.
+See the [documentation](https://kinasm.readthedocs.io) for details.
 
 ## License
 
