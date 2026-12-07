@@ -11,8 +11,7 @@ List the child NA12877, its father NA12889 and its mother NA12890 in `family.tsv
 kinasm collapse -t 16 -i family.tsv --repeat_mask 0,0,0
 # 2. fill the gaps and write the child's variants on its hifiasm contigs
 kinasm gapfill -t 16 -g out.iter3.collapse.gfa.gz \
-    --trio NA12889,NA12890 --full_phase NA12877 \
-    --vcf_coord original
+    --trio NA12889,NA12890 --full_phase NA12877 --vcf_coord original
 # 3. filter out.NA12877.hap1.bubbles.vcf.gz and hap2 with denovocall
 ```
 
@@ -31,7 +30,7 @@ kinasm msreads -t 16 -g out.iter3.collapse.gfa.gz -i samples.ctg.tsv -m out.*.ma
 # 4. add the co-assemblies to the graph
 kinasm msfix -t 16 -g out.iter3.collapse.gfa.gz -r out.msreads.regions.tsv -a coasm.tsv
 # 5. fill the gaps and write the final haplotypes
-kinasm gapfill -t 16 -g out.msfix.gfa.gz
+kinasm gapfill -t 16 -g out.msfix.gfa.gz --haploid_ref chm13v2.0.chrXY.fa
 ```
 
 [Several tissues](pipeline.md) has the full example, with a script for [step 3](pipeline.md#3-co-assemble-each-region). [Output files](outputs.md) lists what each step writes.

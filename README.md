@@ -74,8 +74,7 @@ kinasm collapse -t 16 -i family.tsv --repeat_mask 0,0,0
 
 ```bash
 kinasm gapfill -t 16 -g out.iter3.collapse.gfa.gz \
-    --trio NA12889,NA12890 --full_phase NA12877 \
-    --vcf_coord original
+    --trio NA12889,NA12890 --full_phase NA12877 --vcf_coord original
 ```
 
 `--trio` takes the father and then the mother, and `--full_phase` the child, with the names from the table. Each child haplotype takes gap sequence only from the parent it came from. The child's variants are in `out.NA12877.hap1.bubbles.vcf.gz` and `hap2`, on its own hifiasm contigs (`--vcf_coord original`). `gapfill` also writes each person's gap-filled haplotypes, `out.<sample>.hap1.gapfill.gfa.gz` and `hap2`, but no `out.primary.*` files. With two or more children, give `--vcf_sample` the child to check; otherwise no VCF is written.
@@ -90,13 +89,6 @@ cd denovocall
 conda env create -f environment.yml
 conda activate denovocall
 denovocall -h
-```
-
-or from Bioconda (beta):
-
-```bash
-conda create -n denovocall -c conda-forge -c bioconda denovocall
-conda activate denovocall
 ```
 
 Then run it where you ran `gapfill`, with the child's two VCFs, a reference genome, and for each person the HiFi reads and the hap1 and hap2 contigs given to `collapse`, as FASTA:
@@ -167,7 +159,7 @@ kinasm msfix -t 16 -g out.iter3.collapse.gfa.gz -r out.msreads.regions.tsv -a co
 ### 5. Fill the gaps
 
 ```bash
-kinasm gapfill -t 16 -g out.msfix.gfa.gz
+kinasm gapfill -t 16 -g out.msfix.gfa.gz --haploid_ref chm13v2.0.chrXY.fa
 ```
 
 The main outputs:

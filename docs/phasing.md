@@ -24,5 +24,5 @@ A gap then takes a copy of another `--part_phase` sample's contig, and joined co
 `--haploid_ref` takes a FASTA of the haploid chromosomes with their PARs, one unmasked record each, e.g. chrX then chrY of T2T-CHM13v2.0. In a sample carrying all of them, the 1st, 3rd ... records go on hap1 and the 2nd, 4th ... on hap2:
 
 ```bash
-kinasm gapfill -t 16 -g out.msfix.gfa.gz --haploid_ref chrX_chrY.fa
+kinasm gapfill -t 16 -g out.msfix.gfa.gz --haploid_ref chm13v2.0.chrXY.fa
 ```
