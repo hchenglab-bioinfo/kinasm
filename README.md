@@ -119,7 +119,7 @@ heart     heart.p_utg.gfa      heart.hap1.p_ctg.gfa         heart.hap2.p_ctg.gfa
 ```
 
 ```bash
-kinasm collapse -t 16 -i samples.ctg.tsv
+kinasm collapse -t 16 -i samples.tsv
 ```
 
 The merged graph is `out.iter3.collapse.gfa.gz`, from the last of three rounds. The `out.*.collapse.map.gz` files link it to the input contigs, and `out.<sample>.reads.map.gz` to the reads.
@@ -127,7 +127,7 @@ The merged graph is `out.iter3.collapse.gfa.gz`, from the last of three rounds. 
 ### 2. Find the regions to re-assemble
 
 ```bash
-kinasm msreads -t 16 -g out.iter3.collapse.gfa.gz -i samples.ctg.tsv -m out.*.map.gz
+kinasm msreads -t 16 -g out.iter3.collapse.gfa.gz -i samples.tsv -m out.*.map.gz
 ```
 
 `out.msreads.regions.tsv` lists the regions. `out.msreads.reads.tsv` lists the reads of each region that needs re-assembly, from all samples (columns `region`, `sample`, `read`, `source`). A region where some sample already has a complete copy needs no reads. If no region is found, still run `msfix` (step 4) with a `coasm.tsv` that has only its header line.
