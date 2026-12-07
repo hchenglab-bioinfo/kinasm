@@ -19,13 +19,13 @@ kinasm gapfill -t 16 -g out.iter3.collapse.gfa.gz \
 
 ## Several tissues
 
-List each sample's `p_utg` graph and its hap1 and hap2 `p_ctg` graphs in `samples.ctg.tsv` ([the input table](pipeline.md#the-input-table)), then run:
+List each sample's `p_utg` graph and its hap1 and hap2 `p_ctg` graphs in `samples.tsv` ([the input table](pipeline.md#the-input-table)), then run:
 
 ```bash
 # 1. merge the graphs
-kinasm collapse -t 16 -i samples.ctg.tsv
+kinasm collapse -t 16 -i samples.tsv
 # 2. find low-confidence and gap regions and list their reads
-kinasm msreads -t 16 -g out.iter3.collapse.gfa.gz -i samples.ctg.tsv -m out.*.map.gz
+kinasm msreads -t 16 -g out.iter3.collapse.gfa.gz -i samples.tsv -m out.*.map.gz
 # 3. assemble each region's reads (e.g. hifiasm); list the assemblies in coasm.tsv
 # 4. add the co-assemblies to the graph
 kinasm msfix -t 16 -g out.iter3.collapse.gfa.gz -r out.msreads.regions.tsv -a coasm.tsv
