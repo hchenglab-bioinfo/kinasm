@@ -110,7 +110,7 @@ This example has two tissues, `blood` and `heart`. Each has a hifiasm `p_utg` gr
 
 ### 1. Collapse the graphs
 
-List the graphs in a table with a header line:
+List the graphs in `samples.tsv`, with a header line:
 
 ```text
 sample    utg                  ctg1                         ctg2
