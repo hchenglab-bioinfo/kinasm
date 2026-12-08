@@ -2,8 +2,8 @@
 set -euo pipefail
 umask 022
 
-if [[ $# != 1 || ! ${1:-} =~ ^v[0-9]+(\.[0-9]+)+-r[0-9]+$ ]]; then
-    echo "Usage: package_release.sh TAG (e.g. v0.2-r57)" >&2
+if [[ $# != 1 || ! ${1:-} =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    echo "Usage: package_release.sh TAG (e.g. v0.2.57)" >&2
     exit 2
 fi
 

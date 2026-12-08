@@ -2,7 +2,7 @@
 
 Main work of this branch (v0.1.3 to v0.2): `collapse` gains CTG mode, which collapses the hap1/hap2 contigs of every sample into one graph. `msreads` then lists the reads of the low-confidence and gap regions, the user co-assembles them, `msfix` brings the co-assemblies into the graph, and `gapfill` fills the contig gaps.
 
-## v0.2-r57 (renamed to kinasm and Bioconda) (2026-12-04)
+## v0.2.57 (renamed to kinasm and Bioconda) (2026-12-04)
 
 ### Added
 
