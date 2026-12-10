@@ -181,6 +181,22 @@ The main outputs:
 
 ## Other uses
 
+### Fill Hi-C phased samples with `--part_phase`
+
+`--part_phase` lists the Hi-C or Pore-C phased samples (`all` for every sample and co-assembly). Their gaps are filled only from the contigs of other `--part_phase` samples:
+
+```bash
+kinasm gapfill -t 16 -g out.msfix.gfa.gz --haploid_ref chm13v2.0.chrXY.fa --part_phase all
+```
+
+### Scaffold with `--scaffold_n`
+
+`gapfill` scaffolds by default: it puts 100 N's between neighbouring contigs of one haplotype that no fill joins. To turn it off:
+
+```bash
+kinasm gapfill -t 16 -g out.msfix.gfa.gz --haploid_ref chm13v2.0.chrXY.fa --scaffold_n 0
+```
+
 ### Fix MAPQ with `mapq_boost`
 
 When reads are aligned to a diploid genome (hap1 + hap2), reads from sequence the two haplotypes share get a low MAPQ. `mapq_boost` uses a map between the haplotypes to recalculate the MAPQ of these reads. The input must keep all secondary alignments of each read, as separate records or as tags like BWA's `XA`, with the alignments of a read next to each other (`samtools sort -n`).

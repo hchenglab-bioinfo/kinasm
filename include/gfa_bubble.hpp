@@ -430,7 +430,7 @@ private:
     uint64_t path_span_(const std::vector<Vertex>& path, const std::vector<uint32_t>& overlaps) const;
 
     static bool first_base_all_same_(const std::string& ref, const std::vector<std::string>& alleles);
-    static bool can_trim_prefix_(const std::string& ref, const std::vector<std::string>& alleles);
+    static bool can_trim_prefix_(const std::string& ref, const std::vector<std::string>& alleles, size_t at);
     static bool can_trim_suffix_(const std::string& ref, const std::vector<std::string>& alleles);
     static std::string path_root_(const std::string& path_name);
     std::vector<std::string> sample_gt_tokens_(const std::vector<std::string>& path_gt_tokens, const std::vector<std::vector<uint32_t>>& path_sample_ids, const std::vector<std::vector<uint32_t>>& path_utgs, size_t sample_count, std::string& sample_uts) const;
