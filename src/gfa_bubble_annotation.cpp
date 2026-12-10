@@ -255,16 +255,9 @@ std::pair<uint64_t, uint64_t> BubbleAnnotation::find_slide_span_(const ContigRec
     const std::string_view inserted = allele.substr(head, allele.size() - head - tail);
 
     if (lo == hi && !inserted.empty()) {
-        std::string unit(inserted);
-        for (uint64_t at = lo; at > 0 && sequence[at - 1] == unit.back(); --at) {
-            std::rotate(unit.begin(), unit.end() - 1, unit.end());
-            lo = at - 1;
-        }
-        unit = inserted;
-        for (uint64_t at = hi; at < sequence.size() && sequence[at] == unit.front(); ++at) {
-            std::rotate(unit.begin(), unit.begin() + 1, unit.end());
-            hi = at + 1;
-        }
+        const size_t n = inserted.size();
+        for (size_t r = 0; lo > 0 && sequence[lo - 1] == inserted[n - 1 - r % n]; ++r) --lo;
+        for (size_t r = 0; hi < sequence.size() && sequence[hi] == inserted[r % n]; ++r) ++hi;
     } else if (inserted.empty() && hi > lo) {
         for (uint64_t a = lo, b = hi; a > 0 && sequence[a - 1] == sequence[b - 1]; --a, --b) lo = a - 1;
         for (uint64_t a = record.pos - 1 - offset + head, b = hi; b < sequence.size() && sequence[a] == sequence[b]; ++a, ++b) hi = b + 1;

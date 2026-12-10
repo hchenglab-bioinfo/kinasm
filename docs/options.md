@@ -80,7 +80,7 @@ Give `--min_contig`, `--haploid_overlap`, `--haploid_dup` and `--misplaced_overl
 : fill gaps of at most INT bp; `msfix` co-assemblies may bridge larger ones.
 
 `--scaffold_n INT` [100]
-: put INT N's between neighbouring contigs that no fill joins; `0` disables.
+: put INT N's between neighbouring contigs of one haplotype that no fill joins; `0` disables.
 
 ### Mutation options
 

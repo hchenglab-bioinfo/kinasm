@@ -4688,11 +4688,11 @@ void BubbleWriter::add_vcf_record_(
         for (auto& a : called_alleles) a.pop_back();
     }
 
-    while (can_trim_prefix_(ref_seq, called_alleles)) {
-        ref_seq.erase(ref_seq.begin());
-        for (auto& a : called_alleles) a.erase(a.begin());
-        ++rec.pos;
-    }
+    size_t prefix = 0;
+    while (can_trim_prefix_(ref_seq, called_alleles, prefix)) ++prefix;
+    ref_seq.erase(0, prefix);
+    for (auto& a : called_alleles) a.erase(0, prefix);
+    rec.pos += static_cast<uint32_t>(prefix);
 
     std::vector<std::string> alt_alleles;
     std::unordered_map<std::string, int> alt_index;
@@ -4909,11 +4909,11 @@ bool BubbleWriter::first_base_all_same_(const std::string& ref, const std::vecto
     return true;
 }
 
-bool BubbleWriter::can_trim_prefix_(const std::string& ref, const std::vector<std::string>& alleles)
+bool BubbleWriter::can_trim_prefix_(const std::string& ref, const std::vector<std::string>& alleles, size_t at)
 {
-    if (ref.size() <= 1 || alleles.empty()) return false;
+    if (ref.size() <= at + 1 || alleles.empty()) return false;
     for (const std::string& allele : alleles) {
-        if (allele.size() <= 1 || allele.front() != ref.front()) return false;
+        if (allele.size() <= at + 1 || allele[at] != ref[at]) return false;
     }
     return true;
 }
