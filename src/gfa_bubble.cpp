@@ -4352,7 +4352,7 @@ std::vector<ReferencePath> collect_reference_paths(const GfaGraph& graph, const 
     return reference_paths;
 }
 
-// One VCF on the reference contigs, a GT column per haplotype with P lines: the bubble records, the MT of their alleles, each change once per column
+// One VCF on the reference contigs, a GT column per haplotype with P lines: the bubble records, the MT of their alleles
 std::vector<MosaicSite> BubbleWriter::save_vcf(
     const std::string& output_prefix,
     const std::vector<ReferencePath>& reference_paths,
@@ -4763,43 +4763,42 @@ bool BubbleWriter::is_open_bubble_(const Bubble& bb) const
     return false;
 }
 
-// Each change once per GT column, in VCF order: a repeat becomes ., or replaces the kept calls its bubble strictly holds; '/' calls stay; records left with only . go
+// The calls of each GT column, in VCF order: a call overlapping a kept call it is not nested with, or repeating the change of a kept call right before it, becomes .; at one POS and END a kept call of the larger bubble replaces that of the smaller; '/' calls stay; records whose calls all became . go
 void BubbleWriter::select_vcf_records_(std::vector<VcfRecord>& records)
 {
     const size_t columns = records.empty() ? 0 : records.front().sample_gt_tokens.size();
-    std::vector<std::vector<size_t>> kept_calls(columns);
-    std::vector<std::vector<size_t>> reaching_calls(columns);
+    std::vector<std::vector<size_t>> kept_calls(columns);  // kept calls of each column that reach the base before the record
     std::vector<uint8_t> called(records.size(), 0);
 
     for (size_t i = 0; i < records.size(); ++i) {
         VcfRecord& record = records[i];
-        if (i > 0 && record.chrom != records[i - 1].chrom) {
-            for (auto& calls : kept_calls) calls.clear();
-            for (auto& reaching : reaching_calls) reaching.clear();
-        }
+        if (i > 0 && record.chrom != records[i - 1].chrom) for (auto& calls : kept_calls) calls.clear();
         for (size_t column = 0; column < columns; ++column) {
             std::string& gt = record.sample_gt_tokens[column];
             if (gt == "." || gt.find('/') != std::string::npos) continue;
             called[i] = 1;
             auto& calls = kept_calls[column];
-            auto& reaching = reaching_calls[column];
-            std::erase_if(reaching, [&](size_t k) { return records[k].bubble_end < record.pos; });
-            const VcfRecord* last = calls.empty() ? nullptr : &records[calls.back()];
-            const bool holds_last = last && record.pos <= last->end && record.holds_bubble(*last) && !last->holds_bubble(record);
-            const bool after_last = last && !holds_last
-                && (record.pos <= last->end || record.same_change_after(*last, std::stoul(last->sample_gt_tokens[column]), std::stoul(gt)));
-            const bool inside_kept = std::any_of(reaching.begin(), reaching.end(), [&](size_t k) { return records[k].holds_bubble(record); });
-            if (after_last || inside_kept) {
+            std::erase_if(calls, [&](size_t k) { return records[k].end < record.pos - 1; });
+            const auto inside = [&](size_t k) {  // a kept call at this POS and END in a smaller bubble
+                const VcfRecord& kept = records[k];
+                return kept.pos == record.pos && kept.end == record.end && record.holds_bubble(kept) && !kept.holds_bubble(record);
+            };
+            const bool taken = std::any_of(calls.begin(), calls.end(), [&](size_t k) {
+                const VcfRecord& kept = records[k];
+                if (inside(k)) return false;
+                if (record.pos > kept.end) return record.same_change_after(kept, std::stoul(kept.sample_gt_tokens[column]), std::stoul(gt));
+                const bool nested = record.holds_bubble(kept) != kept.holds_bubble(record) && (record.pos != kept.pos || record.end != kept.end);  // one bubble holds the other and POS or END differ
+                return !nested;
+            });
+            if (taken) {
                 gt = ".";
                 continue;
             }
-            for (size_t k = calls.size(); k-- > 0 && records[calls[k]].pos >= record.bubble_pos;) {
-                VcfRecord& inner = records[calls[k]];
-                std::string& inner_gt = inner.sample_gt_tokens[column];
-                if (inner_gt != "." && record.holds_bubble(inner)) inner_gt = ".";
+            for (size_t k : calls) {
+                if (inside(k)) records[k].sample_gt_tokens[column] = ".";  // at one site the larger bubble keeps the call
             }
+            std::erase_if(calls, inside);
             calls.push_back(i);
-            reaching.push_back(i);
         }
     }
 
