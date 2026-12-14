@@ -118,10 +118,10 @@ Give `--min_contig`, `--haploid_overlap`, `--haploid_dup` and `--misplaced_overl
 : a reference such as GRCh38; a call needs a unique place on it.
 
 `--panel FILE`
-: unrelated haplotypes, as FASTA or a list of FASTA paths, one per line; alleles found there are not de novo. Recommended: it removes many false positives.
+: unrelated haplotypes, as FASTA or a list of FASTA paths, one per line; alleles found there are not de novo. Recommended: it removes many false positives. Takes about 6.5 seconds per haplotype with 32 threads.
 
 `--offspring FILE`
-: the child's children, with the columns `sample`, `parent` (the child's name in `-i`), `ctg1`, `ctg2` and optionally `hifi` or `hifi_bam`, to see which calls they inherited; the calls do not change.
+: the child's children, with the columns `sample`, `parent` (the child's name in `-i`), `ctg1`, `ctg2` and optionally `hifi` or `hifi_bam`, to see which calls they inherited; the calls do not change. With reads, about 50 minutes per offspring with 32 threads for 30x HiFi.
 
 `--child_reads INT,FLOAT` [3,0.2]
 : the child needs INT reads of the new allele, at least FLOAT of its depth.

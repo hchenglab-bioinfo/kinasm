@@ -66,7 +66,7 @@ NA12890    mat      NA12890.p_utg.gfa    NA12890.hap1.p_ctg.gfa    NA12890.hap2.
 
 `denovo` also takes two optional files.
 
-`hprc_panel.txt`, for `--panel` (`--denovo_panel` in `kinasm trio`), lists unrelated haplotypes, one FASTA path per line. Alleles found in these haplotypes are not de novo. We recommend it: it removes many false positives. A single FASTA file can be given instead of the list.
+`hprc_panel.txt`, for `--panel` (`--denovo_panel` in `kinasm trio`), lists unrelated haplotypes, one FASTA path per line. Recommended: alleles found in these haplotypes are not de novo, which removes many false positives. Mapping each variant window to every haplotype takes about 6.5 seconds per haplotype with 32 threads (50 minutes for 460).
 
 ```text
 hprc/HG00438.hap1.fa.gz
@@ -75,7 +75,7 @@ hprc/HG00621.hap1.fa.gz
 hprc/HG00621.hap2.fa.gz
 ```
 
-`offspring.tsv`, for `--offspring` (`--denovo_offspring` in `kinasm trio`), lists the child's own children, with a header line. `parent` is the child's name in `family.tsv`. `denovo` reports which calls each of them inherited; this does not change the calls. `hifi` or `hifi_bam` is optional; without reads, inheritance is judged from the assembly alone, which is less reliable.
+`offspring.tsv`, for `--offspring` (`--denovo_offspring` in `kinasm trio`), lists the child's own children, with a header line. `parent` is the child's name in `family.tsv`. `denovo` reports which calls each of them inherited; this does not change the calls. `hifi` or `hifi_bam` is optional; without reads, inheritance is judged from the assembly alone, which is less reliable. With reads, each offspring takes time: about 50 minutes with 32 threads for 30x HiFi.
 
 ```text
 sample     parent     ctg1                      ctg2                      hifi
@@ -140,7 +140,7 @@ kinasm samples -t 32 -i samples.tsv -o donor \
     --haploid_ref chm13v2.0.chrXY.fa
 ```
 
-The gap-filled haplotypes are in `donor/04-gapfill`. `--hifiasm` is the command that co-assembles each region; without it, `samples` skips the co-assembly. If `hifiasm` is not in your `PATH`, give its full path, e.g. `'/path/to/hifiasm -t {threads} -o {out} {hifi}'`. Run the same command again to resume a stopped run.
+The gap-filled haplotypes are in `donor/04-gapfill`. `--hifiasm` is the command that co-assembles each region. It runs hifiasm on every gap region, which takes a long time; if you do not need the co-assembly, leave out `--hifiasm` and `samples` skips it. If `hifiasm` is not in your `PATH`, give its full path, e.g. `'/path/to/hifiasm -t {threads} -o {out} {hifi}'`. Run the same command again to resume a stopped run.
 
 Or run the steps one by one:
 
