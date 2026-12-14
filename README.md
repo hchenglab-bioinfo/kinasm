@@ -120,7 +120,7 @@ kinasm denovo -t 16 -i family.tsv --ref GRCh38.fa \
 
 `denovo` checks each candidate against both parents' assemblies and HiFi reads, and keeps de novo SNVs and indels under 50 bp. `--ref` places the calls on a reference. `--panel` and `--offspring` are the optional files above.
 
-The calls are in `out.NA12877.denovo.vcf.gz`, and `out.NA12877.denovo.tsv` and `.html` show how each candidate was judged. `out.NA12877.denovo.fa` and `.bam` hold each call's window and the reads used there.
+The calls are in `out.NA12877.denovo.vcf.gz`, and `out.NA12877.denovo.tsv` and `.html` show how each candidate was judged. `out.NA12877.denovo.fa` and `.bam` hold each call's window and the reads used there. To view a call in IGV, load the `.fa` as the genome and the `.bam` as a track, then go to the call's ID and the first number after `allele=` in its FASTA header, e.g. `h1_83438_0_1:20001`. In IGV, group the alignments by the `RG` tag to see whose reads they are (`1_child_`, `2_mat_`, `3_pat_`, `4_offspring_`).
 
 ## Quick start: several tissues
 

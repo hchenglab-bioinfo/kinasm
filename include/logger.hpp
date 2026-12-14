@@ -59,10 +59,12 @@ inline long peakrss() {
     return (s.ru_maxrss > c.ru_maxrss ? s.ru_maxrss : c.ru_maxrss) * 1024;
 }
 
+inline const double start_cpu = cputime();
+
 // Write "[L::function::wall*cpu] " to the diagnostic stream.
 inline std::ostream& write_prefix(char level, const char* signature) {
     double wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - start_wall).count();
-    double cpu = wall > 0.0 ? cputime() / wall : 0.0;
+    double cpu = wall > 0.0 ? (cputime() - start_cpu) / wall : 0.0;
     return diagnostic_stream() << '[' << level << "::" << format_function(signature) << "::" << format_number(wall, 6) << '*' << format_number(cpu, 4) << "] ";
 }
 

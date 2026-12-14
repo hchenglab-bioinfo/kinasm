@@ -2668,9 +2668,9 @@ void CallWriter::write_reads(const std::string& fasta, const std::string& bam, c
     }
     if (rows_.empty()) SAVE(fasta + ".fai");
     else if (fai_build(fasta.c_str()) != 0) exit_error("Write error: " + fasta + ".fai", Exit::io);
-    std::vector<std::string> people{"pat_" + filter_.names_[0], "mat_" + filter_.names_[1]};
-    for (const Child& x : filter_.children_) people.push_back("child_" + x.genome.name);
-    for (const Sample& s : filter_.offspring_) people.push_back("offspring_" + s.name);
+    std::vector<std::string> people{"3_pat_" + filter_.names_[0], "2_mat_" + filter_.names_[1]};  // the number prefix orders the groups in IGV
+    for (const Child& x : filter_.children_) people.push_back("1_child_" + x.genome.name);
+    for (const Sample& s : filter_.offspring_) people.push_back("4_offspring_" + s.name);
     for (size_t p = 0; p < people.size(); ++p) {
         if (p < PARENTS || p == PARENTS + child_ || (p >= PARENTS + filter_.children_.size() && filter_.offspring_[p - PARENTS - filter_.children_.size()].parent == child.genome.name)) header += "@RG\tID:" + people[p] + "\tSM:" + people[p] + "\n";
     }

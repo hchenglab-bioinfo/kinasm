@@ -40,7 +40,7 @@ The pipeline commands name their outputs with the `-p` prefix, `out` by default.
 
 - `out.<child>.denovo.vcf.gz`: the de novo calls of each child.
 - `out.<child>.denovo.tsv` and `.html`: the candidates that pass the trio checks, and why each was kept or dropped.
-- `out.<child>.denovo.fa` and `.bam`: each call's window and the reads used there, to view in IGV; the read groups `pat_`, `mat_`, `child_` and `offspring_` tell whose reads they are.
+- `out.<child>.denovo.fa` and `.bam`: each call's window and the reads used there, to view in IGV; the read groups `1_child_`, `2_mat_`, `3_pat_` and `4_offspring_` tell whose reads they are.
 
 ## Exit codes
 
