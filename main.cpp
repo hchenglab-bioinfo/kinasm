@@ -75,7 +75,7 @@ int main(int argc, char** argv) {
 
     stage_stream()
         << "Real time: " << std::fixed << std::setprecision(3)
-        << (realtime() - start_time) << " sec; CPU: " << cputime()
-        << " sec; Peak RSS: " << (peakrss() / 1024.0 / 1024.0 / 1024.0) << " GB\n";
+        << (realtime() - start_time) << " sec; CPU: " << logger_detail::cputime()
+        << " sec; Peak RSS: " << (logger_detail::peakrss() / 1024.0 / 1024.0 / 1024.0) << " GB\n";
     return 0;
 }

@@ -549,7 +549,7 @@ void Pipeline::find_maps_() {
 void Pipeline::run_step_(Step step) {
     const std::vector<Step> steps = list_steps_();
     const std::string name = STEP_NAMES[static_cast<int>(step)];
-    stage_stream() << "Pipeline " << std::find(steps.begin(), steps.end(), step) - steps.begin() + 1 << "/" << steps.size() << ": " << name << "\n";
+    stage_stream() << "Pipeline " << std::find(steps.begin(), steps.end(), step) - steps.begin() + 1 << "/" << steps.size() << ": " << name << "\n\n";
     std::vector<std::string> argv = make_args_(step);
     argv.insert(argv.begin(), {program_, name});
     const ProgramExit exit = run_program("/proc/self/exe", argv, "");

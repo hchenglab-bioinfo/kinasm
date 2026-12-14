@@ -6,13 +6,14 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <ctime>
 #include <mutex>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
 #include <algorithm>
+
+#include <sys/resource.h>
 
 inline bool DEBUG_ENABLED = false;
 
@@ -26,7 +27,6 @@ enum class Exit : int { usage = 1, input = 2, io = 3, memory = 4, program = 5, i
 namespace logger_detail {
 inline std::vector<std::pair<std::string, std::string>> option_names;
 inline const auto start_wall = std::chrono::steady_clock::now();
-inline const std::clock_t start_cpu = std::clock();
 inline const bool line_buffered = (std::setvbuf(stderr, nullptr, _IOLBF, BUFSIZ), std::cerr.unsetf(std::ios::unitbuf), true);
 
 // The name of the function in a signature, also of a lambda inside it ("f(int)::<lambda()>" gives f), padded to 10 with '.'
@@ -44,10 +44,25 @@ inline std::string format_number(double number, std::size_t width) {
     return text;
 }
 
+inline double cputime() {
+    rusage s, c;
+    getrusage(RUSAGE_SELF, &s);
+    getrusage(RUSAGE_CHILDREN, &c);
+    return s.ru_utime.tv_sec + s.ru_stime.tv_sec + c.ru_utime.tv_sec + c.ru_stime.tv_sec
+         + 1e-6 * (s.ru_utime.tv_usec + s.ru_stime.tv_usec + c.ru_utime.tv_usec + c.ru_stime.tv_usec);
+}
+
+inline long peakrss() {
+    rusage s, c;
+    getrusage(RUSAGE_SELF, &s);
+    getrusage(RUSAGE_CHILDREN, &c);
+    return (s.ru_maxrss > c.ru_maxrss ? s.ru_maxrss : c.ru_maxrss) * 1024;
+}
+
 // Write "[L::function::wall*cpu] " to the diagnostic stream.
 inline std::ostream& write_prefix(char level, const char* signature) {
     double wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - start_wall).count();
-    double cpu = wall > 0.0 ? double(std::clock() - start_cpu) / CLOCKS_PER_SEC / wall : 0.0;
+    double cpu = wall > 0.0 ? cputime() / wall : 0.0;
     return diagnostic_stream() << '[' << level << "::" << format_function(signature) << "::" << format_number(wall, 6) << '*' << format_number(cpu, 4) << "] ";
 }
 
