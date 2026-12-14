@@ -1711,6 +1711,7 @@ void add_coasm_options(HelpPrinter& hp, bool) {
     hp.line("--hifiasm", "STR", "hifiasm command for each region, quoted");
     hp.note(" * e.g. 'hifiasm -t {threads} -o {out} --ul {ont} --h1 {hic_r1} --h2 {hic_r2} {hifi}'");
     hp.note(" * {hifi} {ont}: the region's reads; {hic_r1} {hic_r2}: the whole Hi-C files; {threads}: --hifiasm_threads; {out}: the output prefix");
+    hp.note(" * {hifi} or {ont} with no reads in a region is left out, with its option (e.g. --ul) if it has one");
     hp.line("--hifiasm_threads", "INT", "threads of each hifiasm run, at most -t; -t / INT runs at once [" + std::to_string(CoasmOpts().hifiasm_threads) + "]");
 
     hp.blank();

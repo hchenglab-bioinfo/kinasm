@@ -1,6 +1,6 @@
 # Changelog
 
-## v0.3.3 (one-command trio and samples) (2026-12-13)
+## v0.3.3 (one-command trio and samples) (2026-12-14)
 
 ### Added
 

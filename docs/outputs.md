@@ -51,5 +51,5 @@ The pipeline commands name their outputs with the `-p` prefix, `out` by default.
 | 2 | An input file is wrong: a bad table line, a missing column, or file content kinasm cannot use. |
 | 3 | A file could not be read or written: missing, no permission, or the disk is full. |
 | 4 | Out of memory, or threads could not start. |
-| 5 | hifiasm failed, or a step of `trio` or `samples` could not run or was killed. |
+| 5 | hifiasm could not start, or a step of `trio` or `samples` could not run or was killed. |
 | 6 | A kinasm bug; please report it. |

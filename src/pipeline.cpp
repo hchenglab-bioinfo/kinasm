@@ -193,7 +193,7 @@ void Pipeline::print_help_(std::ostream& out, bool advanced) const {
         hp.note(" * de novo filter: when pat, mat, children have hifi or hifi_bam (a,b for several; the BAM when both)");
     } else {
         hp.line("-i, --input", "FILE", "sample table; uses sample, utg, ctg1, ctg2[, vcf, hifi, hifi_bam, ont, ont_bam, hic_r1, hic_r2]");
-        hp.note(" * reads: only with --hifiasm; beside HiFi, ONT as ont_bam (aligned to ctg1 ctg2)");
+        hp.note(" * reads: only with --hifiasm");
         hp.note(" * a,b lists several files; a BAM is used when both are given");
     }
     hp.line("-o, --outdir", "DIR", "output folder; rerun the same command to resume [out]");

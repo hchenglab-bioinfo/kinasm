@@ -5,7 +5,7 @@ These are the pipeline options worth changing. Every command uses 4 threads by d
 ## collapse
 
 `-i FILE`
-: the input table, see [The input table](pipeline.md#the-input-table).
+: the input table, see [The input table](inputs.md#the-input-table).
 
 `--iterations INT` [3]
 : number of collapse rounds; in CTG mode, `0` stops after merging the samples.
@@ -45,7 +45,7 @@ These are the pipeline options worth changing. Every command uses 4 threads by d
 : the `msreads` output prefix, e.g. `out`.
 
 `--hifiasm STR`
-: the hifiasm command for each region, quoted. `{hifi}` and `{ont}` are the region's reads, `{hic_r1}` and `{hic_r2}` the whole Hi-C files, `{threads}` is `--hifiasm_threads` (at most `-t`) and `{out}` the output prefix, e.g. `'hifiasm -t {threads} -o {out} --ul {ont} --h1 {hic_r1} --h2 {hic_r2} {hifi}'`.
+: the hifiasm command for each region, quoted. `{hifi}` and `{ont}` are the region's reads (left out when a region has none, with its option such as `--ul` if it has one), `{hic_r1}` and `{hic_r2}` the whole Hi-C files, `{threads}` is `--hifiasm_threads` (at most `-t`) and `{out}` the output prefix, e.g. `'hifiasm -t {threads} -o {out} --ul {ont} --h1 {hic_r1} --h2 {hic_r2} {hifi}'`.
 
 `--hifiasm_threads INT` [4]
 : threads of each hifiasm run; `-t / INT` regions run at once.
@@ -118,10 +118,10 @@ Give `--min_contig`, `--haploid_overlap`, `--haploid_dup` and `--misplaced_overl
 : a reference such as GRCh38; a call needs a unique place on it.
 
 `--panel FILE`
-: unrelated haplotypes, as FASTA or a list of FASTA paths; alleles found there are not de novo.
+: unrelated haplotypes, as FASTA or a list of FASTA paths, one per line; alleles found there are not de novo. Recommended: it removes many false positives.
 
 `--offspring FILE`
-: the child's children, with the columns `sample`, `parent`, `ctg1`, `ctg2` and optionally `hifi` or `hifi_bam`, to see which calls they inherited.
+: the child's children, with the columns `sample`, `parent` (the child's name in `-i`), `ctg1`, `ctg2` and optionally `hifi` or `hifi_bam`, to see which calls they inherited; the calls do not change.
 
 `--child_reads INT,FLOAT` [3,0.2]
 : the child needs INT reads of the new allele, at least FLOAT of its depth.

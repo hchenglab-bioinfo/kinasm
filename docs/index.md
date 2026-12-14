@@ -4,10 +4,11 @@ kinasm merges the [hifiasm](https://github.com/chhylp123/hifiasm) assembly graph
 
 ## Family trio
 
-List the child NA12877, its father NA12889 and its mother NA12890 in `family.tsv`, with their roles and HiFi reads ([the input table](pipeline.md#the-input-table)), then run:
+List the child NA12877, its father NA12889 and its mother NA12890 in `family.tsv`, with their roles and HiFi reads ([the input table](inputs.md#the-input-table)). Optionally, list unrelated haplotypes in `hprc_panel.txt` and the child's own children in `offspring.tsv` ([panel and offspring files](inputs.md#panel-and-offspring-files)). Then run:
 
 ```bash
-kinasm trio -t 32 -i family.tsv -o family --denovo_ref GRCh38.fa
+kinasm trio -t 32 -i family.tsv -o family --denovo_ref GRCh38.fa \
+    --denovo_panel hprc_panel.txt --denovo_offspring offspring.tsv
 ```
 
 or the steps one by one:
@@ -19,6 +20,7 @@ kinasm collapse -t 16 -i family.tsv
 kinasm gapfill -t 16 -i family.tsv -g out.iter3.collapse.gfa.gz --vcf_coord original
 # 3. check the de novo candidates
 kinasm denovo -t 16 -i family.tsv --ref GRCh38.fa \
+    --panel hprc_panel.txt --offspring offspring.tsv \
     --vcf out.NA12877.hap1.bubbles.vcf.gz out.NA12877.hap2.bubbles.vcf.gz
 ```
 
@@ -26,7 +28,7 @@ kinasm denovo -t 16 -i family.tsv --ref GRCh38.fa \
 
 ## Several tissues
 
-List each sample's `p_utg` graph, its hap1 and hap2 `p_ctg` graphs and its HiFi reads in `samples.tsv` ([the input table](pipeline.md#the-input-table)), then run:
+List each sample's `p_utg` graph, its hap1 and hap2 `p_ctg` graphs and its HiFi reads in `samples.tsv` ([the input table](inputs.md#the-input-table)), then run:
 
 ```bash
 kinasm samples -t 32 -i samples.tsv -o donor \
@@ -80,6 +82,7 @@ From Bioconda:
 :hidden:
 
 source-build
+inputs
 phasing
 pipeline
 outputs

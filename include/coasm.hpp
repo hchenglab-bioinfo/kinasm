@@ -23,13 +23,12 @@ private:
     using Reads = input_check::Reads;
     struct Sample {
         std::string name;
-        Reads kind;  // hifi when the row has HiFi, else ont
-        input_check::ReadSet listed;
-        std::vector<std::string> window_bams, hic_r1, hic_r2;  // window_bams: ONT BAMs read by region window
+        input_check::ReadSet listed[2];  // by Reads: the files searched for the listed reads
+        bool windows = false;  // HiFi with ont_bam: also the ONT reads in the region windows
+        std::vector<std::string> hic_r1, hic_r2;
     };
     struct Window { std::string contig; int64_t begin, end; };
     static constexpr size_t EXTRACT_BUFFER = 1ULL << 30;
-    static constexpr size_t FAILED_LOG_LINES = 5;
     CoasmOpts opts_;
     const resume::Stages& stages_;
     std::vector<std::string> words_;
@@ -45,7 +44,7 @@ private:
     static std::vector<std::string> split_template_(const std::string& hifiasm);
     static std::string find_program_(const std::string& word);
     std::string region_file_(const std::string& sample, uint32_t region, Reads reads) const;
-    std::vector<std::string> expand_template_(const std::string& tmp, const std::string& threads, bool canonical) const;
+    std::vector<std::string> expand_template_(uint32_t region, const std::string& tmp, const std::string& threads, bool canonical) const;
     std::string sample_key_(const Sample& s) const;
     std::vector<std::string> list_sample_inputs_(size_t sample) const;
     std::string region_key_(uint32_t region) const;
@@ -54,6 +53,6 @@ private:
     std::vector<std::string> region_args_(uint32_t region) const;
     void read_lists_();
     void extract_reads_(size_t sample);
-    bool assemble_region_(uint32_t region, const resume::Stage& stage);
+    void assemble_region_(uint32_t region, const resume::Stage& stage);
     void write_table_();
 };

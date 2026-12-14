@@ -64,10 +64,30 @@ NA12889    pat      NA12889.p_utg.gfa    NA12889.hap1.p_ctg.gfa    NA12889.hap2.
 NA12890    mat      NA12890.p_utg.gfa    NA12890.hap1.p_ctg.gfa    NA12890.hap2.p_ctg.gfa    NA12890.fq.gz
 ```
 
+`denovo` also takes two optional files.
+
+`hprc_panel.txt`, for `--panel` (`--denovo_panel` in `kinasm trio`), lists unrelated haplotypes, one FASTA path per line. Alleles found in these haplotypes are not de novo. We recommend it: it removes many false positives. A single FASTA file can be given instead of the list.
+
+```text
+hprc/HG00438.hap1.fa.gz
+hprc/HG00438.hap2.fa.gz
+hprc/HG00621.hap1.fa.gz
+hprc/HG00621.hap2.fa.gz
+```
+
+`offspring.tsv`, for `--offspring` (`--denovo_offspring` in `kinasm trio`), lists the child's own children, with a header line. `parent` is the child's name in `family.tsv`. `denovo` reports which calls each of them inherited; this does not change the calls. `hifi` or `hifi_bam` is optional; without reads, inheritance is judged from the assembly alone, which is less reliable.
+
+```text
+sample     parent     ctg1                      ctg2                      hifi
+NA12879    NA12877    NA12879.hap1.p_ctg.gfa    NA12879.hap2.p_ctg.gfa    NA12879.fq.gz
+NA12881    NA12877    NA12881.hap1.p_ctg.gfa    NA12881.hap2.p_ctg.gfa    NA12881.fq.gz
+```
+
 ### One command
 
 ```bash
-kinasm trio -t 32 -i family.tsv -o family --denovo_ref GRCh38.fa
+kinasm trio -t 32 -i family.tsv -o family --denovo_ref GRCh38.fa \
+    --denovo_panel hprc_panel.txt --denovo_offspring offspring.tsv
 ```
 
 Or run the steps one by one:
@@ -91,11 +111,12 @@ The `pat`, `mat` and `child` roles make this a trio run. Each child haplotype ta
 ### 3. Check the de novo candidates
 
 ```bash
-kinasm denovo -t 16 -i family.tsv --ref GRCh38.fa --panel hprc_panel.txt \
+kinasm denovo -t 16 -i family.tsv --ref GRCh38.fa \
+    --panel hprc_panel.txt --offspring offspring.tsv \
     --vcf out.NA12877.hap1.bubbles.vcf.gz out.NA12877.hap2.bubbles.vcf.gz
 ```
 
-`denovo` checks each candidate against both parents' assemblies and HiFi reads, and keeps de novo SNVs and indels under 50 bp. `--ref` places the calls on a reference. `--panel` is optional: it drops alleles found in HPRC haplotypes, listed in `hprc_panel.txt` as one FASTA path per line. `--offspring` adds the child's own children, to see which calls they inherited.
+`denovo` checks each candidate against both parents' assemblies and HiFi reads, and keeps de novo SNVs and indels under 50 bp. `--ref` places the calls on a reference. `--panel` and `--offspring` are the optional files above.
 
 The calls are in `out.NA12877.denovo.vcf.gz`, and `out.NA12877.denovo.tsv` and `.html` show how each candidate was judged. `out.NA12877.denovo.fa` and `.bam` hold each call's window and the reads used there.
 
@@ -183,9 +204,9 @@ The main outputs:
 | `ctg2` | `collapse`, `denovo` | The sample's hap2 `p_ctg` GFA. |
 | `vcf` | `collapse` | Optional, needs `ctg1` and `ctg2`: a VCF of the sample's variants, added to its graph. Use `.` for a sample without one. |
 | `hifi` | `coasm`, `denovo` | HiFi reads. |
-| `hifi_bam` | `coasm`, `denovo` | HiFi reads as a BAM aligned to `ctg1` and `ctg2`, sorted and indexed. |
-| `ont` | `coasm` | ONT reads. A sample that also has HiFi reads needs its ONT reads as `ont_bam`. |
-| `ont_bam` | `coasm` | ONT reads as a BAM aligned to `ctg1` and `ctg2`, sorted and indexed. |
+| `hifi_bam` | `coasm`, `denovo` | HiFi reads as a BAM aligned to the sample's own `ctg1` and `ctg2`, sorted and indexed. |
+| `ont` | `coasm` | ONT reads. |
+| `ont_bam` | `coasm` | ONT reads as a BAM aligned to the sample's own `ctg1` and `ctg2`, sorted and indexed. With HiFi reads, the ONT reads aligned in each region are added. |
 | `hic_r1` | `coasm` | Hi-C read 1. |
 | `hic_r2` | `coasm` | Hi-C read 2. |
 

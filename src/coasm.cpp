@@ -14,9 +14,7 @@
 #include <zlib.h>
 
 #include <algorithm>
-#include <atomic>
 #include <cstdlib>
-#include <deque>
 #include <filesystem>
 #include <fstream>
 #include <set>
@@ -80,25 +78,28 @@ Coasm::Coasm(CoasmOpts opts, const resume::Stages& stages)
     : opts_(std::move(opts)), stages_(stages), words_(split_template_(opts_.hifiasm)), program_(find_program_(words_[0])), samples_(list_samples_(opts_)),
       windows_(samples_.size()), sample_regions_(samples_.size()), sample_files_(samples_.size()) {
     for (const Sample& s : samples_) {
-        std::string listed = std::string(input_check::READS_NAMES[static_cast<int>(s.kind)]) + (s.listed.bam ? " bam" : " fastq") + " by name", windows = "ont bam by window";
-        for (const std::string& file : s.listed.files) listed += " " + resume::Stages::make_canonical(file);
-        for (const std::string& file : s.window_bams) windows += " " + resume::Stages::make_canonical(file);
-        sample_args_.push_back({stages_.program(), listed, windows});
+        std::vector<std::string> args{stages_.program()};
+        for (Reads kind : {Reads::hifi, Reads::ont}) {
+            const input_check::ReadSet& set = s.listed[static_cast<int>(kind)];
+            std::string listed = std::string(input_check::READS_NAMES[static_cast<int>(kind)]) + (set.bam ? " bam" : " fastq") + " by name";
+            for (const std::string& file : set.files) listed += " " + resume::Stages::make_canonical(file);
+            args.push_back(listed);
+        }
+        args.push_back(std::string("ont bam by window ") + (s.windows ? "yes" : "no"));
+        sample_args_.push_back(args);
     }
 }
 
 std::vector<Coasm::Sample> Coasm::list_samples_(const CoasmOpts& opts) {
-    const auto uses = [&](const char* placeholder) { return uses_placeholder(opts.hifiasm, placeholder); };
+    const auto uses = [&](const std::string& placeholder) { return uses_placeholder(opts.hifiasm, placeholder); };
     std::vector<Sample> samples;
     for (const table_reader::Row& row : opts.table.rows) {
         Sample& s = samples.emplace_back();
         s.name = row.sample;
-        s.kind = row.hifi.empty() && row.hifi_bam.empty() ? Reads::ont : Reads::hifi;
-        if (uses(s.kind == Reads::hifi ? "{hifi}" : "{ont}")) s.listed = input_check::select_reads(row, s.kind, opts.input);
-        if (s.kind == Reads::hifi && uses("{ont}")) {
-            if (!row.ont.empty() && row.ont_bam.empty()) exit_error(opts.input + ": " + row.sample + ": give ONT as ont_bam aligned to its ctg1 ctg2", Exit::input);
-            s.window_bams = input_check::split_files(row.ont_bam, opts.input + ": " + row.sample + ": ont_bam", Exit::input);
+        for (Reads kind : {Reads::hifi, Reads::ont}) {
+            if (uses("{" + std::string(input_check::READS_NAMES[static_cast<int>(kind)]) + "}")) s.listed[static_cast<int>(kind)] = input_check::select_reads(row, kind, opts.input);
         }
+        s.windows = (!row.hifi.empty() || !row.hifi_bam.empty()) && s.listed[1].bam;
         if (!uses("{hic_r1}")) continue;
         s.hic_r1 = input_check::split_files(row.hic_r1, opts.input + ": " + row.sample + ": hic_r1", Exit::input);
         s.hic_r2 = input_check::split_files(row.hic_r2, opts.input + ": " + row.sample + ": hic_r2", Exit::input);
@@ -139,7 +140,8 @@ std::string Coasm::region_file_(const std::string& sample, uint32_t region, Read
     return opts_.prefix + ".coasm." + sample + "." + std::to_string(region) + "." + input_check::READS_NAMES[static_cast<int>(reads)] + ".fq.gz";
 }
 
-std::vector<std::string> Coasm::expand_template_(const std::string& tmp, const std::string& threads, bool canonical) const {
+// A read placeholder with no reads in the region is left out, with its option: a bare -word just before it
+std::vector<std::string> Coasm::expand_template_(uint32_t region, const std::string& tmp, const std::string& threads, bool canonical) const {
     std::string hic[2];
     for (const Sample& s : samples_) {
         for (const std::string& file : s.hic_r1) hic[0] += (hic[0].empty() ? "" : ",") + (canonical ? resume::Stages::make_canonical(file) : file);
@@ -147,8 +149,20 @@ std::vector<std::string> Coasm::expand_template_(const std::string& tmp, const s
     }
     const std::string out = tmp + "/asm/region";
     const std::pair<std::string, std::string> values[] = {{"{hifi}", out + ".hifi.fq.gz"}, {"{ont}", out + ".ont.fq.gz"}, {"{hic_r1}", hic[0]}, {"{hic_r2}", hic[1]}, {"{threads}", threads}, {"{out}", out}};
-    std::vector<std::string> words = words_;
-    for (std::string& word : words) {
+    std::vector<bool> kept(words_.size(), true);
+    for (Reads kind : {Reads::hifi, Reads::ont}) {
+        const std::string placeholder = "{" + std::string(input_check::READS_NAMES[static_cast<int>(kind)]) + "}";
+        if (!list_region_parts_(region, kind).empty()) continue;
+        for (size_t i = 0; i < words_.size(); ++i) {
+            if (words_[i].find(placeholder) == std::string::npos) continue;
+            kept[i] = false;
+            if (words_[i] == placeholder && i > 0 && words_[i - 1][0] == '-' && words_[i - 1].find_first_of("={") == std::string::npos) kept[i - 1] = false;
+        }
+    }
+    std::vector<std::string> words;
+    for (size_t i = 0; i < words_.size(); ++i) {
+        if (!kept[i]) continue;
+        std::string& word = words.emplace_back(words_[i]);
         for (const auto& [placeholder, value] : values) {
             for (size_t at = word.find(placeholder); at != std::string::npos; at = word.find(placeholder, at + value.size())) word.replace(at, placeholder.size(), value);
         }
@@ -175,10 +189,10 @@ void Coasm::check_inputs(const CoasmOpts& opts) {
     bool filled[3] = {false, false, false};
     for (size_t k = 0; k < samples.size(); ++k) {
         const Sample& s = samples[k];
-        filled[static_cast<int>(s.kind)] |= !s.listed.files.empty();
-        filled[1] |= !s.window_bams.empty();
+        filled[0] |= !s.listed[0].files.empty();
+        filled[1] |= !s.listed[1].files.empty();
         filled[2] |= !s.hic_r1.empty();
-        input_check::check_reads(opts.table.rows[k], {s.listed, {s.window_bams, true}, {s.hic_r1, false}, {s.hic_r2, false}}, opts.input);
+        input_check::check_reads(opts.table.rows[k], {s.listed[0], s.listed[1], {s.hic_r1, false}, {s.hic_r2, false}}, opts.input);
     }
     input_check::check_distinct_files(list_input_files(opts), Exit::input);
     const char* columns[] = {"hifi or hifi_bam", "ont or ont_bam", "hic_r1 and hic_r2"};
@@ -205,11 +219,11 @@ void Coasm::read_lists_() {
     };
     table_reader::read_table(reads_file, {"region", "sample", "read"}, [&](const auto& field) {
         const auto [region, s] = read_row(field, reads_file);
-        if (!samples_[s].listed.files.empty()) sample_regions[s].insert(region);
+        if (!samples_[s].listed[0].files.empty() || !samples_[s].listed[1].files.empty()) sample_regions[s].insert(region);
     });
     table_reader::read_table(samples_file, {"region", "sample", "left_contigs", "right_contigs", "contig_parts"}, [&](const auto& field) {
         const auto [region, s] = read_row(field, samples_file);
-        if (samples_[s].window_bams.empty()) return;
+        if (!samples_[s].windows) return;
         const std::string prefix = samples_[s].name + ".";
         std::vector<Window>& windows = windows_[s][region];
         for (const char* column : {"left_contigs", "right_contigs", "contig_parts"}) {
@@ -232,7 +246,7 @@ void Coasm::read_lists_() {
     });
     for (size_t s = 0; s < samples_.size(); ++s) {
         sample_regions_[s].assign(sample_regions[s].begin(), sample_regions[s].end());
-        for (const std::string& bam : windows_[s].empty() ? std::vector<std::string>() : samples_[s].window_bams) {
+        for (const std::string& bam : windows_[s].empty() ? std::vector<std::string>() : samples_[s].listed[1].files) {
             samFile* fp = sam_open(bam.c_str(), "r");
             if (!fp) exit_file_error(bam);
             sam_hdr_t* header = sam_hdr_read(fp);
@@ -254,7 +268,7 @@ void Coasm::read_lists_() {
 void Coasm::extract_reads_(size_t index) {
     const Sample& s = samples_[index];
     std::unordered_map<std::string, std::pair<std::vector<uint32_t>, bool>> names;
-    if (!s.listed.files.empty()) {
+    if (!s.listed[0].files.empty() || !s.listed[1].files.empty()) {
         table_reader::read_table(opts_.msreads + ".msreads.reads.tsv", {"region", "sample", "read"}, [&](const auto& field) {
             if (field("sample") == s.name) {
                 uint32_t region = 0;
@@ -293,53 +307,63 @@ void Coasm::extract_reads_(size_t index) {
     const int hts_threads = std::min(opts_.threads, HTS_MAX_THREADS);
     bam1_t* b = bam_init1();
 
-    // ------ Listed reads, by name ------
-    for (const std::string& file : names.empty() ? std::vector<std::string>() : s.listed.files) {
-        int ret = 0;
-        if (s.listed.bam) {
-            sam_hdr_t* header = nullptr;
-            samFile* fp = open_bam(file, hts_threads, header);
-            while ((ret = sam_read1(fp, header, b)) >= 0) {
-                const auto found = skip_record(b) ? names.end() : names.find(bam_get_qname(b));
-                if (found == names.end()) continue;
-                found->second.second = true;
-                for (uint32_t region : found->second.first) add(region, s.kind, b);
+    // ------ Listed reads, by name in the HiFi files, then in the ONT files ------
+    for (Reads kind : {Reads::hifi, Reads::ont}) {
+        const input_check::ReadSet& set = s.listed[static_cast<int>(kind)];
+        for (const std::string& file : names.empty() ? std::vector<std::string>() : set.files) {
+            int ret = 0;
+            if (set.bam) {
+                sam_hdr_t* header = nullptr;
+                samFile* fp = open_bam(file, hts_threads, header);
+                while ((ret = sam_read1(fp, header, b)) >= 0) {
+                    const auto found = skip_record(b) ? names.end() : names.find(bam_get_qname(b));
+                    if (found == names.end()) continue;
+                    found->second.second = true;
+                    for (uint32_t region : found->second.first) add(region, kind, b);
+                }
+                sam_hdr_destroy(header);
+                sam_close(fp);
+                if (ret < -1) exit_error(file + ": a broken read record", Exit::input);
+            } else {
+                BGZF* fp = bgzf_open(file.c_str(), "r");
+                if (!fp) exit_file_error(file);
+                if (hts_threads > 1) bgzf_mt(fp, hts_threads, 0);
+                kseq_t* ks = kseq_init(fp);
+                while ((ret = kseq_read(ks)) >= 0) {
+                    const auto found = names.find(std::string(ks->name.s, ks->name.l));
+                    if (found == names.end()) continue;
+                    found->second.second = true;
+                    for (uint32_t region : found->second.first) add(region, kind, ks);
+                }
+                kseq_destroy(ks);
+                bgzf_close(fp);
+                if (ret < -1) exit_kseq_error(file, ret);
             }
-            sam_hdr_destroy(header);
-            sam_close(fp);
-            if (ret < -1) exit_error(file + ": a broken read record", Exit::input);
-        } else {
-            BGZF* fp = bgzf_open(file.c_str(), "r");
-            if (!fp) exit_file_error(file);
-            if (hts_threads > 1) bgzf_mt(fp, hts_threads, 0);
-            kseq_t* ks = kseq_init(fp);
-            while ((ret = kseq_read(ks)) >= 0) {
-                const auto found = names.find(std::string(ks->name.s, ks->name.l));
-                if (found == names.end()) continue;
-                found->second.second = true;
-                for (uint32_t region : found->second.first) add(region, s.kind, ks);
-            }
-            kseq_destroy(ks);
-            bgzf_close(fp);
-            if (ret < -1) exit_kseq_error(file, ret);
         }
     }
     if (!names.empty()) {
         const auto missing = std::find_if(names.begin(), names.end(), [](const auto& item) { return !item.second.second; });
         const size_t found = std::count_if(names.begin(), names.end(), [](const auto& item) { return item.second.second; });
         log_stream() << "  - " << s.name << ": " << found << " of " << names.size() << " listed reads found\n";
-        if (found == 0) {
+        if (found == 0 && windows_[index].empty()) {
             std::string files;
-            for (const std::string& file : s.listed.files) files += " " + file;
+            for (const input_check::ReadSet& set : s.listed) {
+                for (const std::string& file : set.files) files += " " + file;
+            }
             exit_error(s.name + ": no listed read is in" + files, Exit::input);
         }
         if (missing != names.end()) warning_stream() << "  ! " << s.name << ": " << names.size() - found << " listed reads not found, e.g. " << missing->first << "\n";
     }
 
-    // ------ ONT reads in the region windows ------
+    // ------ ONT reads in the region windows, not the listed reads again ------
     size_t fetched = 0;
     std::unordered_map<uint32_t, std::unordered_set<std::string>> seen;
-    for (const std::string& file : windows_[index].empty() ? std::vector<std::string>() : s.window_bams) {
+    if (!windows_[index].empty()) {
+        for (const auto& [name, item] : names) {
+            if (item.second) for (uint32_t region : item.first) seen[region].insert(name);
+        }
+    }
+    for (const std::string& file : windows_[index].empty() ? std::vector<std::string>() : s.listed[1].files) {
         sam_hdr_t* header = nullptr;
         samFile* fp = open_bam(file, hts_threads, header);
         hts_idx_t* idx = sam_index_load3(fp, file.c_str(), input_check::find_bam_index(file).c_str(), 0);
@@ -362,7 +386,7 @@ void Coasm::extract_reads_(size_t index) {
         sam_hdr_destroy(header);
         sam_close(fp);
     }
-    if (!windows_[index].empty()) log_stream() << "  - " << s.name << ": " << fetched << " ONT reads in the region windows\n";
+    if (!windows_[index].empty()) log_stream() << "  - " << s.name << ": " << fetched << " more ONT reads in the region windows\n";
     bam_destroy1(b);
     flush();
 }
@@ -379,8 +403,7 @@ std::vector<std::string> Coasm::list_read_files_(const Sample& s) {
             if (bam) inputs.push_back(input_check::find_bam_index(file));
         }
     };
-    add(s.listed.files, s.listed.bam);
-    add(s.window_bams, true);
+    for (const input_check::ReadSet& set : s.listed) add(set.files, set.bam);
     return inputs;
 }
 
@@ -415,7 +438,7 @@ std::vector<std::string> Coasm::list_region_inputs_() const {
 }
 
 std::vector<std::string> Coasm::region_args_(uint32_t region) const {
-    std::vector<std::string> args = expand_template_(resume::Stages::make_canonical_prefix(region_key_(region) + ".tmp"), "{threads}", true);
+    std::vector<std::string> args = expand_template_(region, resume::Stages::make_canonical_prefix(region_key_(region) + ".tmp"), "{threads}", true);
     for (Reads kind : {Reads::hifi, Reads::ont}) {
         for (const std::string& part : list_region_parts_(region, kind)) args.push_back("part " + resume::Stages::make_canonical(part) + " " + resume::hash_file(part));
     }
@@ -463,22 +486,19 @@ void Coasm::run() {
     const std::vector<std::string> region_inputs = list_region_inputs_();
     std::vector<resume::Stage> region_stages;
     for (uint32_t region : regions_) region_stages.push_back(stages_.check(region_key_(region), region_inputs, region_args_(region)));
-    std::atomic<size_t> failed{0};
     ProgressTracker progress(regions_.size());
     {
         ThreadPool pool(workers);
         pool.parallel_for(regions_.size(), [&](size_t k) {
-            if (failed) return;
-            if (!region_stages[k].reused && !assemble_region_(regions_[k], region_stages[k])) ++failed;
+            if (!region_stages[k].reused) assemble_region_(regions_[k], region_stages[k]);
             progress.hit();
         });
     }
-    if (failed) exit_error("hifiasm failed in " + std::to_string(failed.load()) + " region(s); see above", Exit::program);
 
     write_table_();
 }
 
-bool Coasm::assemble_region_(uint32_t region, const resume::Stage& stage) {
+void Coasm::assemble_region_(uint32_t region, const resume::Stage& stage) {
     const std::string key = region_key_(region), folder = key + ".tmp/asm", log = key + ".hifiasm.log";
     const std::vector<std::string> outputs{key + ".hap1.gfa.gz", key + ".hap2.gfa.gz", log};
     stages_.start(stage, outputs);
@@ -488,59 +508,45 @@ bool Coasm::assemble_region_(uint32_t region, const resume::Stage& stage) {
     bool reads = false;
     for (Reads kind : {Reads::hifi, Reads::ont}) {
         const std::string label = input_check::READS_NAMES[static_cast<int>(kind)], file = folder + "/region." + label + ".fq.gz";
-        if (!uses_placeholder(opts_.hifiasm, "{" + label + "}")) continue;
-        {
-            std::ofstream out(file, std::ios::binary);
-            for (const std::string& part_file : list_region_parts_(region, kind)) {
-                std::ifstream part(part_file, std::ios::binary);
-                if (!part) exit_file_error(part_file);
-                out << part.rdbuf();
-                reads = true;
-            }
-            if (!out.flush()) exit_error(file + ": write error", Exit::io);
+        const std::vector<std::string> parts = list_region_parts_(region, kind);
+        if (parts.empty()) continue;
+        std::ofstream out(file, std::ios::binary);
+        for (const std::string& part_file : parts) {
+            std::ifstream part(part_file, std::ios::binary);
+            if (!part) exit_file_error(part_file);
+            out << part.rdbuf();
         }
-        if (std::filesystem::file_size(file) == 0) gzclose(gzopen(file.c_str(), "wb"));
+        if (!out.flush()) exit_error(file + ": write error", Exit::io);
+        reads = true;
     }
 
-    // ------ hifiasm ------
+    // ------ hifiasm; a region it does not assemble stays unpatched and runs again on resume ------
     if (!reads) warning_stream() << "  ! Region " << region << ": no reads; the region stays unpatched\n";
     else {
-        const ProgramExit exit = run_program(program_, expand_template_(key + ".tmp", std::to_string(std::min(opts_.hifiasm_threads, opts_.threads)), false), log);
-        if (exit.status != 0 || exit.signal != 0) {
-            std::deque<std::string> last;
-            std::ifstream in(log);
-            for (std::string line; std::getline(in, line);) {
-                last.push_back(line);
-                if (last.size() > FAILED_LOG_LINES) last.pop_front();
+        const ProgramExit exit = run_program(program_, expand_template_(region, key + ".tmp", std::to_string(std::min(opts_.hifiasm_threads, opts_.threads)), false), log);
+        std::vector<std::string> found[2];
+        for (const auto& entry : std::filesystem::directory_iterator(folder)) {
+            const std::string file = entry.path().filename().string();
+            for (int hap = 1; hap <= 2; ++hap) {
+                if (file.starts_with("region.") && file.ends_with(".hap" + std::to_string(hap) + ".p_ctg.gfa")) found[hap - 1].push_back(entry.path().string());
             }
-            std::string message = "hifiasm region " + std::to_string(region) + " failed (" + (exit.signal ? "killed by signal " + std::to_string(exit.signal) : "exit " + std::to_string(exit.status)) + "); log: " + log + "\n";
-            for (const std::string& line : last) message += "  " + line + "\n";
-            error_stream() << message;
-            return false;
+        }
+        if (exit.status != 0 || exit.signal != 0 || found[0].size() != 1 || found[1].size() != 1) {
+            const std::string why = exit.signal ? "killed by signal " + std::to_string(exit.signal) : exit.status ? "exit " + std::to_string(exit.status) : "gave no single hap1 and hap2 p_ctg.gfa";
+            warning_stream() << "  ! Region " << region << ": hifiasm " << why << "; the region stays unpatched; log: " << log << "\n";
+            resume::Stages::remove_stage(key, {log});
+            return;
         }
         for (int hap = 1; hap <= 2; ++hap) {
-            const std::string suffix = ".hap" + std::to_string(hap) + ".p_ctg.gfa";
-            std::vector<std::string> found;
-            for (const auto& entry : std::filesystem::directory_iterator(folder)) {
-                const std::string file = entry.path().filename().string();
-                if (file.starts_with("region.") && file.ends_with(suffix)) found.push_back(entry.path().string());
-            }
-            if (found.size() != 1) {
-                std::string files;
-                for (const std::string& file : found) files += " " + file;
-                error_stream() << "hifiasm region " << region << " wrote " << found.size() << " region.*" << suffix << " files in " << folder << files << "\n";
-                return false;
-            }
-            input_check::read_contigs(found[0], [](std::string_view, std::string_view) { return true; });
-            std::ifstream in(found[0], std::ios::binary);
+            input_check::read_contigs(found[hap - 1][0], [](std::string_view, std::string_view) { return true; });
+            std::ifstream in(found[hap - 1][0], std::ios::binary);
             SAVE out(outputs[hap - 1]);
             std::string chunk(COPY_CHUNK, '\0');
             while (in.read(chunk.data(), static_cast<std::streamsize>(chunk.size())) || in.gcount() > 0) out.save(std::string_view(chunk.data(), static_cast<size_t>(in.gcount())));
-            if (in.bad()) exit_error(found[0] + ": read error", Exit::io);
+            if (in.bad()) exit_error(found[hap - 1][0] + ": read error", Exit::io);
         }
     }
     stages_.finish(stage, outputs);
-    return true;
 }
 
 void Coasm::write_table_() {
