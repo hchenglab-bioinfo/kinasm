@@ -1,4 +1,5 @@
 #include <signal.h>
+#include <sys/prctl.h>
 
 #include <algorithm>
 #include <cerrno>
@@ -26,6 +27,8 @@ bool is_flag(const char* value, const char* short_name, const char* long_name) {
 }  // namespace
 
 int main(int argc, char** argv) {
+    prctl(PR_SET_NAME, std::filesystem::path(argv[0]).filename().c_str());  // shown the process name in argv[0]
+
     if (argc < 2) {
         help(diagnostic_stream(), argv);
         return 1;
