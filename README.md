@@ -90,6 +90,8 @@ kinasm trio -t 32 -i family.tsv -o family --denovo_ref GRCh38.fa \
     --denovo_panel hprc_panel.txt --denovo_offspring offspring.tsv
 ```
 
+A 30x CEPH trio with a 460-haplotype panel and five offspring took about 10 hours with 32 threads (collapse 1.6 h, gapfill 10 min, denovo 8.4 h). Without the panel and offspring, denovo is much shorter.
+
 Or run the steps one by one:
 
 ### 1. Collapse the family
