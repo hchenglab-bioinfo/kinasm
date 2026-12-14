@@ -14,7 +14,6 @@
 #include <mutex>
 #include <condition_variable>
 #include <optional>
-#include <stdexcept>
 #include <cstddef>
 
 template<class T>
@@ -30,7 +29,6 @@ public:
     /*-------------------------------------------------------------------
      * push(U&& value)
      * - Blocks if the queue is full (when capacity_ > 0).
-     * - Throws std::runtime_error if shutdown() has been called.
      *------------------------------------------------------------------*/
     template<class U>
     void push(U&& value) {
@@ -39,9 +37,6 @@ public:
         cv_not_full_.wait(lock, [this]{
             return done_ || capacity_ == 0 || q_.size() < capacity_;
         });
-        if (done_) {
-            throw std::runtime_error("push on stopped BlockingQueue");
-        }
         q_.emplace(std::forward<U>(value));
         lock.unlock();
         cv_not_empty_.notify_one();

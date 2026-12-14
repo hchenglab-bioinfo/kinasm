@@ -46,7 +46,7 @@ public:
     const std::vector<Bubble>& get_bubbles() const noexcept { return bubbles_; }
     void save_bubble_as_gfa(const std::string& output_file, const uint32_t min_bubble_len, const uint32_t min_bubble_nodes, bool write_seq = true, const std::string& command_line = "") const;
     std::vector<MosaicSite> save_bubble_as_vcf(
-        const std::string& output_prefix,
+        const std::string& output_file,
         const std::vector<ReferencePath>& reference_paths,
         const std::unordered_map<std::string, std::string>& child_parents = {}
     ) const;
@@ -399,7 +399,7 @@ public:
     ) const;
 
     std::vector<MosaicSite> save_vcf(
-        const std::string& output_prefix,
+        const std::string& output_file,
         const std::vector<ReferencePath>& reference_paths,
         const BubbleOpts& params,
         const std::unordered_map<std::string, std::string>& child_parents

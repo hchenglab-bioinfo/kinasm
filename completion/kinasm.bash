@@ -7,17 +7,21 @@ _kinasm_completion()
 
     if [[ $COMP_CWORD -eq 1 ]]; then
         local subcommands="
+            trio
+            samples
             collapse
             msreads
+            coasm
             msfix
             gapfill
+            denovo
             file2map
             mapq_boost
             liftover
-            clean
             stat
             seq
             bubble
+            clean
             augment
             deoverlap
             gfa2fa

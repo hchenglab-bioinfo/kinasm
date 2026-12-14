@@ -1,9 +1,7 @@
 #include "seg_replace.hpp"
 
 #include <algorithm>
-#include <cstdlib>
 #include <iterator>
-#include <stdexcept>
 #include <tuple>
 #include <fstream>
 
@@ -13,18 +11,9 @@ namespace SegReplace {
 Interval::u128 Interval::pack(
     uint64_t chrId, uint32_t beg, uint32_t end, bool strand
 ) {
-    if (chrId >= (1ULL << 63)){
-        error_stream() << "Node id out of range (must be below 2^63)\n";
-        std::exit(1);
-    }
-    if (beg > 0xFFFFFFFFu || end > 0xFFFFFFFFu) {
-        error_stream() << "Position out of range (must be at most 2^32-1)\n";
-        std::exit(1);
-    }
-    if (beg >= end) {
-        error_stream() << "Invalid interval on node " << chrId << ": " << beg << "-" << end << "\n";
-        std::exit(1);
-    }
+    if (chrId >= (1ULL << 63)) exit_error("Node id out of range (must be below 2^63)", Exit::internal);
+    if (beg > 0xFFFFFFFFu || end > 0xFFFFFFFFu) exit_error("Position out of range (must be at most 2^32-1)", Exit::internal);
+    if (beg >= end) exit_error("Invalid interval on node " + std::to_string(chrId) + ": " + std::to_string(beg) + "-" + std::to_string(end), Exit::internal);
 
     u128 v = 0;
     v |= static_cast<u128>(chrId) << 65;
@@ -164,10 +153,7 @@ Expansion Expander::expand_(Seg s) {
         return out;
     }
 
-    if (in_stack_.count(s)) {
-        error_stream() << "Cycle detected at " << Interval::format(s, names_) << "\n";
-        std::exit(1);
-    }
+    if (in_stack_.count(s)) exit_error("Cycle detected at " + Interval::format(s, names_), Exit::internal);
 
     in_stack_.insert(s);
 

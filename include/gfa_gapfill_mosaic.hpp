@@ -21,7 +21,7 @@ public:
         uint64_t flank
     );
 
-    void save(const std::string& prefix, const std::string& command_line) const;
+    void save(const std::string& stem, const std::string& command_line) const;
 
 private:
     const GfaGraph& graph_;

@@ -16,6 +16,7 @@
 
 #include "logger.hpp"
 #include "GZ_chunk_reader.hpp"
+#include "sys.hpp"
 
 namespace coordmap {
 
@@ -115,10 +116,7 @@ public:
     bool load(const std::vector<std::string>& paths, uint32_t threads) {
         clear();
 
-        if (paths.empty()) {
-            error_stream() << "No homology mapping file provided." << std::endl;
-            std::exit(1);
-        }
+        if (paths.empty()) exit_error("No homology mapping file provided.", Exit::usage);
 
         std::vector<Record> tmp;
         tmp.reserve(1u << 20);
@@ -139,10 +137,7 @@ public:
                 if (line.empty() || line[0] == '#') continue;
 
                 std::string_view L, R;
-                if (!split_two_tokens(line, L, R)) {
-                    error_stream() << path << ": Bad line (need two columns) at line " << n_line << std::endl;
-                    std::exit(1);
-                }
+                if (!split_two_tokens(line, L, R)) exit_error(path + ": Bad line (need two columns) at line " + std::to_string(n_line), Exit::input);
 
                 SidePlan A, B;
                 if (!parse_side(L, A, n_line)) return false;
@@ -156,10 +151,7 @@ public:
 
                 // length check
                 uint64_t lenA = total_len(As), lenB = total_len(Bs);
-                if (lenA != lenB) {
-                    error_stream() << path << ": Length mismatch at line " << n_line << std::endl;
-                    std::exit(1);
-                }
+                if (lenA != lenB) exit_error(path + ": Length mismatch at line " + std::to_string(n_line), Exit::input);
                 if (lenA == 0) continue;
 
                 fuse_to_records(As, Bs, tmp);
@@ -607,19 +599,6 @@ private:
         while (!v.empty() && std::isspace((unsigned char)v.front())) v.remove_prefix(1);
         while (!v.empty() && std::isspace((unsigned char)v.back()))  v.remove_suffix(1);
     }
-    // Convert a decimal string_view to uint32_t, with whitespace trimming
-    static bool sv_to_u32(std::string_view sv, uint32_t& out) {
-        uint64_t x = 0;
-        trim_view(sv);
-        if (sv.empty()) return false;
-        for (char c : sv) {
-            if (c < '0' || c > '9') return false;
-            x = x*10 + (c - '0');
-            if (x > std::numeric_limits<uint32_t>::max()) return false;
-        }
-        out = (uint32_t)x;
-        return true;
-    }
     // Parse "num-num" format (e.g., "12-34") into two uint32_t values.
     static bool parse_numdash_num(std::string_view sv, uint32_t& a, uint32_t& b) {
         trim_view(sv);
@@ -628,7 +607,7 @@ private:
         std::string_view s1 = sv.substr(0, m), s2 = sv.substr(m + 1);
         trim_view(s1);
         trim_view(s2);
-        return sv_to_u32(s1, a) && sv_to_u32(s2, b);
+        return parse_number(s1, a) && parse_number(s2, b);
     }
 
     // Intern a contig name to a stable numeric id (create if missing)
@@ -648,10 +627,7 @@ private:
     bool parse_side(std::string_view sv, SidePlan& out, uint32_t line_no) {
         out = SidePlan{};
         trim_view(sv);
-        if (sv.empty()) {
-            error_stream() << "Empty column at line " << line_no << std::endl;
-            std::exit(1);
-        }
+        if (sv.empty()) exit_error("Empty column at line " + std::to_string(line_no), Exit::input);
 
         // +/-
         char tail = sv.back();
@@ -674,20 +650,14 @@ private:
             start = pos + 1;
         }
 
-        if (parts.empty()) {
-            error_stream() << "Bad column at line " << line_no << std::endl;
-            std::exit(1);
-        }
+        if (parts.empty()) exit_error("Bad column at line " + std::to_string(line_no), Exit::input);
 
         // Detect optional global slice in the last piece (e.g., h1tg000002l:12400-12345:0-50+)
         std::string_view last = parts.back();
         trim_view(last);
 
         size_t first_colon = last.find(':');
-        if (first_colon == std::string_view::npos) {
-            error_stream() << "Missing ':' in column at line " << line_no << std::endl;
-            std::exit(1);
-        }
+        if (first_colon == std::string_view::npos) exit_error("Missing ':' in column at line " + std::to_string(line_no), Exit::input);
 
         size_t last_colon = last.rfind(':');
         std::optional<Slice> gslice;
@@ -695,10 +665,7 @@ private:
         if (last_colon != first_colon) {
             std::string_view sub = last.substr(last_colon + 1);
             uint32_t sb = 0, se = 0;
-            if (!parse_numdash_num(sub, sb, se) || sb > se) {
-                error_stream() << "Bad range after the last ':' at line " << line_no << std::endl;
-                std::exit(1);
-            }
+            if (!parse_numdash_num(sub, sb, se) || sb > se) exit_error("Bad range after the last ':' at line " + std::to_string(line_no), Exit::input);
             gslice = Slice{sb, se, true};
             parts.back() = last.substr(0, last_colon);
         }
@@ -707,10 +674,7 @@ private:
         for (auto p : parts) {
             trim_view(p);
             size_t c = p.find(':');
-            if (c == std::string_view::npos) {
-                error_stream() << "Missing ':' between name and range at line " << line_no << std::endl;
-                std::exit(1);
-            }
+            if (c == std::string_view::npos) exit_error("Missing ':' between name and range at line " + std::to_string(line_no), Exit::input);
 
             std::string name(p.substr(0, c));
             trim(name);
@@ -719,10 +683,7 @@ private:
             trim_view(rg);
 
             uint32_t x = 0, y = 0;
-            if (!parse_numdash_num(rg, x, y) || x == y) {
-                error_stream() << "Bad or zero-length range at line " << line_no << std::endl;
-                std::exit(1);
-            }
+            if (!parse_numdash_num(rg, x, y) || x == y) exit_error("Bad or zero-length range at line " + std::to_string(line_no), Exit::input);
 
             uint32_t lo = std::min(x, y), hi = std::max(x, y);
             int8_t dir = (y > x ? +1 : -1);

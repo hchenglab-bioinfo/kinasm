@@ -894,11 +894,11 @@ void GfaBubbleFinder::save_bubble_as_gfa(
 }
 
 std::vector<MosaicSite> GfaBubbleFinder::save_bubble_as_vcf(
-    const std::string& output_prefix,
+    const std::string& output_file,
     const std::vector<ReferencePath>& reference_paths,
     const std::unordered_map<std::string, std::string>& child_parents
 ) const {
-    return BubbleWriter(graph_, bubbles_, homologous_paths_).save_vcf(output_prefix, reference_paths, params_, child_parents);
+    return BubbleWriter(graph_, bubbles_, homologous_paths_).save_vcf(output_file, reference_paths, params_, child_parents);
 }
 
 void GfaBubbleFinder::print_bubbles() const
@@ -4354,7 +4354,7 @@ std::vector<ReferencePath> collect_reference_paths(const GfaGraph& graph, const 
 
 // One VCF on the reference contigs, a GT column per haplotype with P lines: the bubble records, the MT of their alleles
 std::vector<MosaicSite> BubbleWriter::save_vcf(
-    const std::string& output_prefix,
+    const std::string& output_file,
     const std::vector<ReferencePath>& reference_paths,
     const BubbleOpts& params,
     const std::unordered_map<std::string, std::string>& child_parents
@@ -4366,12 +4366,12 @@ std::vector<MosaicSite> BubbleWriter::save_vcf(
     const std::vector<std::string>& sample_names = contig_paths.sample_names();
     const BubbleAnnotation annotation(sample_names, params, child_parents);
 
-    stage_stream() << "Writing bubble VCF to " << output_prefix << ".bubbles.vcf.gz ...\n";
+    stage_stream() << "Writing bubble VCF to " << output_file << " ...\n";
     if (reference_index.size() != reference_paths.size()) {
         warning_stream() << "  ! Skipped " << reference_paths.size() - reference_index.size() << " invalid reference contig path(s)\n";
     }
 
-    SAVE saver(output_prefix + ".bubbles.vcf.gz", graph_.threads());
+    SAVE saver(output_file, graph_.threads());
     std::ostringstream oss;
 
     // ------------------------------------------------ VCF header ------------------------------------------------

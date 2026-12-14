@@ -2,12 +2,13 @@
 
 #include <algorithm>
 #include <cstdint>
-#include <stdexcept>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
 #include <vector>
+
+#include "logger.hpp"
 
 namespace path_pair_split {
 
@@ -104,7 +105,7 @@ public:
             clips_.push_back(clip);
 
             cur += uint64_t(L - clip);
-            if (cur > UINT32_MAX) throw std::runtime_error("path length exceeds uint32_t");
+            if (cur > UINT32_MAX) exit_error("path length exceeds uint32_t", Exit::input);
 
             offsets_.push_back(uint32_t(cur));
         }

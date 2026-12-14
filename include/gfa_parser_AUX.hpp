@@ -13,7 +13,7 @@ struct GfaAux {
 // Reads and writes the packed tags of GfaAux
 class GfaAuxParser {
 public:
-    static std::vector<uint8_t> parse_aux_string(std::string_view text);
+    static std::vector<uint8_t> parse_aux_string(std::string_view text, std::string_view& bad);
     static const uint8_t* find_aux_tag(const std::vector<uint8_t>& aux_data, const char tag[2]);
     static void delete_aux_tag(std::vector<uint8_t>& aux_data, const uint8_t* type_ptr);
     static void append_str_tag(std::vector<uint8_t>& aux_data, const char tag[2], const std::string& value);

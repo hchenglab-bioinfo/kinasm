@@ -1,7 +1,8 @@
+#include <getopt.h>
+
 #include <array>
 #include <iostream>
 #include <string>
-#include <iomanip>
 #include <filesystem>
 #include <memory>
 #include <system_error>
@@ -30,9 +31,15 @@
 #include "gfa_clean.hpp"
 #include "gfa_gapfill.hpp"
 #include "gfa_gapfill_mosaic.hpp"
+#include "denovo.hpp"
 #include "gfa_msreads.hpp"
 #include "gfa_msfix.hpp"
+#include "coasm.hpp"
+#include "pipeline.hpp"
 #include "aligner.hpp"
+#include "resume.hpp"
+#include "table_reader.hpp"
+#include "input_check.hpp"
 #include "CommandRunner.hpp"
 
 using namespace wfa;
@@ -70,6 +77,22 @@ opt::AlignmentOptions build_graph_alignment_options(const AppConfig& cfg)
     return options;
 }
 
+constexpr std::string_view COLLAPSE_GFA = ".collapse.gfa.gz";
+
+std::pair<AppConfig, resume::Stages> parse_step(int argc, char** argv, AppConfig (*parse)(int, char**))
+{
+    std::vector<char*> args(argv, argv + argc);
+    AppConfig cfg = parse(argc, argv);
+    resume::Stages stages(argc, args.data(), cfg.global.resume, cfg.global.table_args);
+    return {std::move(cfg), std::move(stages)};
+}
+
+std::vector<std::string> add_graph_samples(std::vector<std::string> args, const std::vector<std::string>& gfas)
+{
+    for (const std::string& gfa : gfas) args.push_back("graph sample " + infer_graph_sample(gfa));
+    return args;
+}
+
 // Select the values used by one collapse round.
 CollapseOpts build_collapse_options(
     const AppConfig& cfg,
@@ -90,8 +113,9 @@ CollapseOpts build_collapse_options(
 
 void run_collapse(int argc, char** argv, const std::string& command_line)
 {
-    AppConfig cfg = main_collapse(argc, argv);
-    const bool ctg_mode = cfg.collapse.input.ctg_mode();
+    auto [cfg, stages] = parse_step(argc, argv, main_collapse);
+    const bool ctg_mode = cfg.collapse.table.has_column("ctg1");
+    if (cfg.collapse.table.family.has_roles() && cfg.collapse.repeat_mask_max_period == 0) log_stream() << "  - pat and mat roles in -i: --repeat_mask 0,0,0\n";
     std::vector<std::string> cur_gfa_files;
     std::vector<std::string> cur_gfa_names;
 
@@ -108,10 +132,12 @@ void run_collapse(int argc, char** argv, const std::string& command_line)
         G.disable_repeat_mask();
         G.set_opts(build_graph_alignment_options(cfg));
         G.set_threads(cfg.global.threads);
-        cur_gfa_files = G.build_ctg_graph(options);
+        cur_gfa_files = G.build_ctg_graph(options, stages);
     } else {
-        cur_gfa_files = std::move(cfg.collapse.input.utgFiles);
-        cur_gfa_names = std::move(cfg.collapse.input.sampleNames);
+        for (const table_reader::Row& row : cfg.collapse.table.rows) {
+            cur_gfa_files.push_back(row.utg);
+            cur_gfa_names.push_back(row.sample);
+        }
     }
 
     auto iter_value = [](const auto& xs, size_t iter) {
@@ -121,9 +147,11 @@ void run_collapse(int argc, char** argv, const std::string& command_line)
     for (size_t iter = 0; iter < cfg.collapse.iterations; ++iter) {
         const std::string iter_prefix = cfg.collapse.prefix + ".iter" + std::to_string(iter + 1);
         const std::string iter_gfa = iter_prefix + ".collapse.gfa.gz";
+        std::vector<std::string> inputs = cur_gfa_files;
+        if (ctg_mode || iter > 0) inputs.push_back(resume::Stages::find_record(cur_gfa_files.front().substr(0, cur_gfa_files.front().size() - COLLAPSE_GFA.size())));
         stage_stream() << "Running collapse iteration " << (iter + 1) << "/" << cfg.collapse.iterations << " ...\n";
-        if (cfg.collapse.resume && GfaCtgCollapser::step_done(iter_prefix, cur_gfa_files.front())) {
-            log_stream() << "  - Reused from an earlier run (--resume): " << iter_gfa << "\n";
+        const resume::Stage stage = stages.check(iter_prefix, inputs, stages.args());
+        if (stage.reused) {
             cur_gfa_files.assign(1, iter_gfa);
             cur_gfa_names.assign(1, "");
             continue;
@@ -199,8 +227,9 @@ void run_collapse(int argc, char** argv, const std::string& command_line)
             G.disable_repeat_mask();
         }
 
-        const std::string tmp_prefix = GfaCtgCollapser::start_step(iter_prefix);
-        G.collapse_homologous_seq(bubbles, homologous_paths, tmp_prefix);
+        const std::vector<std::string> outputs{iter_prefix + ".collapse.map.gz", iter_gfa, iter_prefix + ".collapse.noseq.gfa.gz", iter_prefix + ".bubbles.noseq.gfa.gz"};
+        stages.start(stage, outputs);
+        G.collapse_homologous_seq(bubbles, homologous_paths, iter_prefix);
         if (!G.paths().empty()) G.rebuild_component_paths();
 
         if (ctg_mode && is_last_iter) {
@@ -209,10 +238,10 @@ void run_collapse(int argc, char** argv, const std::string& command_line)
         }
 
         const bool write_paths = !G.paths().empty();
-        G.save_to_disk(tmp_prefix + ".collapse.gfa.gz", /*write_paths=*/write_paths, /*write_align=*/false, /*write_seq=*/true, command_line);
-        G.save_to_disk(tmp_prefix + ".collapse.noseq.gfa.gz", /*write_paths=*/write_paths, /*write_align=*/false, /*write_seq=*/false, command_line);
-        finder.save_bubble_as_gfa(tmp_prefix + ".bubbles.noseq.gfa.gz", cfg.bubble.min_bubble_len, cfg.bubble.min_bubble_nodes, /*write_seq=*/false, command_line);
-        GfaCtgCollapser::finish_step(iter_prefix);
+        G.save_to_disk(outputs[1], /*write_paths=*/write_paths, /*write_align=*/false, /*write_seq=*/true, command_line);
+        G.save_to_disk(outputs[2], /*write_paths=*/write_paths, /*write_align=*/false, /*write_seq=*/false, command_line);
+        finder.save_bubble_as_gfa(outputs[3], cfg.bubble.min_bubble_len, cfg.bubble.min_bubble_nodes, /*write_seq=*/false, command_line);
+        stages.finish(stage, outputs);
 
         cur_gfa_files.assign(1, iter_gfa);
 
@@ -222,22 +251,61 @@ void run_collapse(int argc, char** argv, const std::string& command_line)
 
 void run_msreads(int argc, char** argv, const std::string& command_line)
 {
-    AppConfig cfg = main_msreads(argc, argv);
+    auto [cfg, stages] = parse_step(argc, argv, main_msreads);
     MsReadsOpts params = cfg.msreads;
     params.threads = static_cast<uint32_t>(cfg.global.threads);
 
+    const std::string key = params.prefix + ".msreads";
+    std::vector<std::string> inputs{params.gfa_file};
+    for (const table_reader::Row& row : params.table.rows) inputs.push_back(row.utg);
+    for (const std::string& file : inputs) input_check::check_input_file(file);
+    std::vector<std::string> args = add_graph_samples(stages.args(), inputs);
+    for (const std::string& map : params.map_files) {
+        input_check::check_input_file(map);
+        args.push_back((MsReadsOpts::is_reads_map(map) ? "reads map " : "coordinate map ") + resume::Stages::make_canonical(map));
+    }
+    inputs.insert(inputs.end(), params.map_files.begin(), params.map_files.end());
+    const resume::Stage stage = stages.check(key, inputs, args);
+    if (stage.reused) return;
+
+    const std::vector<std::string> outputs{key + ".regions.tsv", key + ".samples.tsv", key + ".unitigs.tsv", key + ".reads.tsv"};
+    stages.start(stage, outputs);
     GfaMsReads G(params);
     G.set_threads(cfg.global.threads);
     G.load_from_GFA({params.gfa_file});
     G.build_component_index(false);
     G.build_topo_index(false);
     G.run();
+    stages.finish(stage, outputs);
+}
+
+void run_coasm(int argc, char** argv)
+{
+    auto [cfg, stages] = parse_step(argc, argv, main_coasm);
+    cfg.coasm.threads = cfg.global.threads;
+    input_check::check_input_file(cfg.coasm.msreads + ".msreads.reads.tsv");
+    input_check::check_input_file(cfg.coasm.msreads + ".msreads.samples.tsv");
+    Coasm(cfg.coasm, stages).run();
 }
 
 void run_msfix(int argc, char** argv, const std::string& command_line)
 {
-    AppConfig cfg = main_msfix(argc, argv);
+    auto [cfg, stages] = parse_step(argc, argv, main_msfix);
     MsFixOpts params = cfg.msfix;
+
+    const std::string key = params.prefix + ".msfix";
+    std::vector<std::string> inputs{params.gfa_file, params.regions_file, params.asm_file};
+    for (const std::string& file : inputs) input_check::check_input_file(file);
+    table_reader::read_table(params.asm_file, {"region", "ctg1", "ctg2"}, [&](const auto& field) {
+        for (const std::string& file : {field("ctg1"), field("ctg2")}) {
+            if (file == ".") exit_error(params.asm_file + ": region " + field("region") + " needs ctg1 and ctg2", Exit::input);
+            input_check::check_input_file(file);
+            inputs.push_back(file);
+        }
+    });
+    const std::vector<std::string> args = add_graph_samples(stages.args(), {params.gfa_file});
+    const resume::Stage stage = stages.check(key, inputs, args);
+    if (stage.reused) return;
 
     // One collapse round with the settings of the later collapse iterations
     CollapseOpts collapse = build_collapse_options(
@@ -254,16 +322,19 @@ void run_msfix(int argc, char** argv, const std::string& command_line)
     G.load_from_GFA({cfg.msfix.gfa_file});
     G.build_component_index(false);
     G.build_topo_index(false);
+    const std::vector<std::string> outputs{key + ".gfa.gz", key + ".noseq.gfa.gz", key + ".tsv", key + ".collapse.map.gz", key + ".paf.gz", key + ".all.paf.gz"};
+    stages.start(stage, outputs);
     G.run(command_line);
+    stages.finish(stage, outputs);
 }
 
 void run_gapfill(int argc, char** argv, const std::string& command_line)
 {
-    AppConfig cfg = main_gapfill(argc, argv);
+    auto [cfg, stages] = parse_step(argc, argv, main_gapfill);
+    input_check::check_input_file(cfg.gapfill.gfa_file);
     GapfillOpts params = cfg.gapfill;
     params.alignment_options = build_graph_alignment_options(cfg);
     params.threads = static_cast<uint32_t>(cfg.global.threads);
-    params.html_file = cfg.gapfill.prefix + ".gapfill.html";
 
     auto find_gapfill_bubbles = [&cfg](const GfaGraph& graph) {
         BubbleOpts params = build_bubble_options(cfg);
@@ -285,123 +356,123 @@ void run_gapfill(int argc, char** argv, const std::string& command_line)
         DEBUG_ENABLED = debug;
         return finder;
     };
-    auto save_vcf_outputs = [&cfg, &command_line](
-        const GfaGraph& graph,
-        const GfaBubble::GfaBubbleFinder& finder,
-        const std::vector<GfaGapfill::VcfOutput>& outputs
-    ) {
-        for (const GfaGapfill::VcfOutput& output : outputs) {
-            const std::vector<GfaBubble::MosaicSite> sites = finder.save_bubble_as_vcf(output.prefix, output.reference_paths, output.child_parents);
-            if (cfg.gapfill.mosaic_freq == 0) continue;
-            GfaGapfillMosaic(
-                graph, finder.get_bubbles(), output.reference_paths, sites, cfg.gapfill.mosaic_flank
-            ).save(output.prefix, command_line);
-        }
-    };
-    std::vector<std::string> intermediate_gfas;
-    auto protect_gapfill_input = [&cfg](const std::string& file) {
-        std::error_code error;
-        if (!std::filesystem::equivalent(file, cfg.gapfill.gfa_file, error)) return;
-        error_stream() << "Refusing to overwrite the input GFA with the intermediate file '" << file << "'\n";
-        std::exit(1);
-    };
-    auto cleanup_gapfill_intermediates = [&intermediate_gfas]() {
-        for (const std::string& file : intermediate_gfas) {
-            std::error_code error;
-            std::filesystem::remove(file, error);
-            if (error) warning_stream() << "  ! Cannot remove intermediate GFA " << file << ": " << error.message() << '\n';
-        }
-    };
-
-    std::string input = cfg.gapfill.gfa_file;
-    std::vector<GfaGapfill::MisassemblyContig> misassemblies;
-    std::unordered_set<std::string> relocated;
-    bool gapfill_complete = false;
-    {
-        GfaGapfill preliminary(params);
-        preliminary.set_threads(cfg.global.threads);
-        preliminary.load_from_GFA({input});
-        preliminary.build_component_index(false);
-        preliminary.build_topo_index(false);
-        misassemblies = preliminary.prepare_misassemblies();
-
-        if (misassemblies.empty()) {
-            preliminary.prepare_haplotypes();
-            auto finder = find_gapfill_bubbles(preliminary);
-            const size_t filled = preliminary.gapfill(finder->get_bubbles());
-            const std::vector<GfaGapfill::VcfOutput> vcf_outputs = preliminary.save_samples(
-                cfg.gapfill.prefix, command_line
-            );
-            save_vcf_outputs(preliminary, *finder, vcf_outputs);
-            preliminary.print_summary(filled);
-            gapfill_complete = true;
-        } else {
-            const std::string ms_file = cfg.gapfill.prefix + ".gapfill.ms.gfa.gz";
-            protect_gapfill_input(ms_file);
-            preliminary.save_to_disk(ms_file, true, false, true, command_line);
-            intermediate_gfas.push_back(ms_file);
-        }
-    }
-
-    if (!misassemblies.empty()) {
-        CollapseOpts collapse_params = build_collapse_options(
-            cfg,
-            cfg.gapfill.min_cov,  // a contig end goes to the one other component that covers this much of it
-            cfg.collapse.min_eqs.front(),
-            cfg.gapfill.min_match,
-            cfg.gapfill.min_ali_ratio
-        );
-        collapse_params.min_mapq = cfg.gapfill.min_mapq;
-        collapse_params.min_ali_len = 0;
-        GfaCtgCollapser collapser(std::move(collapse_params));
-        collapser.set_opts(build_graph_alignment_options(cfg));
-        collapser.set_threads(cfg.global.threads);
-        stage_stream() << "Reloading the graph with the misassembled ends cut off (temporary) ...\n";
-        collapser.load_from_GFA({cfg.gapfill.prefix + ".gapfill.ms.gfa.gz"});
-        collapser.build_component_index(false);
-        // The component each misassembled end leaves, by its source contig: the reload renumbers the components
-        std::unordered_map<std::string, NodeId> first_node;  // P line -> its first node
-        for (const GfaPath& path : collapser.paths()) {
-            if (!path.vertices.empty()) first_node.emplace(path.name, path.vertices.front().node());
-        }
-        std::unordered_map<std::string, uint32_t> source_components;
-        for (const GfaGapfill::MisassemblyContig& ms : misassemblies) {
-            const auto node = first_node.find(ms.source);
-            source_components.emplace(ms.name, node != first_node.end() ? collapser.node_components()[node->second] : UINT32_MAX);  // a whole contig leaves none
-        }
-        collapser.build_topo_index(false);
-        collapser.rebuild_component_paths();
-        const std::string collapse_prefix = cfg.gapfill.prefix + ".gapfill.recollapse";
-        protect_gapfill_input(collapse_prefix + ".gfa.gz");
-        relocated = collapser.place_contigs(source_components, GfaCtgCollapser::ContigTarget::away_from, collapse_prefix);
-        input = collapse_prefix + ".gfa.gz";
-        collapser.save_to_disk(input, true, false, true, command_line);
-        intermediate_gfas.push_back(input);
-    }
-
-    if (!gapfill_complete) {
-        GfaGapfill G(params);
-        stage_stream() << "Loading the graph with the cut-off ends placed (temporary) ...\n";
-        G.set_misassemblies(misassemblies, relocated);
-        G.set_threads(cfg.global.threads);
-        G.load_from_GFA({input});
-        G.build_component_index(false);
-        G.build_topo_index(false);
+    auto fill_and_save = [&cfg, &command_line, &find_gapfill_bubbles](GfaGapfill& G) {
         G.prepare_haplotypes();
         auto finder = find_gapfill_bubbles(G);
         const size_t filled = G.gapfill(finder->get_bubbles());
-        const std::vector<GfaGapfill::VcfOutput> vcf_outputs = G.save_samples(
-            cfg.gapfill.prefix, command_line
-        );
-        save_vcf_outputs(G, *finder, vcf_outputs);
+        for (const GfaGapfill::VcfOutput& output : G.save_samples(command_line)) {
+            const std::vector<GfaBubble::MosaicSite> sites = finder->save_bubble_as_vcf(output.vcf, output.reference_paths, output.child_parents);
+            if (output.mosaic.empty()) continue;
+            GfaGapfillMosaic(
+                G, finder->get_bubbles(), output.reference_paths, sites, cfg.gapfill.mosaic_flank
+            ).save(output.mosaic, command_line);
+        }
         G.print_summary(filled);
+    };
+
+    // ------ Fill, after the misassembled ends are cut off and placed elsewhere ------
+    const std::string& prefix = cfg.gapfill.prefix;
+    const std::string fill_key = prefix + ".gapfill", relocate_key = fill_key + ".relocate", recollapse = fill_key + ".recollapse", recollapse_gfa = recollapse + ".gfa.gz", relocated_tsv = fill_key + ".relocated.tsv";
+    std::error_code error;
+    if (std::filesystem::equivalent(recollapse_gfa, cfg.gapfill.gfa_file, error)) exit_error("Refusing to overwrite the input GFA with the intermediate file '" + recollapse_gfa + "'", Exit::usage);
+    const std::vector<std::string> relocate_inputs{cfg.gapfill.gfa_file};
+    const std::vector<std::string> args = add_graph_samples(stages.args(), relocate_inputs);
+    std::vector<std::string> fill_inputs{cfg.gapfill.gfa_file};
+    if (!params.haploid_ref.empty()) fill_inputs.push_back(params.haploid_ref);
+    const resume::Stage fill = stages.check(fill_key, fill_inputs, args);
+    if (!fill.reused) {
+        params.html_file = fill_key + ".html";
+        std::vector<std::string> outputs = GfaGapfill::list_outputs(params);
+        const std::vector<std::string> recollapse_outputs{recollapse + ".collapse.map.gz", recollapse + ".paf.gz", recollapse + ".all.paf.gz"};
+        stages.start(fill, outputs);
+        std::vector<GfaGapfill::MisassemblyContig> misassemblies;
+        std::unordered_set<std::string> relocated;
+        bool complete = false;
+        const resume::Stage relocate = stages.check(relocate_key, relocate_inputs, args);
+        if (relocate.reused) {
+            GfaGapfill::load_misassemblies(relocated_tsv, misassemblies, relocated);
+        } else {
+            const std::string ms_gfa = relocate_key + ".tmp/ms.gfa.gz";
+            std::vector<std::string> relocate_outputs{recollapse_gfa, relocated_tsv};
+            relocate_outputs.insert(relocate_outputs.end(), recollapse_outputs.begin(), recollapse_outputs.end());
+            {
+                GfaGapfill preliminary(params);
+                preliminary.set_threads(cfg.global.threads);
+                preliminary.load_from_GFA({cfg.gapfill.gfa_file});
+                preliminary.build_component_index(false);
+                preliminary.build_topo_index(false);
+                misassemblies = preliminary.prepare_misassemblies();
+                if (misassemblies.empty()) {
+                    fill_and_save(preliminary);
+                    complete = true;
+                } else {
+                    stages.start(relocate, relocate_outputs);
+                    preliminary.save_to_disk(ms_gfa, true, false, true, command_line);
+                }
+            }
+            if (!complete) {
+                CollapseOpts collapse_params = build_collapse_options(
+                    cfg,
+                    cfg.gapfill.min_cov,  // a contig end goes to the one other component that covers this much of it
+                    cfg.collapse.min_eqs.front(),
+                    cfg.gapfill.min_match,
+                    cfg.gapfill.min_ali_ratio
+                );
+                collapse_params.mm2_preset = cfg.gapfill.mm2_preset;
+                collapse_params.min_mapq = cfg.gapfill.min_mapq;
+                collapse_params.min_ali_len = 0;
+                GfaCtgCollapser collapser(std::move(collapse_params));
+                collapser.set_opts(build_graph_alignment_options(cfg));
+                collapser.set_threads(cfg.global.threads);
+                stage_stream() << "Reloading the graph with the misassembled ends cut off (temporary) ...\n";
+                collapser.load_from_GFA({ms_gfa});
+                collapser.build_component_index(false);
+                // The component each misassembled end leaves, by its source contig: the reload renumbers the components
+                std::unordered_map<std::string, NodeId> first_node;  // P line -> its first node
+                for (const GfaPath& path : collapser.paths()) {
+                    if (!path.vertices.empty()) first_node.emplace(path.name, path.vertices.front().node());
+                }
+                std::unordered_map<std::string, uint32_t> source_components;
+                for (const GfaGapfill::MisassemblyContig& ms : misassemblies) {
+                    const auto node = first_node.find(ms.source);
+                    source_components.emplace(ms.name, node != first_node.end() ? collapser.node_components()[node->second] : UINT32_MAX);  // a whole contig leaves none
+                }
+                collapser.build_topo_index(false);
+                collapser.rebuild_component_paths();
+                relocated = collapser.place_contigs(source_components, GfaCtgCollapser::ContigTarget::away_from, recollapse);
+                collapser.save_to_disk(recollapse_gfa, true, false, true, command_line);
+                GfaGapfill::save_misassemblies(relocated_tsv, misassemblies, relocated);
+                stages.finish(relocate, relocate_outputs);
+            }
+        }
+        if (!complete) {
+            GfaGapfill G(params);
+            stage_stream() << "Loading the graph with the cut-off ends placed (temporary) ...\n";
+            G.set_misassemblies(misassemblies, relocated);
+            G.set_threads(cfg.global.threads);
+            G.load_from_GFA({recollapse_gfa});
+            G.build_component_index(false);
+            G.build_topo_index(false);
+            fill_and_save(G);
+            outputs.insert(outputs.end(), recollapse_outputs.begin(), recollapse_outputs.end());
+        }
+        stages.finish(fill, outputs);
     }
-    cleanup_gapfill_intermediates();
+    resume::Stages::remove_stage(relocate_key, resume::Stages::read_outputs(fill_key));
+}
+
+void run_denovo(int argc, char** argv, const std::string& command_line)
+{
+    auto [cfg, stages] = parse_step(argc, argv, main_denovo);
+    DenovoOpts& opts = cfg.denovo;
+    opts.threads = static_cast<uint32_t>(cfg.global.threads);
+    DenovoFilter(opts, stages).run(command_line);
 }
 
 void run_file2map(int argc, char** argv, const std::string& command_line)
 {
     AppConfig cfg = main_file2map(argc, argv);
+    input_check::check_output_file(cfg.file2map.output_file, cfg.file2map.input_files);
     cfg.file2map.threads = cfg.global.threads;
     mapconv::file_to_map_auto(cfg.file2map);
 }
@@ -409,6 +480,9 @@ void run_file2map(int argc, char** argv, const std::string& command_line)
 void run_mapq_boost(int argc, char** argv, const std::string& command_line)
 {
     AppConfig cfg = main_mapq_boost(argc, argv);
+    std::vector<std::string> mapq_inputs(cfg.mapq_boost.mapFiles);
+    mapq_inputs.insert(mapq_inputs.end(), {cfg.mapq_boost.input_file, cfg.ressit.genome_file});
+    input_check::check_output_file(cfg.mapq_boost.output_file, mapq_inputs);
     coordmap::CoordMap coormap_idx;
     coormap_idx.load(cfg.mapq_boost.mapFiles, cfg.global.threads);
 
@@ -429,6 +503,10 @@ void run_liftover(int argc, char** argv, const std::string& command_line)
 {
     AppConfig cfg = main_liftover(argc, argv);
     cfg.liftover.threads = cfg.global.threads;
+    if (cfg.liftover.check) return liftover::check_maps(cfg.liftover);
+    std::vector<std::string> liftover_inputs(cfg.liftover.mapFiles);
+    liftover_inputs.insert(liftover_inputs.end(), {cfg.liftover.pafFile, cfg.liftover.bedFile, cfg.liftover.referenceFile});
+    input_check::check_output_file(cfg.liftover.outFile, liftover_inputs);
     std::vector<std::string> blocks = liftover::liftover(cfg.liftover);
     liftover::save_liftover_results(cfg.liftover.outFile, blocks);
 }
@@ -456,6 +534,9 @@ void run_stat(int argc, char** argv, const std::string& command_line)
 void run_seq(int argc, char** argv, const std::string& command_line)
 {
     AppConfig cfg = main_seq(argc, argv);
+    std::vector<std::string> seq_inputs(cfg.seq.gfaFiles);
+    seq_inputs.push_back(cfg.seq.pathFile);
+    input_check::check_output_file(cfg.seq.outFile, seq_inputs);
     GfaSeq G;
     G.set_threads(cfg.global.threads);
     G.load_from_GFA(cfg.seq.gfaFiles);
@@ -467,6 +548,11 @@ void run_seq(int argc, char** argv, const std::string& command_line)
 void run_bubble(int argc, char** argv, const std::string& command_line)
 {
     AppConfig cfg = main_bubble(argc, argv);
+    const std::string gfa = cfg.bubble.prefix + ".bubbles.gfa.gz", noseq_gfa = cfg.bubble.prefix + ".bubbles.noseq.gfa.gz";
+    std::vector<std::string> vcfs;
+    for (uint8_t hap = 1; !cfg.bubble.vcf_sample.empty() && hap <= 2; ++hap) vcfs.push_back(cfg.bubble.prefix + "." + cfg.bubble.vcf_sample + ".hap" + std::to_string(hap) + ".bubbles.vcf.gz");
+    for (const std::string& output : {gfa, noseq_gfa}) input_check::check_output_file(output, cfg.bubble.gfaFiles);
+    for (const std::string& output : vcfs) input_check::check_output_file(output, cfg.bubble.gfaFiles);
     GfaGraph G;
     G.set_threads(cfg.global.threads);
     G.load_from_GFA(cfg.bubble.gfaFiles, cfg.bubble.gfaNames);
@@ -475,10 +561,7 @@ void run_bubble(int argc, char** argv, const std::string& command_line)
     std::array<std::vector<GfaBubble::ReferencePath>, 2> reference_paths;
     if (!cfg.bubble.vcf_sample.empty()) {
         for (uint8_t hap = 1; hap <= 2; ++hap) reference_paths[hap - 1] = GfaBubble::collect_reference_paths(G, cfg.bubble.vcf_sample, hap);
-        if (reference_paths[0].empty() && reference_paths[1].empty()) {
-            error_stream() << "--vcf_sample sample " << cfg.bubble.vcf_sample << " has no P lines in the graph: check the name, without .hap1 or .hap2\n";
-            std::exit(1);
-        }
+        if (reference_paths[0].empty() && reference_paths[1].empty()) exit_error("--vcf_sample sample " + cfg.bubble.vcf_sample + " has no P lines in the graph: check the name, without .hap1 or .hap2", Exit::usage);
     }
     if (cfg.bubble.check_complex) {
         G.detect_complex_regions(
@@ -495,13 +578,9 @@ void run_bubble(int argc, char** argv, const std::string& command_line)
     if (DEBUG_ENABLED) finder.print_bubbles();
     if (DEBUG_ENABLED) finder.print_homologous_paths();
 
-    finder.save_bubble_as_gfa(cfg.bubble.prefix + ".bubbles.gfa.gz", cfg.bubble.min_bubble_len, cfg.bubble.min_bubble_nodes, /*write_seq=*/true, command_line);
-    finder.save_bubble_as_gfa(cfg.bubble.prefix + ".bubbles.noseq.gfa.gz", cfg.bubble.min_bubble_len, cfg.bubble.min_bubble_nodes, /*write_seq=*/false, command_line);
-    if (!cfg.bubble.vcf_sample.empty()) {
-        for (uint8_t hap = 1; hap <= 2; ++hap) {
-            finder.save_bubble_as_vcf(cfg.bubble.prefix + "." + cfg.bubble.vcf_sample + ".hap" + std::to_string(hap), reference_paths[hap - 1]);
-        }
-    }
+    finder.save_bubble_as_gfa(gfa, cfg.bubble.min_bubble_len, cfg.bubble.min_bubble_nodes, /*write_seq=*/true, command_line);
+    finder.save_bubble_as_gfa(noseq_gfa, cfg.bubble.min_bubble_len, cfg.bubble.min_bubble_nodes, /*write_seq=*/false, command_line);
+    for (size_t k = 0; k < vcfs.size(); ++k) finder.save_bubble_as_vcf(vcfs[k], reference_paths[k]);
 }
 
 void run_augment(int argc, char** argv, const std::string& command_line)
@@ -535,6 +614,7 @@ void run_deoverlap(int argc, char** argv, const std::string& command_line)
 void run_gfa2fa(int argc, char** argv, const std::string& command_line)
 {
     AppConfig cfg = main_gfa2fa(argc, argv);
+    input_check::check_output_file(cfg.gfa2fa.outFile, cfg.gfa2fa.gfaFiles);
     Gfa2fa G(cfg.gfa2fa);
     G.set_threads(cfg.global.threads);
     G.load_from_GFA(cfg.gfa2fa.gfaFiles);
@@ -544,6 +624,10 @@ void run_gfa2fa(int argc, char** argv, const std::string& command_line)
 void run_depth(int argc, char** argv, const std::string& command_line)
 {
     AppConfig cfg = main_depth(argc, argv);
+    std::vector<std::string> depth_inputs(cfg.depth.gfaFiles);
+    depth_inputs.insert(depth_inputs.end(), cfg.depth.reads.begin(), cfg.depth.reads.end());
+    depth_inputs.push_back(cfg.depth.gafFile);
+    input_check::check_output_file(cfg.depth.outFile, depth_inputs);
     opt::AlignmentOptions options = build_read_alignment_options(cfg);
 
     // Load graph
@@ -570,6 +654,9 @@ void run_depth(int argc, char** argv, const std::string& command_line)
 void run_align(int argc, char** argv, const std::string& command_line)
 {
     AppConfig cfg = main_align(argc, argv);
+    std::vector<std::string> align_inputs(cfg.map.gfaFiles);
+    align_inputs.insert(align_inputs.end(), cfg.map.reads.begin(), cfg.map.reads.end());
+    input_check::check_output_file(cfg.map.outFile, align_inputs);
     opt::AlignmentOptions options = build_read_alignment_options(cfg);
 
     // Preset
@@ -597,6 +684,7 @@ void run_align(int argc, char** argv, const std::string& command_line)
 void run_ressit(int argc, char** argv, const std::string& command_line)
 {
     AppConfig cfg = main_res_cut(argc, argv);
+    input_check::check_output_file(cfg.ressit.out_bed, {cfg.ressit.genome_file});
 
     rsite::Index idx;
     cfg.ressit.threads = cfg.global.threads;
@@ -631,6 +719,10 @@ int run_command(
     char** argv,
     const std::string& command_line
 ) {
+    opterr = 0;
+    if (subcommand == "trio" || subcommand == "samples") {
+        return run_pipeline(subcommand == "trio" ? PipelineMode::trio : PipelineMode::samples, argc, argv);
+    }
     if (subcommand == "collapse") {
         run_collapse(argc, argv, command_line);
         return 0;
@@ -639,12 +731,20 @@ int run_command(
         run_msreads(argc, argv, command_line);
         return 0;
     }
+    if (subcommand == "coasm") {
+        run_coasm(argc, argv);
+        return 0;
+    }
     if (subcommand == "msfix") {
         run_msfix(argc, argv, command_line);
         return 0;
     }
     if (subcommand == "gapfill") {
         run_gapfill(argc, argv, command_line);
+        return 0;
+    }
+    if (subcommand == "denovo") {
+        run_denovo(argc, argv, command_line);
         return 0;
     }
     if (subcommand == "file2map") {

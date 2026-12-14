@@ -3,6 +3,7 @@
 #include <iomanip>
 #include <memory>
 #include <mutex>
+#include <source_location>
 #include <string>
 #include "logger.hpp"
 
@@ -19,9 +20,9 @@ Usage:
    tracker.finish(); // ensure the final 100% is printed
 
    Example output:
-   [M::check_prog::8.0014*1.72]   #  10% ( 50/492) done
+   [M::count.....::8.0014*1.72]   #  10% ( 50/492) done
    ...
-   [M::check_prog::8.0014*1.72]   # 100% (492/492) done
+   [M::count.....::8.0014*1.72]   # 100% (492/492) done
 
 2. Step mode (unknown total number of tasks)
    -----------------------------------------
@@ -34,16 +35,16 @@ Usage:
    tracker.finish(); // print final processed count
 
    Example output:
-   [M::check_prog::8.0014*1.72]   # 1000 done
-   [M::check_prog::8.0014*1.72]   # 2000 done
+   [M::count.....::8.0014*1.72]   # 1000 done
+   [M::count.....::8.0014*1.72]   # 2000 done
    ...
-   [M::check_prog::8.0014*1.72]   # all 5234 done
+   [M::count.....::8.0014*1.72]   # all 5234 done
 */
 
 class ProgressTracker {
 public:
     // ===== Percentage mode (known total) =====
-    ProgressTracker(std::size_t total, std::size_t step_percent = 10)
+    ProgressTracker(std::size_t total, std::size_t step_percent = 10, std::source_location caller = std::source_location::current())
         : mode_(Mode::Percent),
           total_(total),
           step_percent_(step_percent ? step_percent : 1),
@@ -52,10 +53,11 @@ public:
           next_count_(0),
           processed_(0),
           finished_printed_(false),
-          width_count_(total ? int(std::to_string(total).size()) : 1) {}
+          width_count_(total ? int(std::to_string(total).size()) : 1),
+          function_(caller.function_name()) {}
 
     // ===== Step mode (unknown total): print once every step_every items =====
-    static ProgressTracker Every(std::size_t step_every) {
+    static ProgressTracker Every(std::size_t step_every, std::source_location caller = std::source_location::current()) {
         ProgressTracker t;
         t.mode_ = Mode::Step;
         t.total_ = 0;
@@ -66,6 +68,7 @@ public:
         t.processed_ = 0;
         t.finished_printed_ = false;
         t.width_count_ = 1;
+        t.function_ = caller.function_name();
         return t;
     }
 
@@ -91,14 +94,14 @@ public:
         std::lock_guard<std::mutex> lock(*mutex_);
         if (mode_ == Mode::Percent) {  // Mode::Percent
             if (!finished_printed_ && total_ > 0) {
-                log_stream()
+                logger_detail::write_prefix('M', function_)
                     << "  # " << std::setw(3) << 100 << "% ("
                     << std::setw(width_count_) << processed_ << "/" << total_
                     << ") done\n";
                 finished_printed_ = true;
             }
         } else {  // Mode::Step
-            log_stream() << "  # all " << processed_ << " done\n";
+            logger_detail::write_prefix('M', function_) << "  # all " << processed_ << " done\n";
             finished_printed_ = true;
         }
     }
@@ -115,7 +118,7 @@ private:
             double percent = (100.0 * processed_) / total_;
 
             if (percent >= 100.0 && !finished_printed_) {
-                log_stream()
+                logger_detail::write_prefix('M', function_)
                     << "  # " << std::setw(3) << 100 << "% ("
                     << std::setw(width_count_) << processed_ << "/" << total_
                     << ") done\n";
@@ -124,7 +127,7 @@ private:
             }
 
             if (!finished_printed_ && percent >= next_step_) {
-                log_stream()
+                logger_detail::write_prefix('M', function_)
                     << "  # " << std::setw(3) << static_cast<int>(percent) << "% ("
                     << std::setw(width_count_) << processed_ << "/" << total_
                     << ") done\n";
@@ -133,7 +136,7 @@ private:
         } else {  // Mode::Step
             if (step_count_ == 0) return;
             if (processed_ >= next_count_ && !finished_printed_) {
-                log_stream() << "  # " << processed_ << " done\n";
+                logger_detail::write_prefix('M', function_) << "  # " << processed_ << " done\n";
                 next_count_ += step_count_;
             }
         }
@@ -152,6 +155,6 @@ private:
     std::size_t processed_{0};
     bool        finished_printed_{false};
     int         width_count_{1};
-    std::string task_name_;        // Reserved, not used in logic
+    const char* function_{""};
     std::shared_ptr<std::mutex> mutex_{std::make_shared<std::mutex>()};
 };

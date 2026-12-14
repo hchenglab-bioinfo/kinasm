@@ -3,64 +3,28 @@
 #include "gfa_gapfill_logger.hpp"
 #include "gfa_origin.hpp"
 
-#include "GZ_chunk_reader.hpp"
+#include "input_check.hpp"
 #include "logger.hpp"
 #include "save.hpp"
+#include "sys.hpp"
+#include "table_reader.hpp"
 
 #include <algorithm>
 #include <array>
 #include <map>
 #include <optional>
 #include <sstream>
+#include <string_view>
 #include <tuple>
 
 
 namespace {
 
-std::vector<std::string> split_fields(const std::string& line) {
-    std::vector<std::string> fields;
-    std::istringstream in(line);
-    for (std::string field; in >> field;) fields.push_back(std::move(field));
-    return fields;
-}
-
 // A number of at least min in a table; exits naming the column when it is not one
-int64_t to_number(const std::string& text, const std::string& column, const std::string& path, int64_t min = 0) {
-    try {
-        size_t used = 0;
-        const long long value = std::stoll(text, &used);
-        if (used == text.size() && value >= min) return value;
-    } catch (const std::exception&) {}
-    error_stream() << "Invalid " << column << " '" << text << "' in '" << path << "'\n";
-    std::exit(1);
-}
-
-// Calls on_row(field) for each row of a table under its header line; field(column) is the row's value of a column
-template <typename OnRow> void read_table(const std::string& path, const std::vector<std::string>& required, OnRow on_row) {
-    std::unordered_map<std::string, size_t> column_of;
-    size_t columns = 0;
-    GzChunkReader reader(path);
-    std::string line;
-    for (uint64_t line_no = 1; reader.readLine(line); ++line_no) {
-        if (line.empty() || line[0] == '#') continue;
-        const std::vector<std::string> fields = split_fields(line);
-        if (fields.empty()) continue;
-        if (columns == 0) {
-            columns = fields.size();
-            for (size_t i = 0; i < fields.size(); ++i) column_of.emplace(fields[i], i);
-            for (const std::string& column : required) {
-                if (column_of.count(column)) continue;
-                error_stream() << "Column '" << column << "' is missing in '" << path << "'\n";
-                std::exit(1);
-            }
-            continue;
-        }
-        if (fields.size() != columns) {
-            error_stream() << "Line " << line_no << " of '" << path << "' has " << fields.size() << " fields, the header " << columns << "\n";
-            std::exit(1);
-        }
-        on_row([&](const std::string& column) -> const std::string& { return fields[column_of.at(column)]; });
-    }
+int64_t to_number(const std::string& text, const std::string& column, const std::string& path, int64_t min = 0, int64_t max = UINT32_MAX) {
+    int64_t value = 0;
+    if (parse_number(text, value) && value >= min && value <= max) return value;
+    exit_error(path + ": invalid " + column + " " + text, Exit::input);
 }
 
 // SN name of a haplotype, e.g. 3C.hap1
@@ -100,6 +64,7 @@ public:
         : GfaGapfill(GapfillOpts{.min_contig = options.min_contig, .haploid_overlap = options.haploid_overlap, .haploid_dup = options.haploid_dup, .misplaced_overlap = options.misplaced_overlap}) {
         static_cast<GfaGraph&>(*this) = std::move(graph);
         build_fragments_();
+        if (fragments_.empty()) exit_error(options.gfa_file + ": no hifiasm contigs in the graph (P lines <sample>.h1tg..., <sample>.h2tg...)", Exit::input);
         build_graph_order_();
         move_misplaced_contigs_();
     }
@@ -151,7 +116,9 @@ public:
 
 
 GfaMsFix::GfaMsFix(CollapseOpts collapse, MsFixOpts options)
-    : GfaCtgCollapser(std::move(collapse)), options_(std::move(options)) {}
+    : GfaCtgCollapser(std::move(collapse)), options_(std::move(options)) {
+    set_need_sequence(true);
+}
 
 void GfaMsFix::run(const std::string& command_line) {
     load_regions_();
@@ -189,8 +156,9 @@ void GfaMsFix::load_regions_() {
 
     // ------------------------------------------ 1. Co-assembly Table (-a) ------------------------------------------
     std::unordered_map<uint32_t, std::vector<std::string>> assemblies;
-    read_table(options_.asm_file, {"region", "ctg1", "ctg2"}, [&](const auto& field) {
-        assemblies[static_cast<uint32_t>(to_number(field("region"), "region", options_.asm_file))] = {field("ctg1"), field("ctg2")};
+    table_reader::read_table(options_.asm_file, {"region", "ctg1", "ctg2"}, [&](const auto& field) {
+        const uint32_t region = static_cast<uint32_t>(to_number(field("region"), "region", options_.asm_file));
+        if (!assemblies.emplace(region, std::vector<std::string>{field("ctg1"), field("ctg2")}).second) exit_error(options_.asm_file + ": region " + field("region") + " appears twice", Exit::input);
     });
 
     // ------------------------------------------ 2. msreads Regions Table (-r) ------------------------------------------
@@ -199,24 +167,24 @@ void GfaMsFix::load_regions_() {
         const std::string& path = options_.regions_file;
         const auto parse_point = [&](const std::string& point) {
             const size_t colon = point.rfind(':');
+            if (colon == std::string::npos || (!point.ends_with('+') && !point.ends_with('-'))) exit_error(path + ": invalid left/right " + point + "; expected contig:position+ or -", Exit::input);
             return std::make_pair(point.substr(0, colon), static_cast<uint64_t>(to_number(point.substr(colon + 1, point.size() - colon - 2), "left/right", path)));
         };
         const std::vector<std::string> columns = {"region", "component", "layout_beg", "layout_end", "left_anchor", "right_anchor", "complete", "sample", "hap", "type", "left", "right"};
-        read_table(path, columns, [&](const auto& field) {
+        table_reader::read_table(path, columns, [&](const auto& field) {
             const uint32_t id = static_cast<uint32_t>(to_number(field("region"), "region", path));
             if (regions_.empty() || regions_.back().id != id) {
                 Region& region = regions_.emplace_back();
                 region.id = id;
                 region.component = static_cast<uint32_t>(to_number(field("component"), "component", path));
                 region.haploid = layout.is_haploid(region.component);
-                region.layout_begin = to_number(field("layout_beg"), "layout_beg", path, INT64_MIN);
-                region.layout_end = to_number(field("layout_end"), "layout_end", path, INT64_MIN);
+                region.layout_begin = to_number(field("layout_beg"), "layout_beg", path, INT64_MIN, INT64_MAX);
+                region.layout_end = to_number(field("layout_end"), "layout_end", path, INT64_MIN, INT64_MAX);
                 const auto anchor = [&](const std::string& name) {
                     if (name == ".") return Vertex::none();
                     const std::optional<Vertex> vertex = layout.anchor_vertex(name);
                     if (vertex) return *vertex;
-                    error_stream() << "Anchor " << name << " of region " << id << " is not in the graph; give the graph msreads used\n";
-                    std::exit(1);
+                    exit_error("Anchor " + name + " of region " + std::to_string(id) + " is not in the graph; give the graph msreads used", Exit::input);
                 };
                 region.left_anchor = anchor(field("left_anchor"));
                 region.right_anchor = anchor(field("right_anchor"));
@@ -228,16 +196,13 @@ void GfaMsFix::load_regions_() {
             Region& region = regions_.back();
             Row row;
             row.sample = field("sample");
-            row.hap = static_cast<uint8_t>(to_number(field("hap"), "hap", path));
+            row.hap = static_cast<uint8_t>(to_number(field("hap"), "hap", path, 1, 2));
             row.type = field("type");
             row.left = field("left");
             row.right = field("right");
             const auto [head_name, head_contig_bp] = parse_point(row.left);
             const auto [tail_name, tail_contig_bp] = parse_point(row.right);
-            if (!layout.locate(region, head_name, head_contig_bp, tail_name, tail_contig_bp, row)) {
-                error_stream() << "Contigs of " << haplotype_sn(row.sample, row.hap) << " at region " << id << " are not in the graph as the msreads table names them; give the graph, --min_contig and the misplaced contig options msreads used\n";
-                std::exit(1);
-            }
+            if (!layout.locate(region, head_name, head_contig_bp, tail_name, tail_contig_bp, row)) exit_error("Contigs of " + haplotype_sn(row.sample, row.hap) + " at region " + std::to_string(id) + " are not in the graph as the msreads table names them; give the graph, --min_contig and the misplaced contig options msreads used", Exit::input);
             region.rows.push_back(std::move(row));
         });
         duplicate_walks_ = layout.take_duplicate_walks();
@@ -246,10 +211,7 @@ void GfaMsFix::load_regions_() {
     // ------------------------------------------ 3. Add Co-assembled Contigs to the Graph ------------------------------------------
     for (size_t i = 0; i < paths_.size(); ++i) path_of_[paths_[i].name] = i;
 
-    if (std::any_of(paths_.begin(), paths_.end(), [](const GfaPath& path) { return is_coassembly_name(path.name); })) {
-        error_stream() << "The graph holds co-assembled contigs already; give the graph msreads used\n";
-        std::exit(1);
-    }
+    if (std::any_of(paths_.begin(), paths_.end(), [](const GfaPath& path) { return is_coassembly_name(path.name); })) exit_error("The graph holds co-assembled contigs already; give the graph msreads used", Exit::input);
     size_t assembled = 0, contigs = 0;
     for (Region& region : regions_) {
         const auto found = assemblies.find(region.id);
@@ -271,25 +233,21 @@ void GfaMsFix::load_regions_() {
 void GfaMsFix::add_coassembly_(Region& region, const std::vector<std::string>& gfas) {
     const std::string sample = coassembly_sample(region.id);
     std::unordered_set<std::string> names;
-    std::string line;
     for (uint8_t hap = 1; hap <= gfas.size(); ++hap) {
         const std::string source = haplotype_sn(sample, hap);
         const uint32_t sn = SN_id_or_add_(source);
         size_t number = 0;
-        GzChunkReader reader(gfas[hap - 1]);
-        while (reader.readLine(line)) {
-            if (line.compare(0, 2, "S\t") != 0) continue;
-            std::vector<std::string> fields = split_fields(line);
-            if (fields.size() < 3) continue;
-            const std::string base = sample + '_' + fields[1];
+        input_check::read_contigs(gfas[hap - 1], [&](std::string_view name, std::string_view seq) {
+            const std::string base = sample + '_' + std::string(name);
             std::string node = base;
             for (size_t copy = 2; !names.insert(node).second; ++copy) node = base + '_' + std::to_string(copy);
-            const NodeId segment = add_node_(node, fields[2], {sn});
+            const NodeId segment = add_node_(node, std::string(seq), {sn});
             const std::string contig = sample + '.' + numbered_contig_name(hap, "tg", ++number);
             path_of_[contig] = paths_.size();
             paths_.push_back({contig, {segment.forward()}, source});
             region.coassembled.push_back(contig);
-        }
+            return true;
+        });
     }
 }
 
@@ -836,10 +794,7 @@ void GfaMsFix::save_report_(const std::vector<Replacement>& replacements) const 
 std::pair<size_t, size_t> GfaMsFix::anchor_span_(const Row& row, size_t c) {
     const LayoutWalk& walk = layout_walk_(row.contigs[c], row.reverse[c]);
     const bool has_left_anchor = c == 0, has_right_anchor = c + 1 == row.contigs.size() && row.right_anchor_path_bp != UINT64_MAX;  // the contig holds them
-    if (walk.path_bp.back() <= std::max(has_left_anchor ? row.left_anchor_path_bp : 0, has_right_anchor ? row.right_anchor_path_bp : 0)) {
-        error_stream() << "Contig " << row.contigs[c] << " lost sequence in the collapse of the co-assembled contigs\n";
-        std::exit(1);
-    }
+    if (walk.path_bp.back() <= std::max(has_left_anchor ? row.left_anchor_path_bp : 0, has_right_anchor ? row.right_anchor_path_bp : 0)) exit_error("Contig " + row.contigs[c] + " lost sequence in the collapse of the co-assembled contigs", Exit::internal);
     return {has_left_anchor ? holding(walk.path_bp, row.left_anchor_path_bp) : 0, has_right_anchor ? holding(walk.path_bp, row.right_anchor_path_bp) + 1 : walk.vertices.size()};
 }
 

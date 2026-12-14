@@ -15,8 +15,6 @@
 #include <atomic>
 #include <cassert>
 #include <cmath>
-#include <cctype>
-#include <cstring>
 #include <memory>
 #include <unordered_map>
 #include <unordered_set>
@@ -262,10 +260,6 @@ MapqBooster::MapqBooster(
 //
 double MapqBooster::score_formula(const SubRec& r) const
 {
-    if (params_.scale_mapq == 0.0 || params_.scale_rs == 0.0 || params_.scale_as == 0.0 || params_.scale_ml == 0.0 || params_.scale_nm == 0.0) {
-        return (double)r.mapq;
-    }
-
     const double mapq_norm = (double)r.mapq / ((double)r.mapq + params_.scale_mapq);
     const double mapq_term = params_.weight_mapq * mapq_norm;
 
@@ -698,22 +692,22 @@ int MapqBooster::run(const std::string& input_file, const std::string& output_fi
 
     // Input
     htsFile* in_raw = sam_open(input_path.c_str(), "r");
-    if (!in_raw) { error_stream() << input_path << ": No such file or directory\n"; std::exit(3); }
+    if (!in_raw) exit_file_error(input_path);
     std::unique_ptr<htsFile, void(*)(htsFile*)> in(in_raw, [](htsFile* f){ if (f) sam_close(f); });
     if (params_.threads > 1) hts_set_threads(in.get(), std::min(params_.threads, HTS_MAX_THREADS));
 
     sam_hdr_t* hdr_raw = sam_hdr_read(in.get());
-    if (!hdr_raw) { error_stream() << "Header read failed"; std::exit(3); }
+    if (!hdr_raw) exit_error("Header read failed", Exit::input);
     std::unique_ptr<sam_hdr_t, void(*)(sam_hdr_t*)> hdr(hdr_raw, [](sam_hdr_t* p){ if (p) bam_hdr_destroy(p); });
 
     // Output
     std::string mode = detect_write_mode(output_path);
     htsFile* out_raw = sam_open(output_path.c_str(), mode.c_str());
-    if (!out_raw) { error_stream() << output_path << ": No such file or directory\n"; std::exit(3); }
+    if (!out_raw) exit_file_error(output_path);
     std::unique_ptr<htsFile, void(*)(htsFile*)> out(out_raw, [](htsFile* f){ if (f) sam_close(f); });
     if (params_.threads > 1) hts_set_threads(out.get(), std::min(params_.threads, HTS_MAX_THREADS));
 
-    if (sam_hdr_write(out.get(), hdr.get()) < 0) { error_stream() << "Header write failed"; std::exit(3); }
+    if (sam_hdr_write(out.get(), hdr.get()) < 0) exit_error("Header write failed", Exit::io);
 
     struct Group {
         std::string qname;
@@ -765,10 +759,7 @@ int MapqBooster::run(const std::string& input_file, const std::string& output_fi
 
         for (auto& g : groups) {
             for (auto* b : g.recs) {
-                if (sam_write1(out.get(), hdr.get(), b) < 0) {
-                    error_stream() << "Write error: " << g.qname << "\n";
-                    std::exit(3);
-                }
+                if (sam_write1(out.get(), hdr.get(), b) < 0) exit_error("Write error: " + g.qname, Exit::io);
                 ++st.written;
                 bam_destroy1(b);
             }
@@ -784,7 +775,7 @@ int MapqBooster::run(const std::string& input_file, const std::string& output_fi
 
     while (true) {
         int ret = sam_read1(in.get(), hdr.get(), rec.get());
-        if (ret < -1) { error_stream() << "Read error: " << input_path << "\n"; std::exit(3); }
+        if (ret < -1) exit_error("Read error: " + input_path, Exit::input);
         if (ret < 0) break;
 
         tracker.hit();
@@ -797,14 +788,7 @@ int MapqBooster::run(const std::string& input_file, const std::string& output_fi
         // Auto-detect QNAME-sorted input
         if (params_.name_check) {
             if (has_last_name) {
-                if (qname_cmp(qn.c_str(), last_name.c_str()) < 0) {
-                    error_stream() << "Input is not sorted by read name (read " + qn + " comes after " + last_name + "). Please sort by name first, e.g.: samtools sort -n ...\n";
-                    bam_destroy1(dup);
-                    free_group(cur);
-                    for (auto& g : groups) free_group(g);
-                    groups.clear();
-                    std::exit(4);
-                }
+                if (qname_cmp(qn.c_str(), last_name.c_str()) < 0) exit_error("Input is not sorted by read name (read " + qn + " comes after " + last_name + "). Please sort by name first, e.g.: samtools sort -n ...", Exit::input);
             } else {
                 has_last_name = true;
             }
@@ -839,7 +823,7 @@ int MapqBooster::run(const std::string& input_file, const std::string& output_fi
 
     log_stream() << "  - Alignments written: " << st.written << "\n";
     log_stream() << "  - Alignments with a new MAPQ: " << st.changed << "\n";
-    if (sam_close(out.release()) != 0) { error_stream() << "Write error: " << output_path << "\n"; std::exit(3); }
+    if (sam_close(out.release()) != 0) exit_error("Write error: " + output_path, Exit::io);
 
     return 0;
 }

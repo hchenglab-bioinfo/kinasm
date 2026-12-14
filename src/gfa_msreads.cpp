@@ -5,10 +5,10 @@
 #include "ThreadPool.hpp"
 #include "GZ_chunk_reader.hpp"
 #include "logger.hpp"
+#include "sys.hpp"
 
 #include <algorithm>
 #include <array>
-#include <charconv>
 #include <future>
 #include <map>
 #include <optional>
@@ -40,8 +40,7 @@ bool parse_map_side(std::string_view side, std::string& name, uint32_t& begin, u
     name.assign(side.substr(0, colon));
     const std::string_view begin_text = side.substr(colon + 1, dash - colon - 1);
     const std::string_view end_text = side.substr(dash + 1);
-    return std::from_chars(begin_text.data(), begin_text.data() + begin_text.size(), begin).ec == std::errc{} &&
-           std::from_chars(end_text.data(), end_text.data() + end_text.size(), end).ec == std::errc{};
+    return parse_number(begin_text, begin) && parse_number(end_text, end);
 }
 
 std::string join(const std::vector<std::string>& items) {
@@ -148,7 +147,7 @@ void GfaMsReads::find_regions_() {
 
     // ------------------------------------------ 1. Prepare Layout Information ------------------------------------------
     build_fragments_();  // Build the list of fragments, functions from GfaGapfill
-    samples_ = options_.input.sampleNames;
+    for (const table_reader::Row& row : options_.table.rows) samples_.push_back(row.sample);
     std::unordered_set<std::string> present;
     for (const Fragment& fragment : fragments_) present.insert(fragment.sample);
     for (const std::string& name : samples_) {
@@ -716,10 +715,9 @@ void GfaMsReads::load_reads_from_ctg_(const std::vector<std::string>& paths) {
             const size_t tab = text.find('\t');
             if (tab == std::string_view::npos || !parse_map_side(text.substr(0, tab), contig, contig_begin, contig_end, reverse) ||
                 !parse_map_side(text.substr(tab + 1), read, read_begin, read_end, reverse)) {
-                error_stream() << "Invalid map line in '" << path << "' at line " << line_no << "\n";
-                std::exit(1);
+                exit_error("Invalid map line in '" + path + "' at line " + std::to_string(line_no), Exit::input);
             }
-            if (!parse_path_name_(contig, sample, hap)) continue;
+            if (!parse_haplotype_name(contig, sample, hap)) continue;
             const auto found = sample_index.find(sample);
             if (found == sample_index.end()) continue;
 
@@ -735,7 +733,7 @@ void GfaMsReads::load_reads_from_ctg_(const std::vector<std::string>& paths) {
 // Load reads from the unitig graph (A-lines).
 void GfaMsReads::load_reads_from_utg_(size_t index, Sample& sample) {
     sample.unitigs.set_threads(options_.threads);
-    sample.unitigs.load_from_GFA({options_.input.utgFiles[index]});
+    sample.unitigs.load_from_GFA({options_.table.rows[index].utg});
 
     // Reads on unitigs from the A-lines
     sample.unitig_reads.assign(sample.unitigs.node_count(), {});
@@ -817,7 +815,7 @@ GfaMsReads::Lift GfaMsReads::lift_(const Anchor& anchor, const Sample& sample, u
     uint8_t contig_hap = 0;
     const auto keep = [&](const std::string& map_name, uint32_t begin, uint32_t end, bool reverse) {
         const std::string& contig = find_path_name_(map_name);
-        if (sample.contig_reads.count(contig) && parse_path_name_(contig, contig_sample, contig_hap) && contig_hap == hap) {
+        if (sample.contig_reads.count(contig) && parse_haplotype_name(contig, contig_sample, contig_hap) && contig_hap == hap) {
             lifted.push_back({contig, begin, end, reverse});
         }
     };

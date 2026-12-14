@@ -62,42 +62,24 @@ GfaAugmenter::Stats GfaAugmenter::read_vcfs_(
             const auto original_it = original_name_to_id_.find(rec.chrom);
             if (original_it != original_name_to_id_.end()) sid = original_it->second;
             if (sid == NodeId::none()) sid = node_id(rec.chrom);
-            if (sid == NodeId::none()) {
-                error_stream() << file + ":" + std::to_string(rec.line_no) + ": CHROM '" + rec.chrom + "' is not a GFA node" << std::endl;
-                std::exit(1);
-            }
+            if (sid == NodeId::none()) exit_error(file + ":" + std::to_string(rec.line_no) + ": CHROM '" + rec.chrom + "' is not a GFA node", Exit::input);
 
             const GfaNode& node = nodes_[sid];
             if (node.deleted) continue;
-            if (node.sequence.empty() || node.sequence == "*") {
-                error_stream() << file + ":" + std::to_string(rec.line_no) + ": node '" + rec.chrom + "' has no sequence" << std::endl;
-                std::exit(1);
-            }
-            if (!literal_allele(rec.ref)) {
-                error_stream() << file + ":" + std::to_string(rec.line_no) + ": unsupported REF allele" << std::endl;
-                std::exit(1);
-            }
+            if (node.sequence.empty() || node.sequence == "*") exit_error(file + ":" + std::to_string(rec.line_no) + ": node '" + rec.chrom + "' has no sequence", Exit::input);
+            if (!literal_allele(rec.ref)) exit_error(file + ":" + std::to_string(rec.line_no) + ": unsupported REF allele", Exit::input);
             for (const std::string& alt : rec.alts) {
-                if (!literal_allele(alt)) {
-                    error_stream() << file + ":" + std::to_string(rec.line_no) + ": unsupported symbolic/breakend ALT: " + alt << std::endl;
-                    std::exit(1);
-                }
+                if (!literal_allele(alt)) exit_error(file + ":" + std::to_string(rec.line_no) + ": unsupported symbolic/breakend ALT: " + alt, Exit::input);
             }
 
             const uint64_t beg64 = uint64_t(rec.pos) - 1;
             const uint64_t end64 = beg64 + rec.ref.size();
-            if (end64 > node.length || end64 > node.sequence.size()) {
-                error_stream() << file + ":" + std::to_string(rec.line_no) + ": REF interval exceeds node '" + rec.chrom + "'" << std::endl;
-                std::exit(1);
-            }
+            if (end64 > node.length || end64 > node.sequence.size()) exit_error(file + ":" + std::to_string(rec.line_no) + ": REF interval exceeds node '" + rec.chrom + "'", Exit::input);
 
             const uint32_t beg = static_cast<uint32_t>(beg64);
             const uint32_t end = static_cast<uint32_t>(end64);
             const std::string ref = upper(rec.ref);
-            if (upper(node.sequence.substr(beg, ref.size())) != ref) {
-                error_stream() << file + ":" + std::to_string(rec.line_no) + ": REF does not match node '" + rec.chrom + "'" << std::endl;
-                std::exit(1);
-            }
+            if (upper(node.sequence.substr(beg, ref.size())) != ref) exit_error(file + ":" + std::to_string(rec.line_no) + ": REF does not match node '" + rec.chrom + "'", Exit::input);
 
             const bool mt_is_ref = rec.mutation_types.size() == rec.alts.size() + 1;
             const bool mt_is_alt = rec.mutation_types.size() == rec.alts.size();
@@ -124,10 +106,7 @@ GfaAugmenter::Stats GfaAugmenter::read_vcfs_(
                     haplotype_ids.resize(samples.size());
                 }
                 for (const kvcf::AlleleCall& call : rec.allele_calls) {
-                    if (call.sample >= samples.size() || call.allele > alts.size()) {
-                        error_stream() << file + ":" + std::to_string(rec.line_no) + ": GT allele exceeds the ALT count" << std::endl;
-                        std::exit(1);
-                    }
+                    if (call.sample >= samples.size() || call.allele > alts.size()) exit_error(file + ":" + std::to_string(rec.line_no) + ": GT allele exceeds the ALT count", Exit::input);
 
                     uint32_t id = UINT32_MAX;
                     if (call.ploidy == 1) {
@@ -223,10 +202,7 @@ void GfaAugmenter::inject_variant_alignments_() {
 Vertex GfaAugmenter::materialized_vertex_(SegReplace::Seg interval) const {
     gfaName namer;
     const NodeId sid(static_cast<uint32_t>(SegReplace::Interval::seg_id(interval)));
-    if (sid >= nodes_.size()) {
-        error_stream() << "invalid canonical VCF interval node" << std::endl;
-        std::exit(1);
-    }
+    if (sid >= nodes_.size()) exit_error("invalid canonical VCF interval node", Exit::internal);
 
     NodeId output_sid = sid;
     const uint32_t beg = SegReplace::Interval::beg(interval);
@@ -234,10 +210,7 @@ Vertex GfaAugmenter::materialized_vertex_(SegReplace::Seg interval) const {
     if (beg != 0 || end != nodes_[sid].length) {
         const std::string name = namer.format_interval_name(nodes_[sid].name, beg, end, false);
         output_sid = node_id(name);
-        if (output_sid == NodeId::none()) {
-            error_stream() << "canonical VCF interval was not materialized: " + name << std::endl;
-            std::exit(1);
-        }
+        if (output_sid == NodeId::none()) exit_error("canonical VCF interval was not materialized: " + name, Exit::internal);
     }
     return Vertex(output_sid, SegReplace::Interval::is_reverse(interval));
 }
@@ -250,10 +223,7 @@ void GfaAugmenter::annotate_ref_nodes_(const SegReplace::Expander& expander) {
 
             const auto first = std::lower_bound(cuts.begin(), cuts.end(), variant.beg);
             const auto last = std::lower_bound(cuts.begin(), cuts.end(), variant.end);
-            if (first == cuts.end() || last == cuts.end() || *first != variant.beg || *last != variant.end) {
-                error_stream() << "missing VCF interval cut points" << std::endl;
-                std::exit(1);
-            }
+            if (first == cuts.end() || last == cuts.end() || *first != variant.beg || *last != variant.end) exit_error("missing VCF interval cut points", Exit::internal);
 
             GfaAux tags;
             if (!variant.ref_type.empty()) {
@@ -277,11 +247,7 @@ void GfaAugmenter::connect_alt_nodes_(const SegReplace::Expander& expander) {
         const auto& cuts = cuts_[alt.ref_sid].v;
         const auto first_cut = std::lower_bound(cuts.begin(), cuts.end(), alt.ref_beg);
         const auto last_cut = std::lower_bound(cuts.begin(), cuts.end(), alt.ref_end);
-        if (first_cut == cuts.end() || last_cut == cuts.end() ||
-            *first_cut != alt.ref_beg || *last_cut != alt.ref_end || first_cut == last_cut) {
-            error_stream() << "missing VCF interval cut points" << std::endl;
-            std::exit(1);
-        }
+        if (first_cut == cuts.end() || last_cut == cuts.end() || *first_cut != alt.ref_beg || *last_cut != alt.ref_end || first_cut == last_cut) exit_error("missing VCF interval cut points", Exit::internal);
 
         const SegReplace::Seg first_piece = SegReplace::Interval::pack(
             alt.ref_sid, *first_cut, *std::next(first_cut), false
@@ -291,10 +257,7 @@ void GfaAugmenter::connect_alt_nodes_(const SegReplace::Expander& expander) {
         );
         const SegReplace::Expansion first_expansion = expander.query(first_piece);
         const SegReplace::Expansion last_expansion = expander.query(last_piece);
-        if (first_expansion.empty() || last_expansion.empty()) {
-            error_stream() << "empty canonical expansion for VCF interval boundary" << std::endl;
-            std::exit(1);
-        }
+        if (first_expansion.empty() || last_expansion.empty()) exit_error("empty canonical expansion for VCF interval boundary", Exit::internal);
 
         const Vertex first = materialized_vertex_(first_expansion.front());
         const Vertex last = materialized_vertex_(last_expansion.back());

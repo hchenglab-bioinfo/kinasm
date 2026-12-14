@@ -6,7 +6,6 @@
 #include <algorithm>
 #include <array>
 #include <iostream>
-#include <cstdlib>
 #include <iomanip>
 #include <numeric>
 #include <htslib/bgzf.h>
@@ -69,8 +68,6 @@ MinimizerIndex::MinimizerIndex(
     right_seqs_(sequences.right_seqs),
     chainOpts_(options.chain),
     anchorOpts_(options.anchor) {
-    if (chainOpts_.k == 0 || chainOpts_.k > 64)   throw std::invalid_argument("k must be 1..64");
-    if (chainOpts_.w == 0 || chainOpts_.w >= 256) throw std::invalid_argument("w must be 1..255");
     mask_   = (__uint128_t(1) << (2 * chainOpts_.k)) - 1;
     shift1_ = 2 * (chainOpts_.k - 1);
 }
@@ -171,23 +168,8 @@ void MinimizerIndex::for_each_minimizer_(
 
 
 void MinimizerIndex::build_mm(bool expand_right) {
-    if (names_.size() != seqs_.size()) {
-        error_stream() << "Numbers of sequence names and sequences differ.\n";
-        std::exit(1);
-    }
-    if (expand_right && right_seqs_.size() != names_.size()) {
-        error_stream() << "Numbers of sequence names and right extensions differ.\n";
-        std::exit(1);
-    }
-
-    if (chainOpts_.w < 1) {
-        error_stream() << "Window size w must be at least 1.\n";
-        std::exit(1);
-    }
-    if (chainOpts_.k < 1 || chainOpts_.k > 64) {
-        error_stream() << "k-mer size must be in the range 1..64.\n";
-        std::exit(1);
-    }
+    if (names_.size() != seqs_.size()) exit_error("Numbers of sequence names and sequences differ.", Exit::internal);
+    if (expand_right && right_seqs_.size() != names_.size()) exit_error("Numbers of sequence names and right extensions differ.", Exit::internal);
 
     std::vector<MiniRec> minis;
     size_t est = 0;
@@ -371,14 +353,6 @@ uint32_t MinimizerIndex::calc_max_occ(float f) const {
 }
 
 /* ------------------------------------ Query ------------------------------------ */
-span_pos MinimizerIndex::query(std::string_view kmer) const {
-    if (kmer.size() != chainOpts_.k) {
-        error_stream() << "k-mer size mismatch: expected " << chainOpts_.k << ", got " << kmer.size() << '\n';
-        return {};
-    }
-    return lookup_hash(canonical_key(kmer));
-}
-
 span_pos MinimizerIndex::lookup_hash(__uint128_t key) const {
     if (ht_.empty()) return {};
     uint64_t p = hash128_(key) & ht_mask_;
@@ -389,18 +363,6 @@ span_pos MinimizerIndex::lookup_hash(__uint128_t key) const {
         if (keys_[idx] == key)
             return { positions_.data() + offs_[idx], positions_.data() + offs_[idx + 1] };
     }
-}
-
-/* ------------------------------------ canonical_key ------------------------------------ */
-__uint128_t MinimizerIndex::canonical_key(std::string_view s) const {
-    __uint128_t f = 0, r = 0;
-    for (char ch : s) {
-        uint8_t x = nt4(ch);
-        if (x >= 4) throw std::invalid_argument("invalid base");
-        f = ((f << 2) | x) & mask_;
-        r = (r >> 2) | (__uint128_t(3 - x) << shift1_);
-    }
-    return f < r ? f : r;
 }
 
 /* ------------------------------------ collect_seeds ------------------------------------ */
@@ -545,17 +507,15 @@ void MinimizerIndex::count_depth(const std::vector<std::string>& reads)
     auto tracker = ProgressTracker::Every(30000);  // print every 30,000 reads
     for (const auto& path : reads) {
         BGZF* fp = bgzf_open(path.c_str(), "r");
-        if (!fp) {
-            error_stream() << path << ": No such file or directory\n";
-            std::exit(1);
-        }
+        if (!fp) exit_file_error(path);
         if (n_threads > 1) bgzf_mt(fp, std::min<size_t>(n_threads, HTS_MAX_THREADS), 0);
         kseq_t* ks = kseq_init(fp);
 
         std::unique_ptr<ReadBatch> batch = std::make_unique<ReadBatch>();
         batch->seqs.reserve(BATCH_READS);
 
-        while (kseq_read(ks) >= 0) {
+        int ret = 0;
+        while ((ret = kseq_read(ks)) >= 0) {
             tracker.hit();  // update progress
             batch->seqs.emplace_back(ks->seq.s, ks->seq.l);
             if (batch->seqs.size() >= BATCH_READS) {
@@ -564,6 +524,7 @@ void MinimizerIndex::count_depth(const std::vector<std::string>& reads)
                 batch->seqs.reserve(BATCH_READS);
             }
         }
+        if (ret < -1) exit_kseq_error(path, ret);
         flush_batch(batch);
 
         kseq_destroy(ks);

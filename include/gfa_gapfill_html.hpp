@@ -46,6 +46,8 @@ struct ScaffoldJoin {
     int64_t gap_bp{0};
 };
 
+std::string json_string(const std::string& value);
+
 void save(
     const std::string& file,
     const std::vector<Contig>& contigs,

@@ -368,10 +368,7 @@ std::vector<GfaDeoverlapper::MmWfaHit> GfaDeoverlapper::align_short_mm2_(
     mm_mapopt_t opt;
 
     mm_set_opt(nullptr, &ipt, &opt);
-    if (mm_set_opt("sr", &ipt, &opt) < 0) {
-        error_stream() << "Invalid minimap2 preset: sr" << "\n";
-        std::exit(1);
-    }
+    if (mm_set_opt("sr", &ipt, &opt) < 0) exit_error("Invalid minimap2 preset: sr", Exit::internal);
 
     ipt.k = (short)std::min<size_t>(std::max<size_t>(4, min_len), 11);
     ipt.w = 1;
@@ -462,10 +459,7 @@ std::vector<GfaDeoverlapper::MmWfaHit> GfaDeoverlapper::align_mm2_(
     mm_mapopt_t opt;
 
     mm_set_opt(nullptr, &ipt, &opt);
-    if (mm_set_opt(params_.mm2_preset.c_str(), &ipt, &opt) < 0) {
-        error_stream() << "Invalid minimap2 preset: " << params_.mm2_preset << "\n";
-        std::exit(1);
-    }
+    if (mm_set_opt(params_.mm2_preset.c_str(), &ipt, &opt) < 0) exit_error("Invalid minimap2 preset: " + params_.mm2_preset, Exit::usage);
 
     ipt.k = (short)alignment_options_.chain.k;
     ipt.w = (short)alignment_options_.chain.w;
@@ -548,15 +542,9 @@ std::vector<GfaDeoverlapper::BubbleAlignment> GfaDeoverlapper::align_and_pack_(
 
     if (v_name == w_name) { return outs; }
 
-    if (v_seq_slice.empty() || v_seq_slice == "*") {
-        error_stream() << "Node " << v_name << " has no sequence\n";
-        std::exit(1);
-    }
+    if (v_seq_slice.empty() || v_seq_slice == "*") exit_error("Node " + v_name + " has no sequence", Exit::input);
 
-    if (w_seq_slice.empty() || w_seq_slice == "*") {
-        error_stream() << "Node " << w_name << " has no sequence\n";
-        std::exit(1);
-    }
+    if (w_seq_slice.empty() || w_seq_slice == "*") exit_error("Node " + w_name + " has no sequence", Exit::input);
 
     const bool v_rev = v_vertex.is_reverse();
     const bool w_rev = w_vertex.is_reverse();
@@ -1722,26 +1710,14 @@ void GfaDeoverlapper::record_rulemap_(
 ) {
     // ------------------------------------------------ Helper functions ------------------------------------------------
     auto offset_from = [](uint32_t cut, uint32_t beg, uint32_t end, bool rev) -> uint64_t {
-        if (beg >= end) {
-            error_stream() << "Invalid bounds: [" << beg << ", " << end << "]\n";
-            std::exit(1);
-        }
-        if (cut < beg || cut > end) {
-            error_stream() << "Cut point " << cut << " out of bounds [" << beg << ", " << end << "]\n";
-            std::exit(1);
-        }
+        if (beg >= end) exit_error("Invalid bounds: [" + std::to_string(beg) + ", " + std::to_string(end) + "]", Exit::internal);
+        if (cut < beg || cut > end) exit_error("Cut point " + std::to_string(cut) + " out of bounds [" + std::to_string(beg) + ", " + std::to_string(end) + "]", Exit::internal);
         return rev ? (uint64_t)end - cut : (uint64_t)cut - beg;
     };
 
     auto offset_to = [](uint64_t off, uint32_t beg, uint32_t end, bool rev) -> uint32_t {
-        if (beg >= end) {
-            error_stream() << "Invalid bounds: [" << beg << ", " << end << "]\n";
-            std::exit(1);
-        }
-        if (off > (uint64_t)(end - beg)) {
-            error_stream() << "Offset " << off << " out of bounds [0, " << (end - beg) << "]\n";
-            std::exit(1);
-        }
+        if (beg >= end) exit_error("Invalid bounds: [" + std::to_string(beg) + ", " + std::to_string(end) + "]", Exit::internal);
+        if (off > (uint64_t)(end - beg)) exit_error("Offset " + std::to_string(off) + " out of bounds [0, " + std::to_string(end - beg) + "]", Exit::internal);
         uint64_t pos = rev ? (uint64_t)end - off : (uint64_t)beg + off;
         return (uint32_t)pos;
     };
@@ -1923,12 +1899,9 @@ void GfaDeoverlapper::record_rulemap_(
                 error_stream() << log_tmp;
 
                 error_stream() << "  - Leaf index range: " << leaf_beg_idx << " .. " << leaf_end_idx
-                                << " (index_len=" << (leaf_end_idx >= leaf_beg_idx ? (leaf_end_idx - leaf_beg_idx) : -1) << ")\n";
-
-                if (!leaf_vec.empty() && leaf_beg_idx < leaf_vec.size() && leaf_end_idx < leaf_vec.size()) {
-                    error_stream() << "  - Leaf range: beg=" << leaf_vec[leaf_beg_idx] << " end=" << leaf_vec[leaf_end_idx] << "\n";
-                }
-                exit(1);
+                               << " (index_len=" << (leaf_end_idx >= leaf_beg_idx ? (leaf_end_idx - leaf_beg_idx) : -1) << ")\n";
+                const bool has_range = !leaf_vec.empty() && leaf_beg_idx < leaf_vec.size() && leaf_end_idx < leaf_vec.size();
+                exit_error(has_range ? "  - Leaf range: beg=" + std::to_string(leaf_vec[leaf_beg_idx]) + " end=" + std::to_string(leaf_vec[leaf_end_idx]) : std::string("  - Leaf range: none"), Exit::internal);
             }
 
             /**
@@ -2366,10 +2339,7 @@ void GfaDeoverlapper::rewrite_paths_(const SegReplace::Expander& expander) {
                 const SegReplace::Seg piece = SegReplace::Interval::pack(sid, boundaries[i], boundaries[i + 1], vertex.is_reverse());
                 for (SegReplace::Seg interval : expander.query(piece)) {
                     const NodeId mapped = materialized_segment_(interval);
-                    if (node_deleted(mapped)) {
-                        error_stream() << "Could not rewrite the paths through node " << nodes_[sid].name << "\n";
-                        std::exit(1);
-                    }
+                    if (node_deleted(mapped)) exit_error("Could not rewrite the paths through node " + nodes_[sid].name, Exit::internal);
                     const Vertex step(mapped, SegReplace::Interval::is_reverse(interval));
                     if (!vertices.empty() && vertices.back() == step) continue;
                     vertices.push_back(step);
@@ -2456,13 +2426,7 @@ bool GfaDeoverlapper::prefer_v_as_leaf_(uint32_t v_seg_id, uint32_t w_seg_id, bo
     }
 
     // by name
-    if (v_seg_id >= nodes_.size() || w_seg_id >= nodes_.size()) {
-        error_stream() << "Invalid node ids: "
-                    << v_seg_id << ", " << w_seg_id
-                    << " (the graph has "
-                    << nodes_.size() << " nodes)\n";
-        std::exit(1);
-    }
+    if (v_seg_id >= nodes_.size() || w_seg_id >= nodes_.size()) exit_error("Invalid node ids: " + std::to_string(v_seg_id) + ", " + std::to_string(w_seg_id) + " (the graph has " + std::to_string(nodes_.size()) + " nodes)", Exit::internal);
     const std::string& vn = nodes_[v_seg_id].name;
     const std::string& wn = nodes_[w_seg_id].name;
 
@@ -2812,10 +2776,7 @@ void GfaDeoverlapExpandRewirer::rewire_existing_edges_() {
         const std::string& v_name = graph_.nodes_[v_seg_id].name;
         const std::string& w_name = graph_.nodes_[w_seg_id].name;
 
-        if (arc.ov != arc.ow) {
-            error_stream() << "The link between " << v_name << " and " << w_name << " has a different overlap length on each node\n";
-            std::exit(1);
-        }
+        if (arc.ov != arc.ow) exit_error("The link between " + v_name + " and " + w_name + " has a different overlap length on each node", Exit::input);
 
         if ((arc.ov == 0 || arc.ov == INT32_MAX) && (arc.ow == 0 || arc.ow == INT32_MAX) && trivial_segment_(v_seg_id) && trivial_segment_(w_seg_id)) {
             emit_bridge_edge_(arc.source, arc.target);
@@ -3074,10 +3035,7 @@ bool GfaDeoverlapExpandRewirer::mark_piece_original_(SegReplace::Seg piece) {
 }
 
 std::vector<Vertex> GfaDeoverlapExpandRewirer::materialize_chain_(const Chain_& chain) {
-    if (chain.expansion.size() != chain.sample_ids.size() || chain.expansion.size() != chain.variant_tags.size()) {
-        error_stream() << "Sample and variant tags do not match the merged nodes\n";
-        std::exit(1);
-    }
+    if (chain.expansion.size() != chain.sample_ids.size() || chain.expansion.size() != chain.variant_tags.size()) exit_error("Sample and variant tags do not match the merged nodes", Exit::internal);
 
     std::vector<Vertex> walk;
     walk.reserve(chain.expansion.size());
@@ -3098,10 +3056,7 @@ NodeId GfaDeoverlapExpandRewirer::materialize_segment_(
 ) {
     const NodeId original_sid(static_cast<uint32_t>(SegReplace::Interval::seg_id(s)));
 
-    if (original_sid >= graph_.nodes_.size()) {
-        error_stream() << "Invalid node id in a merge: " << original_sid << "\n";
-        std::exit(1);
-    }
+    if (original_sid >= graph_.nodes_.size()) exit_error("Invalid node id in a merge: " + std::to_string(original_sid), Exit::internal);
 
     const bool full_interval = SegReplace::Interval::beg(s) == 0 && SegReplace::Interval::end(s) == graph_.nodes_[original_sid].length;
 

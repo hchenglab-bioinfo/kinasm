@@ -8,10 +8,7 @@
 GzChunkReader::GzChunkReader(const std::string& file_path, uint32_t threads)
     : file_path_(file_path) {
     file_ = bgzf_open(file_path_.c_str(), "r");
-    if (!file_) {
-        error_stream() << file_path_ << ": No such file or directory\n";
-        std::exit(1);
-    }
+    if (!file_) exit_file_error(file_path_);
     if (threads > 1) bgzf_mt(file_, std::min<uint32_t>(threads, HTS_MAX_THREADS), 0);
 }
 
@@ -43,8 +40,8 @@ void GzChunkReader::close() {
 bool GzChunkReader::readChunk() {
     const ssize_t n = bgzf_read(file_, buffer_.get(), chunk_size_);
     if (n < 0) {
-        error_stream() << file_path_ << ": read error\n";
-        std::exit(1);
+        const bool io = file_->errcode & BGZF_ERR_IO;  // else zlib, header or CRC errors: the data are corrupt
+        exit_error(file_path_ + (io ? ": read error" : ": corrupt compressed data"), io ? Exit::io : Exit::input);
     }
     buffer_pos_ = 0;
     buffer_end_ = static_cast<size_t>(n);

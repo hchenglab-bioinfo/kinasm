@@ -1,42 +1,61 @@
 #include "OptionParser.hpp"
 #include "OptionParser_helper.hpp"
-#include "CollapseConfig.hpp"
+#include "coasm.hpp"
+#include "denovo.hpp"
 #include "gfa_name_check.hpp"
+#include "input_check.hpp"
 #include "ProgramMetadata.hpp"
 #include "logger.hpp"
-#include "get_time.hpp"
 
 #include <getopt.h>
-#include <cerrno>
-#include <cctype>
-#include <cmath>
 #include <cstdlib>
+#include <cstring>
+#include <filesystem>
 #include <iostream>
 #include <algorithm>
-#include <iomanip>
-#include <limits>
-#include <sstream>
+#include <set>
+#include <tuple>
 #include <utility>
 
+static void read_input_arg_(const char* arg, std::string& input) {
+    if (!input.empty()) exit_error("-i/--input may be given only once", Exit::usage);
+    input = parse_file_arg_(arg, "-i/--input");
+}
+
+// getopt_long returned '?': an unknown option, or one missing its value or given a value it does not take; a bad short option inside a cluster leaves optind on the cluster
+[[noreturn]] static void exit_bad_option_(int argc, char** argv, const char* command, const char* short_opts) {
+    const bool in_cluster = optind < argc && argv[optind][0] == '-' && argv[optind][1] != '-' && optopt > 0 && optopt < 128 && std::strchr(argv[optind] + 1, optopt);
+    const std::string last = argv[optind - 1];
+    const bool is_long = !in_cluster && last.starts_with("--");
+    const std::string token = is_long ? last.substr(0, last.find('=')) : std::string("-") + static_cast<char>(optopt);
+    const bool known = is_long ? optopt != 0 : std::strchr(short_opts, optopt) != nullptr;
+    const char* reason = !known ? ": unknown option" : is_long && last.find('=') != std::string::npos ? " takes no value" : " needs a value";
+    exit_error(token + reason + "; see " + argv[0] + " " + command + " -h", Exit::usage);
+}
+
+static table_reader::SampleTable read_input_table_(const std::string& input, bool needs_child) {
+    if (input.empty()) exit_error("-i/--input is required", Exit::usage);
+    input_check::check_input_file(input);
+    return table_reader::read_sample_table(input, needs_child);
+}
+
+static void check_prefix_(const std::string& prefix) {
+    if (prefix.empty()) exit_error("-p/--prefix is required", Exit::usage);
+    const std::string folder = std::filesystem::path(prefix).parent_path().string();
+    if (folder.empty()) return;
+    std::error_code error;
+    const bool is_folder = std::filesystem::is_directory(folder, error);
+    if (error == std::errc::no_such_file_or_directory) exit_error("-p/--prefix: folder " + folder + " does not exist", Exit::usage);
+    if (error && error != std::errc::not_a_directory) exit_error("-p/--prefix: " + folder + ": " + error.message(), Exit::io);
+    if (!is_folder) exit_error("-p/--prefix: " + folder + " is not a folder", Exit::usage);
+}
+
 static void validate_and_print(int argc, char** argv, AppConfig& cfg) {
-    using std::left;
-    using std::setw;
+    auto ensure = [](bool ok, const std::string& msg) { if (!ok) exit_error(msg, Exit::usage); };
+    if (optind + 1 < argc) exit_error(std::string("unexpected argument: ") + argv[optind + 1], Exit::usage);
 
-    auto die    = [&](const std::string& msg){ error_stream() << msg << "\n"; std::exit(1); };
-    auto ensure = [&](bool ok, const std::string& msg){ if (!ok) die(msg); };
-    auto onoff  = [](bool b){ return b ? "ON" : "OFF"; };
-    if (optind + 1 < argc) die(std::string("unexpected argument: ") + argv[optind + 1]);
-
-    const int KEYW = 25;
-
-    auto kv = [&](const std::string& key, const auto& val) {
-        std::ostringstream oss;
-        oss << left << setw(KEYW) << key << ": " << val;
-        log_stream() << oss.str() << "\n";
-    };
-
+    ensure(cfg.global.threads >= 1, "-t/--threads must be >= 1");
     if (cfg.global.debug) { cfg.global.threads = 1; set_debug(true); }
-    ensure(cfg.global.threads >= 1, "threads must be >= 1");
     if (cfg.map.use_wfa) {
         ensure(cfg.global.kmerLen >= 1 && cfg.global.kmerLen <= 61, "k-mer length must be in [1,61] when using WFA");
     } else {
@@ -48,51 +67,8 @@ static void validate_and_print(int argc, char** argv, AppConfig& cfg) {
         ensure(cfg.map.max_occ >= 1, "--max_occ must be >= 1");
     }
 
-    const char* mode =
-        cfg.mode == ToolMode::collapse   ? "collapse" :
-        cfg.mode == ToolMode::msreads    ? "msreads" :
-        cfg.mode == ToolMode::msfix      ? "msfix" :
-        cfg.mode == ToolMode::gapfill    ? "gapfill" :
-        cfg.mode == ToolMode::file2map   ? "file2map" :
-        cfg.mode == ToolMode::mapq_boost ? "mapq_boost" :
-        cfg.mode == ToolMode::liftover   ? "liftover" :
-        cfg.mode == ToolMode::clean      ? "clean" :
-        cfg.mode == ToolMode::stat       ? "stat" :
-        cfg.mode == ToolMode::seq        ? "seq" :
-        cfg.mode == ToolMode::bubble     ? "bubble" :
-        cfg.mode == ToolMode::augment    ? "augment" :
-        cfg.mode == ToolMode::deoverlap  ? "deoverlap" :
-        cfg.mode == ToolMode::gfa2fa     ? "gfa2fa" :
-        cfg.mode == ToolMode::depth      ? "depth" :
-        cfg.mode == ToolMode::align      ? "align" :
-        cfg.mode == ToolMode::ressit     ? "ressit" :
-        cfg.mode == ToolMode::split      ? "split" :
-        "unknown";
-
     switch (cfg.mode) {
         case ToolMode::collapse:
-            ensure(
-                !cfg.collapse.configFile.empty(),
-                "-i/--input is required"
-            );
-            ensure(
-                cfg.collapse.input.sampleNames.size() == cfg.collapse.input.utgFiles.size(),
-                "invalid collapse input: sample and utg counts differ"
-            );
-            ensure(
-                !cfg.collapse.input.ctg_mode() ||
-                    (cfg.collapse.input.ctg1Files.size() == cfg.collapse.input.utgFiles.size() &&
-                     cfg.collapse.input.ctg2Files.size() == cfg.collapse.input.utgFiles.size()),
-                "invalid CTG input: utg, ctg1, and ctg2 counts differ"
-            );
-            ensure(
-                cfg.collapse.input.vcfFiles.empty() || cfg.collapse.input.ctg_mode(),
-                "VCF input is only supported in CTG mode"
-            );
-            ensure(
-                cfg.collapse.input.vcfFiles.empty() || cfg.collapse.input.vcfFiles.size() == cfg.collapse.input.ctg1Files.size(),
-                "invalid CTG input: VCF and sample counts differ"
-            );
             ensure(
                 cfg.collapse.ctg_anchor_cov >= 0.0 && cfg.collapse.ctg_anchor_cov <= 1.0,
                 "--ctg_anchor_cov must be in [0,1]"
@@ -106,20 +82,13 @@ static void validate_and_print(int argc, char** argv, AppConfig& cfg) {
                 "--ctg_end must be in [0,1]"
             );
             ensure(
-                !cfg.collapse.anchor_only || cfg.collapse.input.ctg_mode(),
+                !cfg.collapse.anchor_only || cfg.collapse.table.has_column("ctg1"),
                 "--anchor_only is only supported in CTG mode"
             );
+            check_prefix_(cfg.collapse.prefix);
             ensure(
-                !cfg.collapse.prefix.empty(),
-                "-p/--prefix is required"
-            );
-            ensure(
-                cfg.collapse.iterations >= 1 || cfg.collapse.input.ctg_mode(),
+                cfg.collapse.iterations >= 1 || cfg.collapse.table.has_column("ctg1"),
                 "--iterations must be >= 1 (0 only in CTG mode)"
-            );
-            ensure(
-                !cfg.collapse.min_covs.empty(),
-                "--min_cov must contain at least one value"
             );
             for (double x : cfg.collapse.min_covs) {
                 ensure(
@@ -127,10 +96,6 @@ static void validate_and_print(int argc, char** argv, AppConfig& cfg) {
                     "--min_cov values must be in [0,1]"
                 );
             }
-            ensure(
-                !cfg.collapse.min_eqs.empty(),
-                "--min_eq must contain at least one value"
-            );
             for (int x : cfg.collapse.min_eqs) {
                 ensure(
                     x > 0,
@@ -146,12 +111,12 @@ static void validate_and_print(int argc, char** argv, AppConfig& cfg) {
                 "--repeat_norm_len must be >= 0"
             );
             ensure(
-                cfg.collapse.repeat_sample.empty() || (cfg.collapse.input.ctg_mode() && cfg.collapse.repeat_mask_max_period > 0),
+                cfg.collapse.repeat_sample.empty() || (cfg.collapse.table.has_column("ctg1") && cfg.collapse.repeat_mask_max_period > 0),
                 "--repeat_sample needs CTG mode and --repeat_mask"
             );
             for (const std::string& name : cfg.collapse.repeat_sample) {
                 ensure(
-                    std::find(cfg.collapse.input.sampleNames.begin(), cfg.collapse.input.sampleNames.end(), name) != cfg.collapse.input.sampleNames.end(),
+                    cfg.collapse.table.has_sample(name),
                     "--repeat_sample: " + name + " is no sample of -i/--input"
                 );
             }
@@ -199,10 +164,6 @@ static void validate_and_print(int argc, char** argv, AppConfig& cfg) {
                 cfg.bubble.stall_rounds >= 0,
                 "--stall_rounds must be >= 0"
             );
-            ensure(
-                !cfg.collapse.same_sims.empty(),
-                "--same_sim must contain at least one value"
-            );
             for (double x : cfg.collapse.same_sims) {
                 ensure(
                     x >= 0.0 && x <= 1.0,
@@ -210,20 +171,8 @@ static void validate_and_print(int argc, char** argv, AppConfig& cfg) {
                 );
             }
             ensure(
-                !cfg.collapse.same_lens.empty(),
-                "--same_len must contain at least one value"
-            );
-            ensure(
-                !cfg.collapse.diff_src_lens.empty(),
-                "--diff_src_len must contain at least one value"
-            );
-            ensure(
                 cfg.bubble.homo_paths >= 1,
                 "--homo_paths must be >= 1"
-            );
-            ensure(
-                !cfg.collapse.diff_sims.empty(),
-                "--diff_sim must contain at least one value"
             );
             for (double x : cfg.collapse.diff_sims) {
                 ensure(
@@ -231,10 +180,6 @@ static void validate_and_print(int argc, char** argv, AppConfig& cfg) {
                     "--diff_sim values must be in [0,1]"
                 );
             }
-            ensure(
-                !cfg.collapse.diff_lens.empty(),
-                "--diff_len must contain at least one value"
-            );
             ensure(
                 cfg.bubble.homo_k >= 1 && cfg.bubble.homo_k <= 28,
                 "--homo_k must be in [1,28]"
@@ -248,20 +193,12 @@ static void validate_and_print(int argc, char** argv, AppConfig& cfg) {
                 "--homo_extend must be > 0"
             );
             ensure(
-                cfg.bubble.homo_bits > 0,
-                "--homo_bits must be > 0"
-            );
-            ensure(
                 cfg.bubble.homo_hashes > 0,
                 "--homo_hashes must be > 0"
             );
             ensure(
-                cfg.map.zdrop >= 0,
-                "--zdrop must be >= 0"
-            );
-            ensure(
-                !cfg.collapse.min_matches.empty(),
-                "--min_match must contain at least one value"
+                cfg.map.zdrop >= 1,
+                "--zdrop must be >= 1"
             );
             for (double x : cfg.collapse.min_matches) {
                 ensure(
@@ -269,10 +206,6 @@ static void validate_and_print(int argc, char** argv, AppConfig& cfg) {
                     "--min_match values must be in [0,1]"
                 );
             }
-            ensure(
-                !cfg.collapse.min_ali_ratios.empty(),
-                "--min_ali_ratio must contain at least one value"
-            );
             for (double x : cfg.collapse.min_ali_ratios) {
                 ensure(
                     x >= 0.0 && x <= 1.0,
@@ -303,18 +236,11 @@ static void validate_and_print(int argc, char** argv, AppConfig& cfg) {
                 "-g/--gfa is required"
             );
             ensure(
-                !cfg.msreads.config_file.empty(),
-                "-i/--input is required"
-            );
-            ensure(
                 std::any_of(cfg.msreads.map_files.begin(), cfg.msreads.map_files.end(), MsReadsOpts::is_reads_map) &&
                     !std::all_of(cfg.msreads.map_files.begin(), cfg.msreads.map_files.end(), MsReadsOpts::is_reads_map),
                 "-m/--map needs the collapse coordinate maps and the <prefix>.<sample>.reads.map.gz files"
             );
-            ensure(
-                !cfg.msreads.prefix.empty(),
-                "-p/--prefix is required"
-            );
+            check_prefix_(cfg.msreads.prefix);
             ensure(
                 cfg.msreads.win > 0 && cfg.msreads.step > 0,
                 "--win and --step must be > 0"
@@ -345,18 +271,29 @@ static void validate_and_print(int argc, char** argv, AppConfig& cfg) {
             );
             break;
 
+        case ToolMode::coasm:
+            ensure(!cfg.coasm.msreads.empty(), "--msreads is required");
+            ensure(!cfg.coasm.hifiasm.empty(), "--hifiasm is required");
+            check_prefix_(cfg.coasm.prefix);
+            ensure(cfg.coasm.hifiasm_threads >= 1, "--hifiasm_threads must be >= 1");
+            break;
+
         case ToolMode::msfix:
             ensure(!cfg.msfix.gfa_file.empty(), "-g/--gfa is required");
             ensure(!cfg.msfix.regions_file.empty(), "-r/--regions is required");
             ensure(!cfg.msfix.asm_file.empty(), "-a/--asm is required");
-            ensure(!cfg.msfix.prefix.empty(), "-p/--prefix is required");
+            check_prefix_(cfg.msfix.prefix);
             ensure(cfg.collapse.min_covs.back() >= 0.0 && cfg.collapse.min_covs.back() <= 1.0, "--min_cov must be in [0,1]");
             ensure(cfg.collapse.min_matches.back() >= 0.0 && cfg.collapse.min_matches.back() <= 1.0, "--min_match must be in [0,1]");
             ensure(cfg.collapse.min_ali_ratios.back() >= 0.0 && cfg.collapse.min_ali_ratios.back() <= 1.0, "--min_ali_ratio must be in [0,1]");
             ensure(cfg.collapse.trim_ovlp >= 0.0 && cfg.collapse.trim_ovlp <= 1.0, "--trim_ovlp must be in [0,1]");
             ensure(cfg.collapse.min_eqs.back() >= 1, "--min_eq must be >= 1");
+            ensure(cfg.collapse.trim_len > 0, "--trim_len must be > 0");
+            ensure(cfg.collapse.max_cut_rounds >= 1, "--max_cut_rounds must be >= 1");
+            ensure(cfg.map.zdrop >= 1, "--zdrop must be >= 1");
             ensure(cfg.msfix.haploid_overlap >= 0.0 && cfg.msfix.haploid_overlap <= 1.0 && cfg.msfix.haploid_dup >= 0.0 && cfg.msfix.haploid_dup <= 1.0, "--haploid_overlap and --haploid_dup must be in [0,1]");
             ensure(cfg.msfix.misplaced_overlap == 0.0 || (cfg.msfix.misplaced_overlap > 0.5 && cfg.msfix.misplaced_overlap <= 1.0), "--misplaced_overlap must be 0 or in (0.5,1]");
+            ensure(cfg.collapse.mm2_preset == "asm5" || cfg.collapse.mm2_preset == "asm10" || cfg.collapse.mm2_preset == "asm20", "-x/--preset must be asm5, asm10 or asm20");
             break;
 
         case ToolMode::gapfill:
@@ -364,10 +301,7 @@ static void validate_and_print(int argc, char** argv, AppConfig& cfg) {
                 !cfg.gapfill.gfa_file.empty(),
                 "-g/--gfa is required"
             );
-            ensure(
-                !cfg.gapfill.prefix.empty(),
-                "-p/--prefix is required"
-            );
+            check_prefix_(cfg.gapfill.prefix);
             ensure(
                 cfg.gapfill.max_depth >= 1,
                 "--max_depth must be >= 1"
@@ -401,51 +335,32 @@ static void validate_and_print(int argc, char** argv, AppConfig& cfg) {
                 "--phase_prob must be in [0,1]"
             );
             ensure(
-                cfg.gapfill.trio.empty() || (cfg.gapfill.trio.size() == 2 && cfg.gapfill.trio[0] != cfg.gapfill.trio[1]),
-                "--trio takes two different samples, the father then the mother: PAT,MAT"
-            );
-            ensure(
-                cfg.gapfill.full_phase.empty() == cfg.gapfill.trio.empty(),
-                cfg.gapfill.trio.empty() ? "--full_phase needs --trio; give Hi-C or Pore-C samples to --part_phase" : "--trio needs --full_phase"
-            );
-            ensure(
-                cfg.gapfill.trio.empty() || std::any_of(cfg.gapfill.full_phase.begin(), cfg.gapfill.full_phase.end(),
-                    [&](const std::string& sample) { return sample != cfg.gapfill.trio[0] && sample != cfg.gapfill.trio[1]; }),
-                "--full_phase needs a child, a sample not in --trio"
-            );
-            ensure(
                 cfg.gapfill.vcf_coord == "gapfill" || cfg.gapfill.vcf_coord == "original",
                 "--vcf_coord must be gapfill or original"
             );
             ensure(
-                cfg.gapfill.vcf_coord == "gapfill" || cfg.gapfill.vcf_sample != "primary" || !cfg.gapfill.trio.empty(),
+                cfg.gapfill.vcf_coord == "gapfill" || !cfg.gapfill.vcf_primary(),
                 "--vcf_coord original is not for the primary, which exists only after gap filling: give --vcf_sample"
             );
             ensure(
-                std::none_of(cfg.gapfill.part_phase.begin(), cfg.gapfill.part_phase.end(), [&](const std::string& sample) {
-                    return std::binary_search(cfg.gapfill.full_phase.begin(), cfg.gapfill.full_phase.end(), sample) || std::count(cfg.gapfill.trio.begin(), cfg.gapfill.trio.end(), sample);
-                }),
-                "a --trio or --full_phase sample cannot also be in --part_phase"
+                std::none_of(cfg.gapfill.part_phase.begin(), cfg.gapfill.part_phase.end(), [&](const std::string& sample) { return cfg.gapfill.family.has(sample); }),
+                "a pat, mat or child sample of -i cannot also be in --part_phase"
             );
             ensure(
-                cfg.gapfill.trio.empty() || cfg.gapfill.part_phase != std::vector<std::string>{"all"},
-                "--part_phase all takes every sample and co-assembly: with --trio and --full_phase, list the --part_phase samples"
+                !cfg.gapfill.family.has_roles() || cfg.gapfill.part_phase != std::vector<std::string>{"all"},
+                "--part_phase all takes every sample and co-assembly: in a trio run, list the --part_phase samples"
             );
             ensure(
-                cfg.gapfill.trio.empty() || cfg.gapfill.mosaic_freq == 0,
-                "--mosaic_freq compares the samples of one individual: leave it at 0 with --trio, which marks de novo alleles"
+                !cfg.gapfill.family.has_roles() || cfg.gapfill.mosaic_freq == 0,
+                "--mosaic_freq compares the samples of one individual: leave it at 0 in a trio run, which marks de novo alleles"
             );
             ensure(
-                cfg.gapfill.trio.empty() || (cfg.gapfill.haploid_overlap <= 0.0 && cfg.gapfill.misplaced_overlap <= 0.0 && cfg.gapfill.haploid_ref.empty()),
-                "--trio moves no contig to the other haplotype: leave out --haploid_ref and keep --haploid_overlap and --misplaced_overlap at 0"
+                !cfg.gapfill.family.has_roles() || (cfg.gapfill.haploid_overlap <= 0.0 && cfg.gapfill.misplaced_overlap <= 0.0 && cfg.gapfill.haploid_ref.empty()),
+                "a trio run moves no contig to the other haplotype: leave out --haploid_ref and keep --haploid_overlap and --misplaced_overlap at 0"
             );
             ensure(
                 cfg.gapfill.min_shared > 0,
                 "--min_shared must be > 0"
-            );
-            ensure(
-                cfg.gapfill.min_contig > 0,
-                "--min_contig must be > 0"
             );
             ensure(
                 cfg.gapfill.max_gap > 0,
@@ -493,8 +408,25 @@ static void validate_and_print(int argc, char** argv, AppConfig& cfg) {
                 "--min_ali_ratio must be in [0,1]"
             );
             ensure(
+                cfg.map.zdrop >= 1,
+                "--zdrop must be >= 1"
+            );
+            ensure(
                 cfg.gapfill.mm2_preset == "asm5" || cfg.gapfill.mm2_preset == "asm10" || cfg.gapfill.mm2_preset == "asm20" || cfg.gapfill.mm2_preset == "sr" || cfg.gapfill.mm2_preset == "lr:hq",
                 "--preset must be asm5, asm10, asm20, sr, or lr:hq"
+            );
+            break;
+
+        case ToolMode::denovo:
+            ensure(!cfg.denovo.vcfs.empty(), "--vcf is required");
+            check_prefix_(cfg.denovo.prefix);
+            ensure(
+                cfg.denovo.flank >= cfg.denovo.span,
+                "--flank " + std::to_string(cfg.denovo.flank) + " is shorter than --span " + std::to_string(cfg.denovo.span) + ": no candidate could be placed"
+            );
+            ensure(
+                cfg.denovo.copy_flank >= cfg.denovo.span,
+                "--copy_flank " + std::to_string(cfg.denovo.copy_flank) + " is shorter than --span " + std::to_string(cfg.denovo.span) + ": no copy could be placed"
             );
             break;
 
@@ -531,14 +463,6 @@ static void validate_and_print(int argc, char** argv, AppConfig& cfg) {
                 "--batch must be >= 1"
             );
             ensure(
-                cfg.mapq_boost.mapq_low >= 0 && cfg.mapq_boost.mapq_low <= 255,
-                "--mapq_low must be in [0,255]"
-            );
-            ensure(
-                cfg.mapq_boost.mapq_cap >= 0 && cfg.mapq_boost.mapq_cap <= 255,
-                "--mapq_cap must be in [0,255]"
-            );
-            ensure(
                 cfg.mapq_boost.lift.hops >= 1,
                 "--lift_hops must be >= 1"
             );
@@ -566,10 +490,10 @@ static void validate_and_print(int argc, char** argv, AppConfig& cfg) {
                 cfg.mapq_boost.close_as_eps > 0.0 && cfg.mapq_boost.close_as_eps <= 1.0,
                 "--close_as_eps must be in (0,1]"
             );
-            ensure(
-                cfg.global.threads >= 1,
-                "-t/--threads must be >= 1"
-            );
+            for (const auto& [name, scale, weight] : {std::tuple{"mapq", cfg.mapq_boost.scale_mapq, cfg.mapq_boost.weight_mapq}, {"rs", cfg.mapq_boost.scale_rs, cfg.mapq_boost.weight_rs}, {"as", cfg.mapq_boost.scale_as, cfg.mapq_boost.weight_as}, {"ml", cfg.mapq_boost.scale_ml, cfg.mapq_boost.weight_ml}, {"nm", cfg.mapq_boost.scale_nm, cfg.mapq_boost.weight_nm}}) {
+                ensure(scale > 0.0, std::string("--scale_") + name + " must be > 0");
+                ensure(weight >= 0.0, std::string("--weight_") + name + " must be >= 0");
+            }
             if ((!cfg.ressit.genome_file.empty() || cfg.ressit.enzymes.size() > 0)) {
                 ensure(!cfg.ressit.genome_file.empty(), "-g/--genome is required");
                 ensure(!cfg.ressit.enzymes.empty(), "-e/--enzyme is required");
@@ -674,10 +598,7 @@ static void validate_and_print(int argc, char** argv, AppConfig& cfg) {
                 !cfg.clean.ctg_files.empty(),
                 "-c/--ctg is required"
             );
-            ensure(
-                !cfg.clean.prefix.empty(),
-                "-p/--prefix is required"
-            );
+            check_prefix_(cfg.clean.prefix);
             ensure(
                 cfg.clean.min_reads >= 1,
                 "--min_reads must be >= 1"
@@ -706,7 +627,7 @@ static void validate_and_print(int argc, char** argv, AppConfig& cfg) {
             );
             ensure(
                 !cfg.seq.pathFile.empty(),
-                "-p/--path is required"
+                "--path is required"
             );
             break;
 
@@ -715,10 +636,7 @@ static void validate_and_print(int argc, char** argv, AppConfig& cfg) {
                 !cfg.bubble.gfaFiles.empty(),
                 "-g/--gfa is required"
             );
-            ensure(
-                !cfg.bubble.prefix.empty(),
-                "-p/--prefix is required"
-            );
+            check_prefix_(cfg.bubble.prefix);
             ensure(
                 cfg.bubble.max_depth >= 1,
                 "--max_depth must be >= 1"
@@ -768,10 +686,6 @@ static void validate_and_print(int argc, char** argv, AppConfig& cfg) {
                 "--same_sim must be in [0,1]"
             );
             ensure(
-                cfg.bubble.same_len >= 0,
-                "--same_len must be >= 0"
-            );
-            ensure(
                 cfg.bubble.diff_src_len >= 0,
                 "--diff_src_len must be >= 0"
             );
@@ -784,10 +698,6 @@ static void validate_and_print(int argc, char** argv, AppConfig& cfg) {
                 "--diff_sim must be in [0,1]"
             );
             ensure(
-                cfg.bubble.diff_len >= 0,
-                "--diff_len must be >= 0"
-            );
-            ensure(
                 cfg.bubble.homo_k >= 1 && cfg.bubble.homo_k <= 28,
                 "--homo_k must be in [1,28]"
             );
@@ -798,10 +708,6 @@ static void validate_and_print(int argc, char** argv, AppConfig& cfg) {
             ensure(
                 cfg.bubble.homo_extend > 0,
                 "--homo_extend must be > 0"
-            );
-            ensure(
-                cfg.bubble.homo_bits > 0,
-                "--homo_bits must be > 0"
             );
             ensure(
                 cfg.bubble.homo_hashes > 0,
@@ -819,10 +725,7 @@ static void validate_and_print(int argc, char** argv, AppConfig& cfg) {
                 !cfg.augment.vcf_file.empty(),
                 "-v/--vcf is required"
             );
-            ensure(
-                !cfg.augment.prefix.empty(),
-                "-p/--prefix is required"
-            );
+            check_prefix_(cfg.augment.prefix);
             ensure(
                 cfg.collapse.min_match >= 0.0 && cfg.collapse.min_match <= 1.0,
                 "--min_match must be in [0,1]"
@@ -840,6 +743,10 @@ static void validate_and_print(int argc, char** argv, AppConfig& cfg) {
                 "--max_cut_rounds must be >= 1"
             );
             ensure(
+                cfg.map.zdrop >= 1,
+                "--zdrop must be >= 1"
+            );
+            ensure(
                 cfg.collapse.mm2_preset == "asm5" || cfg.collapse.mm2_preset == "asm10" || cfg.collapse.mm2_preset == "asm20" || cfg.collapse.mm2_preset == "sr" || cfg.collapse.mm2_preset == "lr:hq",
                 "-x/--preset must be one of: asm5, asm10, asm20, sr, lr:hq"
             );
@@ -850,10 +757,7 @@ static void validate_and_print(int argc, char** argv, AppConfig& cfg) {
                 !cfg.collapse.gfaFiles.empty(),
                 "-g/--gfa is required"
             );
-            ensure(
-                !cfg.collapse.prefix.empty(),
-                "-p/--prefix is required"
-            );
+            check_prefix_(cfg.collapse.prefix);
             ensure(
                 cfg.collapse.min_eq >= 1,
                 "--min_eq must be >= 1"
@@ -875,8 +779,8 @@ static void validate_and_print(int argc, char** argv, AppConfig& cfg) {
                 "--min_trans_len must be >= 0"
             );
             ensure(
-                cfg.map.zdrop >= 0,
-                "--zdrop must be >= 0"
+                cfg.map.zdrop >= 1,
+                "--zdrop must be >= 1"
             );
             ensure(
                 cfg.collapse.min_match >= 0.0 && cfg.collapse.min_match <= 1.0,
@@ -948,6 +852,10 @@ static void validate_and_print(int argc, char** argv, AppConfig& cfg) {
                 "-g/--gfa is required"
             );
             ensure(
+                cfg.map.preset == "hifi" || cfg.map.preset == "ont" || cfg.map.preset == "illumina" || cfg.map.preset == "asm5" || cfg.map.preset == "other",
+                "-x/--preset must be hifi, ont, illumina, asm5 or other"
+            );
+            ensure(
                 !cfg.map.reads.empty(),
                 "-r/--read is required"
             );
@@ -988,6 +896,7 @@ static void validate_and_print(int argc, char** argv, AppConfig& cfg) {
                 !cfg.split.gfaFiles.empty(),
                 "-g/--gfa is required"
             );
+            check_prefix_(cfg.split.prefix);
             ensure(
                 cfg.split.gfaNames.empty() || cfg.split.gfaNames.size() == cfg.split.gfaFiles.size(),
                 "-n/--name must have the same number of values as -g/--gfa"
@@ -1002,8 +911,8 @@ void help(std::ostream& out, char** argv, bool advanced) {
         << "Usage: " << argv[0] << " <subcommand> [options]\n\n"
         << program::description << "\n"
         << "Typical runs:\n"
-        << "  trio:    collapse -> gapfill --trio\n"
-        << "  samples: collapse -> msreads -> (co-assemble the listed reads) -> msfix -> gapfill\n\n"
+        << "  trio:    trio, or collapse -> gapfill [-> denovo, with HiFi of pat, mat and every child]\n"
+        << "  samples: samples, or collapse -> msreads [-> coasm, with hifiasm] -> msfix -> gapfill\n\n"
         << "Version: " << program::version << "\n"
         << "Date:    " << program::build_date << "\n";
 
@@ -1013,11 +922,19 @@ void help(std::ostream& out, char** argv, bool advanced) {
 
     hp.blank();
 
-    hp.section("Main pipeline (run in this order)");
+    hp.section("Pipelines (one command)");
+    hp.line("trio", "", "merge a family's assemblies, fill gaps and check the children's de novo calls");
+    hp.line("samples", "", "merge samples of one person, co-assemble weak regions and fill the gaps");
+
+    hp.blank();
+
+    hp.section("Main steps (run in this order)");
     hp.line("collapse", "", "merge the input graphs into one, with the shared sequence as shared nodes");
     hp.line("msreads", "", "find low-confidence and gap regions and list their reads for re-assembly");
+    hp.line("coasm", "", "co-assemble each listed region with hifiasm from every sample's reads");
     hp.line("msfix", "", "add the co-assemblies to the graph and patch the low-confidence stretches");
     hp.line("gapfill", "", "fill each sample's contig gaps and write the final haplotypes");
+    hp.line("denovo", "", "check the children's new alleles in the trio's assemblies and reads");
 
     hp.blank();
 
@@ -1029,15 +946,15 @@ void help(std::ostream& out, char** argv, bool advanced) {
     hp.blank();
 
     hp.section("Graph tools");
-    hp.line("clean", "", "remove UTG links joining unitigs whose reads lie on different contigs (beta)");
     hp.line("stat", "", "print the node, link, path and read placement counts of GFA files");
     hp.line("seq", "", "extract sequences along paths from a GFA");
     hp.line("bubble", "", "find bubbles in a GFA and write them as GFA (and VCF)");
-    hp.line("augment", "", "add the ALT alleles of a VCF to a GFA as bubbles");
 
     if (advanced) {
         hp.blank();
         hp.section("Advanced");
+        hp.line("clean", "", "remove UTG links joining unitigs whose reads lie on different contigs (beta)");
+        hp.line("augment", "", "add the ALT alleles of a VCF to a GFA as bubbles");
         hp.line("deoverlap", "", "remove the overlaps between linked nodes, e.g. of hifiasm p_utg");
         hp.line("gfa2fa", "", "write GFA nodes to FASTA, padding short nodes with linked-node sequence");
         hp.line("depth", "", "compute the read depth of each GFA node");
@@ -1057,7 +974,7 @@ void help(std::ostream& out, char** argv, bool advanced) {
 }
 
 static void help_lift_options_(HelpPrinter& hp, const LiftOpts& defaults, bool advanced, bool filters) {
-    hp.line("--lift_hops", "INT", "chain at most INT map records to reach a contig; 1: direct matches only [" + std::to_string(defaults.hops) + "]");
+    hp.line("--lift_hops", "INT", "chain up to INT map records to reach a contig; 1: direct matches only [" + std::to_string(defaults.hops) + "]");
     if (!advanced) return;
     hp.line("--lift_branch", "INT", "at each hop, go on only from the INT longest matches [" + std::to_string(defaults.branch) + "]");
     if (filters) {
@@ -1073,19 +990,20 @@ void help_collapse(std::ostream& out, char** argv, bool advanced) {
     out
         << "Usage: " << argv[0] << " collapse -i FILE [options]\n\n"
         << "Merge the input GFAs into one graph, where the sequence they share becomes shared nodes\n";
+    add_collapse_options(hp, advanced);
+}
 
+void add_collapse_options(HelpPrinter& hp, bool advanced) {
     hp.blank();
 
     hp.section("Input/Output");
-    hp.line("-i, --input", "FILE", "sample table: a header line, then one sample per line, whitespace-separated");
-    hp.note(" * UTG mode: sample  utg");
-    hp.note(" * CTG mode: sample  utg  ctg1  ctg2  [vcf]");
+    hp.line("-i, --input", "FILE", "sample table; uses sample, utg[, role, ctg1, ctg2, vcf]");
+    hp.note(" * UTG mode: sample utg; CTG mode: also ctg1 ctg2");
+    hp.note(" * pat and mat roles: --repeat_mask 0,0,0 unless given");
     hp.line("-p, --prefix", "STR", "output prefix [" + CollapseOpts().prefix + "]");
-    hp.note(" * <prefix>.iterN.collapse.{gfa,noseq.gfa,map}.gz");
-    hp.note(" * CTG: also <prefix>.<sample>.collapse.{gfa,noseq.gfa,map}.gz");
-    hp.note(" * CTG: <prefix>.<sample>.reads.map.gz: its reads on its contigs and unitigs");
+    hp.note(" * <prefix>.iterN.collapse.{gfa,noseq.gfa,map}.gz; CTG: also <prefix>.<sample>.collapse.*");
+    hp.note(" * CTG: <prefix>.<sample>.reads.map.gz: its reads on its contigs/unitigs");
     hp.note(" * CTG: *.paf.gz, *.all.paf.gz: the kept and all contig alignments");
-    hp.line("--resume", "", "continue a stopped run from the step it stopped in");
 
     hp.blank();
 
@@ -1098,19 +1016,19 @@ void help_collapse(std::ostream& out, char** argv, bool advanced) {
 
     hp.section("Align options");
     if (advanced) {
-        hp.line("-x, --preset", "STR", "minimap2 preset: asm5/asm10/asm20/sr/lr:hq; -k, -w and -z override it [" + CollapseOpts().mm2_preset + "]");
+        hp.line("-x, --preset", "STR", "minimap2 preset asm5/asm10/asm20/sr/lr:hq; -k/-w/-z override [" + CollapseOpts().mm2_preset + "]");
         hp.line("--use_wfa", "", "align with WFA instead of minimap2 (not implemented yet)");
         hp.line("--min_freq", "FLOAT", "ignore the most repetitive FLOAT fraction of minimizers [" + format_double_(MapOpts().min_freq) + "]");
         hp.line("--max_occ", "INT", "ignore minimizers seen more than INT times [" + std::to_string(MapOpts().max_occ) + "]");
-        hp.line("-z, --zdrop", "INT", "stop extending an alignment where its score drops INT below the best [" + std::to_string(MapOpts().extendOpts.dyn_zdrop) + "]");
+        hp.line("-z, --zdrop", "INT", "stop an alignment where its score drops INT below the best [" + std::to_string(MapOpts().extendOpts.dyn_zdrop) + "]");
     }
-    hp.line("--min_match", "FLOAT[,..]", "keep alignments where at least FLOAT of the aligned bases match [" + join_doubles_(CollapseOpts().min_matches) + "]");
+    hp.line("--min_match", "FLOAT[,..]", "keep alignments where at least FLOAT of aligned bases match [" + join_doubles_(CollapseOpts().min_matches) + "]");
     hp.line("--min_ali_ratio", "FLOAT[,..]", "keep alignments spanning at least FLOAT of the shorter sequence [" + join_doubles_(CollapseOpts().min_ali_ratios) + "]");
     hp.line("--min_ali_len", "INT", "keep alignments of INT bp, or --min_cov of a shorter sequence; 0 disables [" + format_size_arg_(CollapseOpts().min_ali_len) + "]");
     hp.line("--min_mapq", "INT", "keep alignments with mapping quality at least INT (at most 60) [" + std::to_string(int(CollapseOpts().min_mapq)) + "]");
     if (advanced) {
         hp.line("--all_pair_len", "INT", "align every pair of bubble paths when all are shorter than INT bp [" + format_size_arg_(CollapseOpts().all_pair_len) + "]");
-        hp.line("--trim_len", "INT", "trim, not drop, the shorter of two overlapping alignments of INT bp or more [" + format_size_arg_(CollapseOpts().trim_len) + "]");
+        hp.line("--trim_len", "INT", "trim, not drop, a shorter overlapping alignment of INT bp or more [" + format_size_arg_(CollapseOpts().trim_len) + "]");
         hp.line("--trim_ovlp", "FLOAT", "and they overlap by at most FLOAT of the shorter one [" + format_double_(CollapseOpts().trim_ovlp) + "]");
         hp.line("--anchor_only", "", "CTG: align paired hap1 and hap2 contigs only where they share reads");
     }
@@ -1118,28 +1036,28 @@ void help_collapse(std::ostream& out, char** argv, bool advanced) {
     hp.blank();
 
     hp.section("Collapse options");
-    hp.line("--iterations", "INT", "number of collapse iterations; CTG: 0 stops after merging the samples [" + std::to_string(CollapseOpts().iterations) + "]");
+    hp.line("--iterations", "INT", "collapse iterations; CTG: 0 stops after merging the samples [" + std::to_string(CollapseOpts().iterations) + "]");
     hp.note(" * [,..] options: one value per iteration, the last repeats");
-    hp.line("--min_cov", "FLOAT[,..]", "align or merge two sequences only when they share FLOAT of the shorter one [" + join_doubles_(CollapseOpts().min_covs) + "]");
-    hp.line("--min_eq", "INT[,..]", "merge aligned sequences only along exact matches of at least INT bp [" + join_ints_(CollapseOpts().min_eqs) + "]");
+    hp.line("--min_cov", "FLOAT[,..]", "align or merge two sequences sharing FLOAT of the shorter one [" + join_doubles_(CollapseOpts().min_covs) + "]");
+    hp.line("--min_eq", "INT[,..]", "merge aligned sequences at exact matches of at least INT bp [" + join_ints_(CollapseOpts().min_eqs) + "]");
     if (advanced) hp.line("--max_cut_rounds", "INT", "spread cut points between aligned sequences for at most INT rounds [" + std::to_string(CollapseOpts().max_cut_rounds) + "]");
-    hp.line("--ctg_min_len", "INT", "CTG: drop unmerged and trim merged contigs under INT bp; 0 disables [" + format_size_arg_(CollapseOpts().ctg_min_len) + "]");
+    hp.line("--ctg_min_len", "INT", "CTG: drop unmerged, trim merged contigs under INT bp; 0 disables [" + format_size_arg_(CollapseOpts().ctg_min_len) + "]");
     hp.line("--ctg_side", "INT", "CTG: also align divergent contig stretches over INT bp; 0 disables [" + format_size_arg_(CollapseOpts().ctg_side) + "]");
     if (advanced) {
-        hp.line("--keep_ends", "", "CTG: keep the unshared ends of contigs under --ctg_min_len, trimmed by default");
-        hp.line("--ctg_anchor_cov", "FLOAT", "CTG: pair hap1 and hap2 contigs whose shared reads span FLOAT of either one [" + format_double_(CollapseOpts().ctg_anchor_cov) + "]");
-        hp.line("--ctg_short", "INT", "CTG: contigs up to INT bp join only their best partner; 0 disables [" + format_size_arg_(CollapseOpts().ctg_short) + "]");
-        hp.line("--ctg_cov", "FLOAT", "CTG: merge two contigs when their alignments span FLOAT of the shorter one [" + format_double_(CollapseOpts().ctg_cov) + "]");
-        hp.line("--ctg_end", "FLOAT", "CTG: also merge end-to-end overlaps within FLOAT of the ends; 0 disables [" + format_double_(CollapseOpts().ctg_end) + "]");
-        hp.line("--abnormal_cut", "LEN,COUNT", "drop the cut points between COUNT or more pieces of at most LEN bp in a row [" + std::to_string(CollapseOpts().abnormal_cut_len) + "," + std::to_string(CollapseOpts().abnormal_cut_count) + "]");
-        hp.line("--min_trans_len", "INT", "pass merged pieces over INT bp on to further aligned sequences; 0 disables [" + format_size_arg_(CollapseOpts().min_trans_len) + "]");
+        hp.line("--keep_ends", "", "CTG: keep the unshared contig ends that --ctg_min_len trims by default");
+        hp.line("--ctg_anchor_cov", "FLOAT", "CTG: pair hap1, hap2 contigs whose shared reads span FLOAT of one [" + format_double_(CollapseOpts().ctg_anchor_cov) + "]");
+        hp.line("--ctg_short", "INT", "CTG: contigs up to INT bp join only the best partner; 0 disables [" + format_size_arg_(CollapseOpts().ctg_short) + "]");
+        hp.line("--ctg_cov", "FLOAT", "CTG: merge contigs whose alignments span FLOAT of the shorter one [" + format_double_(CollapseOpts().ctg_cov) + "]");
+        hp.line("--ctg_end", "FLOAT", "CTG: merge end-to-end overlaps within FLOAT of ends; 0 disables [" + format_double_(CollapseOpts().ctg_end) + "]");
+        hp.line("--abnormal_cut", "LEN,COUNT", "drop cut points in runs of COUNT or more pieces of at most LEN bp [" + std::to_string(CollapseOpts().abnormal_cut_len) + "," + std::to_string(CollapseOpts().abnormal_cut_count) + "]");
+        hp.line("--min_trans_len", "INT", "pass merged pieces over INT bp on to later alignments; 0 disables [" + format_size_arg_(CollapseOpts().min_trans_len) + "]");
     }
 
     hp.blank();
 
     hp.section("Bubble options");
     if (advanced) hp.line("--max_depth", "INT", "walk at most INT nodes inside one bubble [" + std::to_string(BubbleOpts().max_depth) + "]");
-    hp.line("--max_paths", "INT|auto", "keep at most INT paths per bubble; auto: two per sample, at least 20 [auto]");
+    hp.line("--max_paths", "INT|auto", "max INT paths per bubble; auto: two per sample, at least 20 [auto]");
     if (advanced) hp.line("--max_states", "INT", "stop searching a bubble after INT steps [" + std::to_string(BubbleOpts().max_states) + "]");
     if (advanced) hp.line("--path_sim", "FLOAT", "group paths at least FLOAT similar into one allele [" + format_double_(BubbleOpts().path_sim) + "]");
     if (advanced) {
@@ -1154,31 +1072,33 @@ void help_collapse(std::ostream& out, char** argv, bool advanced) {
     if (advanced) {
         hp.blank();
         hp.section("Homologous path options");
-        hp.line("--same_sim", "FLOAT[,..]", "align two paths leaving one node when they are at least FLOAT similar [" + join_doubles_(CollapseOpts().same_sims) + "]");
+        hp.line("--same_sim", "FLOAT[,..]", "align two paths leaving one node if at least FLOAT similar [" + join_doubles_(CollapseOpts().same_sims) + "]");
         hp.line("--same_len", "INT[,..]", "and when each is at least INT bp [" + join_sizes_(CollapseOpts().same_lens) + "]");
         hp.line("--diff_src_len", "INT[,..]", "compare paths from two start nodes of at least INT bp each [" + join_sizes_(CollapseOpts().diff_src_lens) + "]");
-        hp.line("--diff_sim", "FLOAT[,..]", "align two paths from two start nodes when they are at least FLOAT similar [" + join_doubles_(CollapseOpts().diff_sims) + "]");
+        hp.line("--diff_sim", "FLOAT[,..]", "align two paths from two start nodes if at least FLOAT similar [" + join_doubles_(CollapseOpts().diff_sims) + "]");
         hp.line("--diff_len", "INT[,..]", "and when each is at least INT bp [" + join_sizes_(CollapseOpts().diff_lens) + "]");
         hp.line("--homo_paths", "INT", "search at most INT paths from each start node [" + std::to_string(BubbleOpts().homo_paths) + "]");
         hp.line("--homo_k", "INT", "k-mer length of the minimizers for comparing paths [" + std::to_string(BubbleOpts().homo_k) + "]");
         hp.line("--homo_w", "INT", "minimizer window for comparing paths [" + std::to_string(BubbleOpts().homo_w) + "]");
         hp.line("--homo_extend", "INT", "extend paths by INT bp per round [" + format_size_arg_(BubbleOpts().homo_extend) + "]");
-        hp.line("--homo_bits", "INT", "Bloom filter bits per compared path; more bits, fewer false matches [" + std::to_string(BubbleOpts().homo_bits) + "]");
+        hp.line("--homo_bits", "INT", "Bloom filter bits per path; more bits, fewer false matches [" + std::to_string(BubbleOpts().homo_bits) + "]");
         hp.line("--homo_hashes", "INT", "hash functions per Bloom filter [" + std::to_string(BubbleOpts().homo_hashes) + "]");
     }
 
     hp.blank();
 
     hp.section("Repeat options");
-    hp.line("--repeat_mask", "INT,INT,INT", "tandem repeats: min length, max period, max mismatches; 0,0,0 disables [" + std::to_string(CollapseOpts().repeat_mask_min_len) + "," + std::to_string(CollapseOpts().repeat_mask_max_period) + "," + std::to_string(CollapseOpts().repeat_mask_max_mismatch) + "]");
-    hp.note(" * UTG: repeats stay unmerged; CTG: repeat bubbles take --repeat_sample alleles");
-    hp.line("--repeat_sample", "STR ...", "CTG: samples to take repeat alleles from, best first [all, by contig N50]");
-    if (advanced) hp.line("--repeat_norm_len", "INT", "UTG: even out tandem repeat lengths in bubbles up to INT bp; 0 disables [" + format_size_arg_(CollapseOpts().repeat_norm_len) + "]");
+    hp.line("--repeat_mask", "INT,INT,INT", "tandem repeats: min length, max period, max mismatches [" + std::to_string(CollapseOpts().repeat_mask_min_len) + "," + std::to_string(CollapseOpts().repeat_mask_max_period) + "," + std::to_string(CollapseOpts().repeat_mask_max_mismatch) + "]");
+    hp.note(" * 0,0,0 disables, the default with pat and mat roles in -i; UTG: repeats stay unmerged");
+    hp.note(" * CTG: repeat bubbles take --repeat_sample alleles");
+    hp.line("--repeat_sample", "STR ...", "CTG: samples giving repeat alleles, best first [all, by contig N50]");
+    if (advanced) hp.line("--repeat_norm_len", "INT", "UTG: even out repeat lengths in bubbles up to INT bp; 0 disables [" + format_size_arg_(CollapseOpts().repeat_norm_len) + "]");
 
     hp.blank();
 
     hp.section("General options");
     hp.line("-t, --threads", "INT", "number of threads (~5GB RAM per thread) [" + std::to_string(GlobalOpts().threads) + "]");
+    hp.line("--resume", "", "reuse finished steps with unchanged inputs and options");
     if (advanced) hp.line("-d, --debug", "", "debug mode (forces threads=1)");
     hp.line("-h, --help", "", "show basic options");
     hp.line("-H, --advanced", "", "show advanced options");
@@ -1195,7 +1115,6 @@ AppConfig main_collapse(int argc, char** argv) {
     const struct option long_opts[] = {
         {"input",           required_argument, nullptr, 'i'},
         {"prefix",          required_argument, nullptr, 'p'},
-        {"resume",          no_argument,       nullptr, 1001},
 
         {"kmer",            required_argument, nullptr, 'k'},
         {"window",          required_argument, nullptr, 'w'},
@@ -1256,6 +1175,7 @@ AppConfig main_collapse(int argc, char** argv) {
         {"repeat_norm_len", required_argument, nullptr, 6003},
 
         {"threads",         required_argument, nullptr, 't'},
+        {"resume",          no_argument,       nullptr, 7001},
         {"debug",           no_argument,       nullptr, 'd'},
         {"help",            no_argument,       nullptr, 'h'},
         {"advanced",        no_argument,       nullptr, 'H'},
@@ -1263,31 +1183,26 @@ AppConfig main_collapse(int argc, char** argv) {
     };
     const char* short_opts = "i:p:k:w:x:z:t:dhH";
 
+    bool repeat_mask_given = false;
+    std::set<int> given;
     int idx = 0, c;
     while ((c = getopt_long(argc, argv, short_opts, long_opts, &idx)) != -1) {
+        const bool again = !given.insert(c).second;
         switch (c) {
             case 'i': {
-                if (!cfg.collapse.configFile.empty()) {
-                    error_stream() << "-i/--input may be specified only once\n";
-                    std::exit(1);
-                }
-                cfg.collapse.configFile = optarg;
+                read_input_arg_(optarg, cfg.collapse.input);
                 break;
             }
             case 'p': {
                 cfg.collapse.prefix = optarg;
                 break;
             }
-            case 1001: {
-                cfg.collapse.resume = true;
-                break;
-            }
             case 'k': {
-                cfg.global.kmerLen = std::max(1, parse_int_arg_(optarg, "--kmer"));
+                cfg.global.kmerLen = parse_int_arg_(optarg, "--kmer");
                 break;
             }
             case 'w': {
-                cfg.global.minimizerW = std::max(1, parse_int_arg_(optarg, "--window"));
+                cfg.global.minimizerW = parse_int_arg_(optarg, "--window");
                 break;
             }
 
@@ -1308,20 +1223,18 @@ AppConfig main_collapse(int argc, char** argv) {
                 break;
             }
             case 'z': {
-                cfg.map.zdrop = std::max(1, parse_int_arg_(optarg, "--zdrop"));
+                cfg.map.zdrop = parse_int_arg_(optarg, "--zdrop");
                 cfg.map.zdrop_set = true;
                 break;
             }
             case 2004: {
-                cfg.collapse.min_matches = parse_double_list_(read_list_arg_(optarg, argc, argv, optind), "--min_match");
-                if (!cfg.collapse.min_matches.empty()) {
-                    cfg.collapse.min_match = cfg.collapse.min_matches.front();
-                }
+                add_list_(cfg.collapse.min_matches, parse_double_list_(read_list_arg_(optarg, argc, argv, optind), "--min_match"), again);
+                cfg.collapse.min_match = cfg.collapse.min_matches.front();
                 break;
             }
             case 2005: {
-                cfg.collapse.min_ali_ratios = parse_double_list_(read_list_arg_(optarg, argc, argv, optind), "--min_ali_ratio");
-                if (!cfg.collapse.min_ali_ratios.empty()) cfg.collapse.min_ali_ratio = cfg.collapse.min_ali_ratios.front();
+                add_list_(cfg.collapse.min_ali_ratios, parse_double_list_(read_list_arg_(optarg, argc, argv, optind), "--min_ali_ratio"), again);
+                cfg.collapse.min_ali_ratio = cfg.collapse.min_ali_ratios.front();
                 break;
             }
             case 2006: {
@@ -1330,10 +1243,7 @@ AppConfig main_collapse(int argc, char** argv) {
             }
             case 2007: {
                 const uint32_t v = parse_size_arg_u32_(optarg, argc, argv, optind, "--min_mapq");
-                if (v > 60) {
-                    error_stream() << "--min_mapq must be <= 60\n";
-                    std::exit(1);
-                }
+                if (v > 60) exit_error("--min_mapq must be <= 60", Exit::usage);
                 cfg.collapse.min_mapq = static_cast<uint8_t>(v);
                 break;
             }
@@ -1359,14 +1269,12 @@ AppConfig main_collapse(int argc, char** argv) {
                 break;
             }
             case 3002: {
-                cfg.collapse.min_covs = parse_double_list_(read_list_arg_(optarg, argc, argv, optind), "--min_cov");
+                add_list_(cfg.collapse.min_covs, parse_double_list_(read_list_arg_(optarg, argc, argv, optind), "--min_cov"), again);
                 break;
             }
             case 3003: {
-                const std::vector<uint32_t> min_eqs = parse_size_list_u32_(read_list_arg_(optarg, argc, argv, optind), "--min_eq");
-                cfg.collapse.min_eqs.assign(min_eqs.begin(), min_eqs.end());
-                if (!cfg.collapse.min_eqs.empty()) cfg.collapse.min_eq = cfg.collapse.min_eqs.front();
-
+                add_list_(cfg.collapse.min_eqs, parse_size_list_u32_(read_list_arg_(optarg, argc, argv, optind), "--min_eq"), again);
+                cfg.collapse.min_eq = cfg.collapse.min_eqs.front();
                 break;
             }
             case 3004: {
@@ -1411,7 +1319,7 @@ AppConfig main_collapse(int argc, char** argv) {
             }
 
             case 4001: {
-                cfg.bubble.max_depth = parse_size_arg_u32_(optarg, argc, argv, optind, "--max_depth");
+                cfg.bubble.max_depth = parse_size_arg_u32_(optarg, argc, argv, optind, "--max_depth", 0, BubbleOpts::MAX_DEPTH);
                 break;
             }
             case 4002: {
@@ -1419,7 +1327,7 @@ AppConfig main_collapse(int argc, char** argv) {
                 break;
             }
             case 4003: {
-                cfg.bubble.max_states = parse_size_arg_u64_(optarg, argc, argv, optind, "--max_states");
+                cfg.bubble.max_states = parse_size_arg_u64_(optarg, argc, argv, optind, "--max_states", 0, BubbleOpts::MAX_STATES);
                 break;
             }
             case 4004: {
@@ -1452,23 +1360,23 @@ AppConfig main_collapse(int argc, char** argv) {
             }
 
             case 5001: {
-                cfg.collapse.same_sims = parse_double_list_(read_list_arg_(optarg, argc, argv, optind), "--same_sim");
+                add_list_(cfg.collapse.same_sims, parse_double_list_(read_list_arg_(optarg, argc, argv, optind), "--same_sim"), again);
                 break;
             }
             case 5002: {
-                cfg.collapse.same_lens = parse_size_list_u32_(read_list_arg_(optarg, argc, argv, optind), "--same_len");
+                add_list_(cfg.collapse.same_lens, parse_size_list_u32_(read_list_arg_(optarg, argc, argv, optind), "--same_len"), again);
                 break;
             }
             case 5003: {
-                cfg.collapse.diff_src_lens = parse_size_list_u32_(read_list_arg_(optarg, argc, argv, optind), "--diff_src_len");
+                add_list_(cfg.collapse.diff_src_lens, parse_size_list_u32_(read_list_arg_(optarg, argc, argv, optind), "--diff_src_len"), again);
                 break;
             }
             case 5004: {
-                cfg.collapse.diff_sims = parse_double_list_(read_list_arg_(optarg, argc, argv, optind), "--diff_sim");
+                add_list_(cfg.collapse.diff_sims, parse_double_list_(read_list_arg_(optarg, argc, argv, optind), "--diff_sim"), again);
                 break;
             }
             case 5005: {
-                cfg.collapse.diff_lens = parse_size_list_u32_(read_list_arg_(optarg, argc, argv, optind), "--diff_len");
+                add_list_(cfg.collapse.diff_lens, parse_size_list_u32_(read_list_arg_(optarg, argc, argv, optind), "--diff_len"), again);
                 break;
             }
             case 5006: {
@@ -1488,7 +1396,7 @@ AppConfig main_collapse(int argc, char** argv) {
                 break;
             }
             case 5010: {
-                cfg.bubble.homo_bits = parse_size_arg_u64_(optarg, argc, argv, optind, "--homo_bits");
+                cfg.bubble.homo_bits = parse_size_arg_u64_(optarg, argc, argv, optind, "--homo_bits", BubbleOpts::MIN_HOMO_BITS, BubbleOpts::MAX_HOMO_BITS);
                 break;
             }
             case 5011: {
@@ -1498,6 +1406,7 @@ AppConfig main_collapse(int argc, char** argv) {
 
             case 6001: {
                 parse_repeat_mask_(read_list_arg_(optarg, argc, argv, optind), cfg.collapse);
+                repeat_mask_given = true;
                 break;
             }
             case 6002: {
@@ -1511,7 +1420,11 @@ AppConfig main_collapse(int argc, char** argv) {
             }
 
             case 't': {
-                cfg.global.threads = std::max(1, parse_int_arg_(optarg, "--threads"));
+                cfg.global.threads = parse_int_arg_(optarg, "--threads");
+                break;
+            }
+            case 7001: {
+                cfg.global.resume = true;
                 break;
             }
             case 'd': {
@@ -1527,17 +1440,22 @@ AppConfig main_collapse(int argc, char** argv) {
                 std::exit(0);
             }
             default: {
-                help_collapse(diagnostic_stream(), argv);
-                std::exit(1);
+                exit_bad_option_(argc, argv, "collapse", short_opts);
             }
         }
     }
 
-    if (!cfg.collapse.configFile.empty()) {
-        cfg.collapse.input = parse_collapse_config(cfg.collapse.configFile);
+    for (const struct option& o : long_opts) {
+        if ((o.val >= 4000 && o.val < 7000) || o.val == 3001 || o.val == 3007 || o.val == 2008) cfg.collapse.round_only_options.push_back("--" + std::string(o.name));
     }
+    table_reader::SampleTable& table = cfg.collapse.table = read_input_table_(cfg.collapse.input, false);
+    if (table.family.has_roles() && !repeat_mask_given) cfg.collapse.repeat_mask_min_len = cfg.collapse.repeat_mask_max_period = cfg.collapse.repeat_mask_max_mismatch = 0;
+    cfg.global.table_args = "samples";
+    for (const table_reader::Row& row : table.rows) cfg.global.table_args += " " + row.sample;
+    if (table.family.has_roles() && !repeat_mask_given) cfg.global.table_args += " repeat_mask=0,0,0";
 
     validate_and_print(argc, argv, cfg);
+    input_check::check_assemblies(table, table.has_column("ctg1") || table.has_column("ctg2") || table.has_column("vcf") ? input_check::AssemblyUse::contigs : input_check::AssemblyUse::unitigs);
 
     finalize_opt_cfg(cfg);
 
@@ -1549,41 +1467,48 @@ void help_msreads(std::ostream& out, char** argv, bool advanced) {
     out
         << "Usage: " << argv[0] << " msreads -g FILE -i FILE -m FILE ... [options]\n\n"
         << "Find the low-confidence and gap regions and list every sample's reads of them for co-assembly\n";
+    add_msreads_options(hp, advanced);
+}
 
+void add_msreads_options(HelpPrinter& hp, bool advanced) {
     hp.blank();
 
     hp.section("Input/Output");
     hp.line("-g, --gfa", "FILE", "final graph from CTG-mode collapse");
-    hp.line("-i, --input", "FILE", "collapse input table, to find the p_utg GFA of each sample");
-    hp.line("-m, --map", "FILE ...", "all .map.gz files from collapse, including the <prefix>.<sample>.reads.map.gz files");
+    hp.line("-i, --input", "FILE", "sample table; uses sample, utg");
+    hp.line("-m, --map", "FILE ...", "all .map.gz files from collapse, <prefix>.<sample>.reads.map.gz included");
     hp.line("-p, --prefix", "STR", "output prefix [" + MsReadsOpts().prefix + "]");
     hp.note(" * <prefix>.msreads.regions.tsv: the regions and their boundaries");
-    hp.note(" * <prefix>.msreads.samples.tsv: where the reads of regions needing them come from");
+    hp.note(" * <prefix>.msreads.samples.tsv: read sources of regions needing reads");
     hp.note(" * <prefix>.msreads.unitigs.tsv: the unitigs used for each such region");
-    hp.note(" * <prefix>.msreads.reads.tsv: the read names of each such region, per sample");
+    hp.note(" * <prefix>.msreads.reads.tsv: read names of each such region, per sample");
 
     hp.blank();
 
     hp.section("Low-confidence search options");
-    hp.line("--min_haps", "INT|auto", "a node or link has low support if fewer than INT haplotypes pass through it [auto]");
+    hp.line("--min_haps", "INT|auto", "low support: fewer than INT haplotypes pass the node or link [auto]");
     hp.note(" * auto: 2, or 3 above 4 haplotypes, off below 3");
     hp.line("--win", "INT", "each contig is checked in windows of INT bp [" + format_size_arg_(MsReadsOpts().win) + "]");
     hp.line("--step", "INT", "each window starts INT bp after the one before [" + format_size_arg_(MsReadsOpts().step) + "]");
-    hp.line("--frac", "FLOAT", "a window is low-confidence when at least FLOAT of it has low support [" + format_double_(MsReadsOpts().frac) + "]");
+    hp.line("--frac", "FLOAT", "a window is low-confidence if at least FLOAT of it has low support [" + format_double_(MsReadsOpts().frac) + "]");
+
+    hp.blank();
+
+    hp.section("Contig options");
+    hp.line("--min_contig", "INT", "skip contigs under INT bp; give msfix and gapfill the same value [" + format_size_arg_(MsReadsOpts().min_contig) + "]");
 
     hp.blank();
 
     hp.section("Region options");
-    hp.line("--min_contig", "INT", "leave out contigs shorter than INT bp; give msfix and gapfill the same value [" + format_size_arg_(MsReadsOpts().min_contig) + "]");
-    hp.line("--flank", "INT", "widen a region needing reads by up to INT bp of shared sequence on each side [" + format_size_arg_(MsReadsOpts().flank) + "]");
+    hp.line("--flank", "INT", "widen regions needing reads by up to INT shared bp per side [" + format_size_arg_(MsReadsOpts().flank) + "]");
     if (advanced) hp.line("--min_node", "INT", "a node shorter than INT bp never marks the edge of a region [" + std::to_string(MsReadsOpts().min_node) + "]");
 
     hp.blank();
 
     if (advanced) {
         hp.section("Read collection options");
-        hp.line("--min_reads", "INT", "place a region edge on unitigs with INT or more of its reads, else the top ones [" + std::to_string(MsReadsOpts().min_reads) + "]");
-        hp.line("--slack", "INT", "also take reads from unitig walks up to INT bp longer than the shortest one [" + format_size_arg_(MsReadsOpts().slack) + "]");
+        hp.line("--min_reads", "INT", "a region ends on unitigs with INT or more of its reads, else top ones [" + std::to_string(MsReadsOpts().min_reads) + "]");
+        hp.line("--slack", "INT", "also take reads from unitig walks up to INT bp over the shortest [" + format_size_arg_(MsReadsOpts().slack) + "]");
         hp.blank();
     }
 
@@ -1594,14 +1519,15 @@ void help_msreads(std::ostream& out, char** argv, bool advanced) {
     }
 
     hp.section("Misplaced contig options");
-    hp.line("--haploid_overlap", "FLOAT", "move the shorter haplotype into the longer below FLOAT overlap; 0 disables [" + format_double_(MsReadsOpts().haploid_overlap) + "]");
-    hp.line("--haploid_dup", "FLOAT", "remove duplicates the move leaves, at least FLOAT similar; 0 disables [" + format_double_(MsReadsOpts().haploid_dup) + "]");
-    hp.line("--misplaced_overlap", "FLOAT", "move a contig that overlaps its haplotype by FLOAT to the other; 0 disables [" + format_double_(MsReadsOpts().misplaced_overlap) + "]");
+    hp.line("--haploid_overlap", "FLOAT", "move shorter hap into longer below FLOAT overlap; 0 disables [" + format_double_(MsReadsOpts().haploid_overlap) + "]");
+    hp.line("--haploid_dup", "FLOAT", "drop leftover duplicates at least FLOAT similar; 0 disables [" + format_double_(MsReadsOpts().haploid_dup) + "]");
+    hp.line("--misplaced_overlap", "FLOAT", "a contig overlapping its hap by FLOAT changes hap; 0 disables [" + format_double_(MsReadsOpts().misplaced_overlap) + "]");
 
     hp.blank();
 
     hp.section("General options");
     hp.line("-t, --threads", "INT", "number of threads [" + std::to_string(GlobalOpts().threads) + "]");
+    hp.line("--resume", "", "reuse finished steps with unchanged inputs and options");
     hp.line("-h, --help", "", "show basic options");
     hp.line("-H, --advanced", "", "show advanced options");
 
@@ -1641,6 +1567,7 @@ AppConfig main_msreads(int argc, char** argv) {
         {"misplaced_overlap", required_argument, nullptr, 5003},
 
         {"threads",    required_argument, nullptr, 't'},
+        {"resume",     no_argument,       nullptr, 6001},
         {"help",       no_argument,       nullptr, 'h'},
         {"advanced",   no_argument,       nullptr, 'H'},
         {0,0,0,0}
@@ -1656,14 +1583,11 @@ AppConfig main_msreads(int argc, char** argv) {
                 break;
             }
             case 'i': {
-                cfg.msreads.config_file = optarg;
+                read_input_arg_(optarg, cfg.msreads.input);
                 break;
             }
             case 'm': {
-                cfg.msreads.map_files.emplace_back(optarg);
-                while (optind < argc && !is_flag_(argv[optind])) {
-                    cfg.msreads.map_files.emplace_back(argv[optind++]);
-                }
+                for (std::string& file : input_check::split_files(read_list_arg_(optarg, argc, argv, optind), "-m/--map", Exit::usage)) cfg.msreads.map_files.push_back(std::move(file));
                 break;
             }
             case 'p': {
@@ -1692,7 +1616,7 @@ AppConfig main_msreads(int argc, char** argv) {
                 break;
             }
             case 2002: {
-                cfg.msreads.flank = parse_size_arg_u64_(optarg, argc, argv, optind, "--flank");
+                cfg.msreads.flank = parse_size_arg_u64_(optarg, argc, argv, optind, "--flank", 0, MAX_WINDOW_BP);
                 break;
             }
             case 2003: {
@@ -1704,7 +1628,7 @@ AppConfig main_msreads(int argc, char** argv) {
                 break;
             }
             case 3002: {
-                cfg.msreads.slack = parse_size_arg_u64_(optarg, argc, argv, optind, "--slack");
+                cfg.msreads.slack = parse_size_arg_u64_(optarg, argc, argv, optind, "--slack", 0, MAX_WINDOW_BP);
                 break;
             }
             case 4001: {
@@ -1732,7 +1656,11 @@ AppConfig main_msreads(int argc, char** argv) {
                 break;
             }
             case 't': {
-                cfg.global.threads = std::max(1, parse_int_arg_(optarg, "--threads"));
+                cfg.global.threads = parse_int_arg_(optarg, "--threads");
+                break;
+            }
+            case 6001: {
+                cfg.global.resume = true;
                 break;
             }
             case 'h': {
@@ -1744,17 +1672,123 @@ AppConfig main_msreads(int argc, char** argv) {
                 std::exit(0);
             }
             default: {
-                help_msreads(diagnostic_stream(), argv);
-                std::exit(1);
+                exit_bad_option_(argc, argv, "msreads", short_opts);
             }
         }
     }
 
-    if (!cfg.msreads.config_file.empty()) {
-        cfg.msreads.input = parse_collapse_config(cfg.msreads.config_file);
-    }
+    cfg.msreads.table = read_input_table_(cfg.msreads.input, false);
+    cfg.global.table_args = "samples";
+    for (const table_reader::Row& row : cfg.msreads.table.rows) cfg.global.table_args += " " + row.sample;
 
     validate_and_print(argc, argv, cfg);
+    input_check::check_assemblies(cfg.msreads.table, input_check::AssemblyUse::placements);
+    return cfg;
+}
+
+void help_coasm(std::ostream& out, char** argv) {
+    HelpPrinter hp(out);
+    out
+        << "Usage: " << argv[0] << " coasm -i FILE --msreads STR --hifiasm STR [options]\n\n"
+        << "Co-assemble each msreads region with hifiasm from every sample's reads of it\n";
+    add_coasm_options(hp, false);
+}
+
+void add_coasm_options(HelpPrinter& hp, bool) {
+    hp.blank();
+
+    hp.section("Input/Output");
+    hp.line("-i, --input", "FILE", "sample table; uses sample[, hifi, hifi_bam, ont, ont_bam, hic_r1, hic_r2]");
+    hp.note(" * BAMs: aligned to the row's ctg1 ctg2, sorted and indexed");
+    hp.note(" * a,b lists several files; a BAM is used when both are given");
+    hp.line("--msreads", "STR", "msreads output prefix: <prefix>.msreads.reads.tsv and .samples.tsv");
+    hp.line("-p, --prefix", "STR", "output prefix [" + CoasmOpts().prefix + "]");
+    hp.note(" * <prefix>.coasm.tsv: region, ctg1, ctg2 of each co-assembly, for msfix -a");
+
+    hp.blank();
+
+    hp.section("Co-assembly options");
+    hp.line("--hifiasm", "STR", "hifiasm command for each region, quoted");
+    hp.note(" * e.g. 'hifiasm -t {threads} -o {out} --ul {ont} --h1 {hic_r1} --h2 {hic_r2} {hifi}'");
+    hp.note(" * {hifi} {ont}: the region's reads; {hic_r1} {hic_r2}: the whole Hi-C files; {threads}: --hifiasm_threads; {out}: the output prefix");
+    hp.line("--hifiasm_threads", "INT", "threads of each hifiasm run, at most -t; -t / INT runs at once [" + std::to_string(CoasmOpts().hifiasm_threads) + "]");
+
+    hp.blank();
+
+    hp.section("General options");
+    hp.line("-t, --threads", "INT", "number of threads [" + std::to_string(GlobalOpts().threads) + "]");
+    hp.line("--resume", "", "reuse finished steps with unchanged inputs and options");
+    hp.line("-h, --help", "", "show basic options");
+
+    hp.blank();
+}
+
+AppConfig main_coasm(int argc, char** argv) {
+    if (argc < 3) { help_coasm(diagnostic_stream(), argv); std::exit(1); }
+
+    AppConfig cfg;
+    cfg.mode = ToolMode::coasm;
+
+    const struct option long_opts[] = {
+        {"input",           required_argument, nullptr, 'i'},
+        {"msreads",         required_argument, nullptr, 1003},
+        {"prefix",          required_argument, nullptr, 'p'},
+
+        {"hifiasm",         required_argument, nullptr, 1001},
+        {"hifiasm_threads", required_argument, nullptr, 1002},
+
+        {"threads",         required_argument, nullptr, 't'},
+        {"resume",          no_argument,       nullptr, 2001},
+        {"help",            no_argument,       nullptr, 'h'},
+        {0,0,0,0}
+    };
+    const char* short_opts = "i:p:t:h";
+
+    int idx = 0;
+    int c = 0;
+    while ((c = getopt_long(argc, argv, short_opts, long_opts, &idx)) != -1) {
+        switch (c) {
+            case 'i': {
+                read_input_arg_(optarg, cfg.coasm.input);
+                break;
+            }
+            case 1003: {
+                cfg.coasm.msreads = optarg;
+                break;
+            }
+            case 'p': {
+                cfg.coasm.prefix = optarg;
+                break;
+            }
+            case 1001: {
+                cfg.coasm.hifiasm = optarg;
+                break;
+            }
+            case 1002: {
+                cfg.coasm.hifiasm_threads = parse_int_arg_(optarg, "--hifiasm_threads");
+                break;
+            }
+            case 't': {
+                cfg.global.threads = parse_int_arg_(optarg, "--threads");
+                break;
+            }
+            case 2001: {
+                cfg.global.resume = true;
+                break;
+            }
+            case 'h': {
+                help_coasm(output_stream(), argv);
+                std::exit(0);
+            }
+            default: {
+                exit_bad_option_(argc, argv, "coasm", short_opts);
+            }
+        }
+    }
+
+    cfg.coasm.table = read_input_table_(cfg.coasm.input, false);
+    validate_and_print(argc, argv, cfg);
+    Coasm::check_inputs(cfg.coasm);
     return cfg;
 }
 
@@ -1762,23 +1796,26 @@ void help_msfix(std::ostream& out, char** argv, bool advanced) {
     HelpPrinter hp(out);
     out
         << "Usage: " << argv[0] << " msfix -g FILE -r FILE -a FILE [options]\n\n"
-        << "Add co-assemblies to the graph and patch low-confidence stretches with complete-sample haplotypes, else co-assemblies\n";
+        << "Patch low-confidence stretches with complete-sample haplotypes, else the co-assemblies added to the graph\n";
+    add_msfix_options(hp, advanced);
+}
 
+void add_msfix_options(HelpPrinter& hp, bool advanced) {
     hp.blank();
 
     hp.section("Input/Output");
     hp.line("-g, --gfa", "FILE", "final graph from CTG-mode collapse, the one given to msreads");
     hp.line("-r, --regions", "FILE", "<prefix>.msreads.regions.tsv from msreads");
-    hp.line("-a, --asm", "FILE", "co-assembly table with the columns region, ctg1 and ctg2 (hap1/hap2 p_ctg GFAs)");
+    hp.line("-a, --asm", "FILE", "co-assembly table: columns region, ctg1, ctg2 (hap1/hap2 p_ctg GFAs)");
     hp.line("-p, --prefix", "STR", "output prefix [" + MsFixOpts().prefix + "]");
-    hp.note(" * <prefix>.msfix.{gfa,noseq.gfa}.gz: the patched graph, with co-assemblies");
-    hp.note(" * <prefix>.msfix.{collapse.map,paf,all.paf}.gz: co-assembly map and alignments");
-    hp.note(" * <prefix>.msfix.tsv: each low-confidence stretch, its replacement and status");
+    hp.note(" * <prefix>.msfix.{gfa,noseq.gfa}.gz: patched graph, with co-assemblies");
+    hp.note(" * <prefix>.msfix.{collapse.map,paf,all.paf}.gz: co-assembly map, PAFs");
+    hp.note(" * <prefix>.msfix.tsv: low-confidence stretches, replacements and status");
 
     hp.blank();
 
     hp.section("Contig options");
-    hp.line("--min_contig", "INT", "leave out contigs shorter than INT bp; use the value given to msreads [" + format_size_arg_(MsFixOpts().min_contig) + "]");
+    hp.line("--min_contig", "INT", "skip contigs under INT bp; use the value given to msreads [" + format_size_arg_(MsFixOpts().min_contig) + "]");
 
     hp.blank();
 
@@ -1791,52 +1828,53 @@ void help_msfix(std::ostream& out, char** argv, bool advanced) {
 
     hp.section("Align options");
     if (advanced) {
-        hp.line("-x, --preset", "STR", "minimap2 preset: asm5/asm10/asm20; -k, -w and -z override it [" + CollapseOpts().mm2_preset + "]");
+        hp.line("-x, --preset", "STR", "minimap2 preset asm5/asm10/asm20; -k/-w/-z override [" + CollapseOpts().mm2_preset + "]");
         hp.line("--min_freq", "FLOAT", "ignore the most repetitive FLOAT fraction of minimizers [" + format_double_(MapOpts().min_freq) + "]");
         hp.line("--max_occ", "INT", "ignore minimizers seen more than INT times [" + std::to_string(MapOpts().max_occ) + "]");
     }
-    hp.line("-z, --zdrop", "INT", "stop extending an alignment where its score drops INT below the best [" + std::to_string(MsFixOpts().zdrop) + "]");
-    hp.line("--min_match", "FLOAT", "keep alignments where at least FLOAT of the aligned bases match [" + format_double_(CollapseOpts().min_matches.back()) + "]");
+    hp.line("-z, --zdrop", "INT", "stop an alignment where its score drops INT below the best [" + std::to_string(MsFixOpts().zdrop) + "]");
+    hp.line("--min_match", "FLOAT", "keep alignments where at least FLOAT of aligned bases match [" + format_double_(CollapseOpts().min_matches.back()) + "]");
     hp.line("--min_ali_ratio", "FLOAT", "keep alignments spanning at least FLOAT of the shorter sequence [" + format_double_(CollapseOpts().min_ali_ratios.back()) + "]");
     hp.line("--min_ali_len", "INT", "keep alignments of INT bp, or --min_cov of a shorter sequence; 0 disables [" + format_size_arg_(CollapseOpts().min_ali_len) + "]");
     hp.line("--min_mapq", "INT", "keep alignments with mapping quality at least INT (at most 60) [" + std::to_string(int(CollapseOpts().min_mapq)) + "]");
     if (advanced) {
-        hp.line("--trim_len", "INT", "trim, not drop, the shorter of two overlapping alignments of INT bp or more [" + format_size_arg_(CollapseOpts().trim_len) + "]");
+        hp.line("--trim_len", "INT", "trim, not drop, a shorter overlapping alignment of INT bp or more [" + format_size_arg_(CollapseOpts().trim_len) + "]");
         hp.line("--trim_ovlp", "FLOAT", "and they overlap by at most FLOAT of the shorter one [" + format_double_(CollapseOpts().trim_ovlp) + "]");
     }
 
     hp.blank();
 
     hp.section("Co-assembly options");
-    hp.line("--min_cov", "FLOAT", "merge a co-assembled contig only when its alignments cover FLOAT of it [" + format_double_(CollapseOpts().min_covs.back()) + "]");
+    hp.line("--min_cov", "FLOAT", "merge a co-assembled contig whose alignments cover FLOAT of it [" + format_double_(CollapseOpts().min_covs.back()) + "]");
     hp.line("--ali_flank", "INT", "align co-assembled contigs only within INT bp of their region [" + format_size_arg_(MsFixOpts().ali_flank) + "]");
     hp.line("--ctg_side", "INT", "also align to divergent contig stretches over INT bp; 0 disables [" + format_size_arg_(MsFixOpts().ctg_side) + "]");
-    hp.line("--min_eq", "INT", "merge aligned sequences only along exact matches of at least INT bp [" + std::to_string(CollapseOpts().min_eqs.back()) + "]");
+    hp.line("--min_eq", "INT", "merge aligned sequences at exact matches of at least INT bp [" + std::to_string(CollapseOpts().min_eqs.back()) + "]");
     if (advanced) {
         hp.line("--max_cut_rounds", "INT", "spread cut points between aligned sequences for at most INT rounds [" + std::to_string(CollapseOpts().max_cut_rounds) + "]");
-        hp.line("--abnormal_cut", "LEN,COUNT", "drop the cut points between COUNT or more pieces of at most LEN bp in a row [" + std::to_string(CollapseOpts().abnormal_cut_len) + "," + std::to_string(CollapseOpts().abnormal_cut_count) + "]");
-        hp.line("--min_trans_len", "INT", "pass merged pieces over INT bp on to further aligned sequences; 0 disables [" + format_size_arg_(CollapseOpts().min_trans_len) + "]");
+        hp.line("--abnormal_cut", "LEN,COUNT", "drop cut points in runs of COUNT or more pieces of at most LEN bp [" + std::to_string(CollapseOpts().abnormal_cut_len) + "," + std::to_string(CollapseOpts().abnormal_cut_count) + "]");
+        hp.line("--min_trans_len", "INT", "pass merged pieces over INT bp on to later alignments; 0 disables [" + format_size_arg_(CollapseOpts().min_trans_len) + "]");
     }
 
     hp.blank();
 
     hp.section("Misplaced contig options");
-    hp.line("--haploid_overlap", "FLOAT", "move the shorter haplotype into the longer below FLOAT overlap; 0 disables [" + format_double_(MsFixOpts().haploid_overlap) + "]");
-    hp.line("--haploid_dup", "FLOAT", "remove duplicates the move leaves, at least FLOAT similar; 0 disables [" + format_double_(MsFixOpts().haploid_dup) + "]");
-    hp.line("--misplaced_overlap", "FLOAT", "move a contig that overlaps its haplotype by FLOAT to the other; 0 disables [" + format_double_(MsFixOpts().misplaced_overlap) + "]");
+    hp.line("--haploid_overlap", "FLOAT", "move shorter hap into longer below FLOAT overlap; 0 disables [" + format_double_(MsFixOpts().haploid_overlap) + "]");
+    hp.line("--haploid_dup", "FLOAT", "drop leftover duplicates at least FLOAT similar; 0 disables [" + format_double_(MsFixOpts().haploid_dup) + "]");
+    hp.line("--misplaced_overlap", "FLOAT", "a contig overlapping its hap by FLOAT changes hap; 0 disables [" + format_double_(MsFixOpts().misplaced_overlap) + "]");
     hp.note(" * use the same three values as msreads");
 
     hp.blank();
 
     if (advanced) {
         hp.section("Replacement options");
-        hp.line("--pair_flank", "INT", "compare a region and up to INT bp around it to pick replacing haplotypes [" + format_size_arg_(MsFixOpts().pair_flank) + "]");
-        hp.line("--genotype_tol", "INT,FLOAT", "let replacing haplotypes change length by up to max(INT, FLOAT x length) [" + format_size_arg_(MsFixOpts().genotype_tol_bp) + "," + format_double_(MsFixOpts().genotype_tol_frac) + "]");
+        hp.line("--pair_flank", "INT", "pick replacing haplotypes by a region and up to INT bp around it [" + format_size_arg_(MsFixOpts().pair_flank) + "]");
+        hp.line("--genotype_tol", "INT,FLOAT", "replacements may change length up to max(INT, FLOAT x length) [" + format_size_arg_(MsFixOpts().genotype_tol_bp) + "," + format_double_(MsFixOpts().genotype_tol_frac) + "]");
         hp.blank();
     }
 
     hp.section("General options");
     hp.line("-t, --threads", "INT", "number of threads [" + std::to_string(GlobalOpts().threads) + "]");
+    hp.line("--resume", "", "reuse finished steps with unchanged inputs and options");
     hp.line("-h, --help", "", "show basic options");
     hp.line("-H, --advanced", "", "show advanced options");
 
@@ -1890,6 +1928,7 @@ AppConfig main_msfix(int argc, char** argv) {
         {"genotype_tol",  required_argument, nullptr, 5002},
 
         {"threads",       required_argument, nullptr, 't'},
+        {"resume",        no_argument,       nullptr, 6001},
         {"help",          no_argument,       nullptr, 'h'},
         {"advanced",      no_argument,       nullptr, 'H'},
         {0,0,0,0}
@@ -1921,11 +1960,11 @@ AppConfig main_msfix(int argc, char** argv) {
                 break;
             }
             case 'k': {
-                cfg.global.kmerLen = std::max(1, parse_int_arg_(optarg, "--kmer"));
+                cfg.global.kmerLen = parse_int_arg_(optarg, "--kmer");
                 break;
             }
             case 'w': {
-                cfg.global.minimizerW = std::max(1, parse_int_arg_(optarg, "--window"));
+                cfg.global.minimizerW = parse_int_arg_(optarg, "--window");
                 break;
             }
             case 'x': {
@@ -1941,7 +1980,7 @@ AppConfig main_msfix(int argc, char** argv) {
                 break;
             }
             case 'z': {
-                cfg.map.zdrop = std::max(1, parse_int_arg_(optarg, "--zdrop"));
+                cfg.map.zdrop = parse_int_arg_(optarg, "--zdrop");
                 cfg.map.zdrop_set = true;
                 break;
             }
@@ -1959,10 +1998,7 @@ AppConfig main_msfix(int argc, char** argv) {
             }
             case 2006: {
                 const uint32_t value = parse_size_arg_u32_(optarg, argc, argv, optind, "--min_mapq");
-                if (value > 60) {
-                    error_stream() << "--min_mapq must be <= 60\n";
-                    std::exit(1);
-                }
+                if (value > 60) exit_error("--min_mapq must be <= 60", Exit::usage);
                 cfg.collapse.min_mapq = static_cast<uint8_t>(value);
                 break;
             }
@@ -1979,7 +2015,7 @@ AppConfig main_msfix(int argc, char** argv) {
                 break;
             }
             case 3002: {
-                cfg.msfix.ali_flank = parse_size_arg_u64_(optarg, argc, argv, optind, "--ali_flank");
+                cfg.msfix.ali_flank = parse_size_arg_u64_(optarg, argc, argv, optind, "--ali_flank", 0, MAX_WINDOW_BP);
                 break;
             }
             case 3003: {
@@ -2021,16 +2057,17 @@ AppConfig main_msfix(int argc, char** argv) {
             case 5002: {
                 const std::string list = read_list_arg_(optarg, argc, argv, optind);
                 const size_t comma = list.find(',');
-                if (comma == std::string::npos || list.find(',', comma + 1) != std::string::npos) {
-                    error_stream() << "invalid --genotype_tol, expected INT,FLOAT, got: " << list << "\n";
-                    std::exit(1);
-                }
+                if (comma == std::string::npos || list.find(',', comma + 1) != std::string::npos) exit_error("invalid --genotype_tol, expected INT,FLOAT, got: " + list, Exit::usage);
                 cfg.msfix.genotype_tol_bp = parse_size_arg_(list.substr(0, comma).c_str(), "--genotype_tol");
-                cfg.msfix.genotype_tol_frac = parse_double_arg_(list.substr(comma + 1).c_str(), "--genotype_tol");
+                cfg.msfix.genotype_tol_frac = parse_fraction_arg_(list.substr(comma + 1).c_str(), "--genotype_tol FLOAT");
                 break;
             }
             case 't': {
-                cfg.global.threads = std::max(1, parse_int_arg_(optarg, "--threads"));
+                cfg.global.threads = parse_int_arg_(optarg, "--threads");
+                break;
+            }
+            case 6001: {
+                cfg.global.resume = true;
                 break;
             }
             case 'h': {
@@ -2042,8 +2079,7 @@ AppConfig main_msfix(int argc, char** argv) {
                 std::exit(0);
             }
             default: {
-                help_msfix(diagnostic_stream(), argv);
-                std::exit(1);
+                exit_bad_option_(argc, argv, "msfix", short_opts);
             }
         }
     }
@@ -2056,18 +2092,23 @@ AppConfig main_msfix(int argc, char** argv) {
 void help_gapfill(std::ostream& out, char** argv, bool advanced) {
     HelpPrinter hp(out);
     out
-        << "Usage: " << argv[0] << " gapfill -g FILE [options]\n\n"
+        << "Usage: " << argv[0] << " gapfill -i FILE -g FILE [options]\n\n"
         << "Fill each sample's contig gaps with sequence other samples support, and write the final haplotypes\n";
+    add_gapfill_options(hp, advanced);
+}
 
+void add_gapfill_options(HelpPrinter& hp, bool advanced) {
     hp.blank();
 
     hp.section("Input/Output");
-    hp.line("-g, --gfa", "FILE", "graph from CTG-mode collapse or msfix; with --trio, the whole collapse graph");
+    hp.line("-i, --input", "FILE", "sample table; uses sample[, role]; pat, mat and child rows make a trio run");
+    hp.note(" * children: trio-binned, each haplotype from one parent");
+    hp.line("-g, --gfa", "FILE", "CTG-mode collapse or msfix graph; trio: the whole collapse graph");
     hp.line("-p, --prefix", "STR", "output prefix [" + GapfillOpts().prefix + "]");
-    hp.note(" * <prefix>.<sample>.hap{1,2}.gapfill.{gfa,noseq.gfa}.gz: filled haplotypes");
-    hp.note(" * <prefix>.primary.hap{1,2}.gapfill.{gfa,noseq.gfa}.gz: best per component");
-    hp.note(" * <prefix>.primary.hap{1,2}.lowQ.gapfill.{gfa,noseq.gfa}.gz: low-quality ones");
-    hp.note(" * <prefix>.gapfill.{tsv,relocations.tsv,html}: joins, moved contig ends, report");
+    hp.note(" * <prefix>.<sample>.hap{1,2}.gapfill.gfa.gz: filled haplotypes");
+    hp.note(" * <prefix>.primary.hap{1,2}.gapfill.gfa.gz: best per component (not in trio)");
+    hp.note(" * <prefix>.primary.hap{1,2}.lowQ.gapfill.gfa.gz: low-quality ones (not in trio)");
+    hp.note(" * <prefix>.gapfill.{tsv,html}");
 
     hp.blank();
 
@@ -2078,48 +2119,46 @@ void help_gapfill(std::ostream& out, char** argv, bool advanced) {
         hp.blank();
 
         hp.section("Align options");
-        hp.line("-x, --preset", "STR", "minimap2 preset: asm5/asm10/asm20/sr/lr:hq; -k, -w and -z override it [" + CollapseOpts().mm2_preset + "]");
+        hp.line("-x, --preset", "STR", "minimap2 preset asm5/asm10/asm20/sr/lr:hq; -k/-w/-z override [" + CollapseOpts().mm2_preset + "]");
         hp.line("--min_freq", "FLOAT", "ignore the most repetitive FLOAT fraction of minimizers [" + format_double_(MapOpts().min_freq) + "]");
         hp.line("--max_occ", "INT", "ignore minimizers seen more than INT times [" + std::to_string(MapOpts().max_occ) + "]");
-        hp.line("-z, --zdrop", "INT", "stop extending an alignment where its score drops INT below the best [" + std::to_string(MapOpts().zdrop) + "]");
-        hp.line("--min_match", "FLOAT", "keep alignments where at least FLOAT of the aligned bases match [" + format_double_(GapfillOpts().min_match) + "]");
+        hp.line("-z, --zdrop", "INT", "stop an alignment where its score drops INT below the best [" + std::to_string(MapOpts().zdrop) + "]");
+        hp.line("--min_match", "FLOAT", "keep alignments where at least FLOAT of aligned bases match [" + format_double_(GapfillOpts().min_match) + "]");
         hp.line("--min_ali_ratio", "FLOAT", "keep alignments spanning at least FLOAT of the shorter sequence [" + format_double_(GapfillOpts().min_ali_ratio) + "]");
         hp.line("--min_mapq", "INT", "keep alignments with mapping quality at least INT (at most 60) [" + std::to_string(GapfillOpts().min_mapq) + "]");
         hp.blank();
 
         hp.section("Bubble options");
-        hp.line("--max_depth", "INT", "walk at most INT nodes inside one bubble or a trio haplotype's gap [" + std::to_string(GapfillOpts().max_depth) + "]");
-        hp.line("--max_paths", "INT|auto", "keep at most INT paths per bubble; auto: two per sample, at least 20 [auto]");
-        hp.line("--max_states", "INT", "stop searching a bubble or a trio haplotype's gap after INT steps [" + std::to_string(GapfillOpts().max_states) + "]");
+        hp.line("--max_depth", "INT", "walk at most INT nodes in a bubble or trio haplotype gap [" + std::to_string(GapfillOpts().max_depth) + "]");
+        hp.line("--max_paths", "INT|auto", "max INT paths per bubble; auto: two per sample, at least 20 [auto]");
+        hp.line("--max_states", "INT", "end a bubble or trio haplotype gap search after INT steps [" + std::to_string(GapfillOpts().max_states) + "]");
         hp.line("--path_sim", "FLOAT", "group paths at least FLOAT similar into one allele [" + format_double_(GapfillOpts().path_sim) + "]");
         hp.line("--stall_rounds", "INT", "stop searching a bubble after INT rounds find no new path [" + std::to_string(GapfillOpts().stall_rounds) + "]");
         hp.blank();
     }
 
     hp.section("Phase options");
-    hp.line("--trio", "PAT,MAT", "parents of the --full_phase children; needs collapse --repeat_mask 0,0,0");
-    hp.line("--full_phase", "STR ...", "trio-binned children, each haplotype from one parent; needs --trio");
     hp.line("--part_phase", "STR ...", "Hi-C or Pore-C phased samples, coasm for such co-assemblies, or all");
-    hp.line("--phase_prob", "FLOAT", "a --part_phase join needs FLOAT of the phase sites to agree; 0 disables [" + format_double_(GapfillOpts().phase_prob) + "]");
-    hp.line("--phase_guides", "INT", "a --part_phase join needs INT other samples' bridges to pass --phase_prob [" + std::to_string(GapfillOpts().phase_guides) + "]");
+    hp.line("--phase_prob", "FLOAT", "--part_phase join: FLOAT of phase sites agree; 0 disables [" + format_double_(GapfillOpts().phase_prob) + "]");
+    hp.line("--phase_guides", "INT", "--part_phase join: INT other samples' bridges pass --phase_prob [" + std::to_string(GapfillOpts().phase_guides) + "]");
     if (advanced) {
-        hp.line("--phase_len", "INT", "phase sites and the phase score use bubbles with all paths at most INT bp [" + format_size_arg_(GapfillOpts().phase_len) + "]");
-        hp.line("--phase_win", "INT", "rank a gap's bridges by bubbles within INT bp of each end (phase score) [" + format_size_arg_(GapfillOpts().phase_win) + "]");
-        hp.line("--phase_sites", "INT", "judge --phase_prob by the nearest INT phase sites at each gap end [" + std::to_string(GapfillOpts().phase_sites) + "]");
+        hp.line("--phase_len", "INT", "phase sites/score: bubbles with all paths at most INT bp [" + format_size_arg_(GapfillOpts().phase_len) + "]");
+        hp.line("--phase_win", "INT", "phase score: rank bridges by bubbles within INT bp of gaps [" + format_size_arg_(GapfillOpts().phase_win) + "]");
+        hp.line("--phase_sites", "INT", "judge --phase_prob by INT nearest phase sites per gap end [" + std::to_string(GapfillOpts().phase_sites) + "]");
     }
-    hp.line("--utg_votes", "INT", "min unitigs of other samples to join two primary phase blocks; 0 disables [" + std::to_string(GapfillOpts().utg_votes) + "]");
+    hp.line("--utg_votes", "INT", "min unitigs of others to join primary phase blocks; 0 disables [" + std::to_string(GapfillOpts().utg_votes) + "]");
 
     hp.blank();
 
     hp.section("Gap options");
-    hp.line("--min_contig", "INT", "use contigs of at least INT bp for gaps; move shorter primary ones to lowQ [" + format_size_arg_(GapfillOpts().min_contig) + "]");
-    hp.line("--max_gap", "INT", "fill gaps of at most INT bp; msfix co-assemblies may bridge larger ones [" + format_size_arg_(GapfillOpts().max_gap) + "]");
-    hp.line("--scaffold_n", "INT", "put INT N's between neighbouring contigs of one haplotype that no fill joins; 0 disables [" + format_size_arg_(GapfillOpts().scaffold_n) + "]");
+    hp.line("--min_contig", "INT", "use contigs of INT bp or more; move shorter primary to lowQ [" + format_size_arg_(GapfillOpts().min_contig) + "]");
+    hp.line("--max_gap", "INT", "fill gaps up to INT bp; larger only by msfix co-assemblies [" + format_size_arg_(GapfillOpts().max_gap) + "]");
+    hp.line("--scaffold_n", "INT", "put INT N's between unfilled same-hap neighbours; 0 disables [" + format_size_arg_(GapfillOpts().scaffold_n) + "]");
     if (advanced) {
         hp.line("--max_discard", "INT", "cut at most INT bp off either contig of a gap [" + format_size_arg_(GapfillOpts().max_discard) + "]");
-        hp.line("--max_overlap", "FLOAT", "join two contigs that overlap by at most FLOAT of the shorter one [" + format_double_(GapfillOpts().max_overlap) + "]");
+        hp.line("--max_overlap", "FLOAT", "join contigs that overlap by at most FLOAT of the shorter one [" + format_double_(GapfillOpts().max_overlap) + "]");
         hp.line("--min_shared", "INT", "a bridging contig shares at least INT bp with each side [" + format_size_arg_(GapfillOpts().min_shared) + "]");
-        hp.line("--span_sim", "FLOAT", "prefer joins the sample's other haplotype spans, FLOAT similar per side [" + format_double_(GapfillOpts().span_sim) + "]");
+        hp.line("--span_sim", "FLOAT", "prefer joins the sample's other hap spans, FLOAT similar per side [" + format_double_(GapfillOpts().span_sim) + "]");
     }
 
     hp.blank();
@@ -2127,42 +2166,45 @@ void help_gapfill(std::ostream& out, char** argv, bool advanced) {
     if (advanced) {
         hp.section("Misassembly options");
         hp.line("--misasm_len", "INT", "check contig ends whose last INT bp or more have low support [" + format_size_arg_(GapfillOpts().misasm_len) + "]");
-        hp.line("--min_cov", "FLOAT", "move such an end only to the one other component covering FLOAT of it [" + format_double_(GapfillOpts().min_cov) + "]");
-        hp.line("--min_haps", "INT|auto", "a node has low support if fewer than INT haplotypes pass through it [auto]");
+        hp.line("--min_cov", "FLOAT", "move such ends only to the one other component covering FLOAT [" + format_double_(GapfillOpts().min_cov) + "]");
+        hp.line("--min_haps", "INT|auto", "low support: fewer than INT haplotypes pass the node [auto]");
         hp.note(" * auto: 2, or 3 above 4 haplotypes, off below 3");
-        hp.line("--ctg_side", "INT", "also move such ends to divergent contig stretches over INT bp; 0 disables [" + format_size_arg_(CollapseOpts().ctg_side) + "]");
+        hp.line("--ctg_side", "INT", "ends also move to divergent stretches over INT bp; 0 disables [" + format_size_arg_(CollapseOpts().ctg_side) + "]");
         hp.blank();
 
         hp.section("Deduplication options");
-        hp.line("--dedup_sim", "FLOAT", "a contig is a copy if FLOAT of it matches a filled gap or larger contigs [" + format_double_(GapfillOpts().dedup_sim) + "]");
-        hp.line("--dedup_len", "INT", "put primary components up to INT bp on the haplotype that lacks them [" + format_size_arg_(GapfillOpts().dedup_len) + "]");
+        hp.line("--dedup_sim", "FLOAT", "a contig is a copy if FLOAT of it matches a fill or larger contigs [" + format_double_(GapfillOpts().dedup_sim) + "]");
+        hp.line("--dedup_len", "INT", "put primary components up to INT bp on the hap lacking them [" + format_size_arg_(GapfillOpts().dedup_len) + "]");
         hp.blank();
     }
 
     hp.section("Mutation options");
-    hp.line("--vcf_sample", "STR", "use the contigs of sample STR as the VCF reference [" + GapfillOpts().vcf_sample + "]");
-    hp.line("--vcf_coord", "STR", "VCF positions after gap filling or on the input contigs (original) [" + GapfillOpts().vcf_coord + "]");
-    hp.line("--mosaic_freq", "FLOAT", "mark VCF alleles carried by at most FLOAT of samples as mosaic; 0 disables [" + format_double_(GapfillOpts().mosaic_freq) + "]");
+    hp.line("--vcf_sample", "STR ...", "use the contigs of samples STR,... as VCF references [primary]");
+    hp.note(" * trio: the children by default");
+    hp.line("--vcf_coord", "STR", "VCF positions on gapfill or original (input) contigs [" + GapfillOpts().vcf_coord + "]");
+    hp.line("--mosaic_freq", "FLOAT", "mosaic: VCF alleles in at most FLOAT of samples; 0 disables [" + format_double_(GapfillOpts().mosaic_freq) + "]");
     if (advanced) {
-        hp.line("--mosaic_flank", "INT", "in the mosaic GFA, keep only the variants within INT bp of mosaic sites [" + format_size_arg_(GapfillOpts().mosaic_flank) + "]");
-        hp.line("--repeat_mask", "INT,INT,INT", "tandem repeats: min length, max period, max mismatches; 0,0,0 disables [" + std::to_string(GapfillOpts().repeat_mask_min_len) + "," + std::to_string(GapfillOpts().repeat_mask_max_period) + "," + std::to_string(GapfillOpts().repeat_mask_max_mismatch) + "]");
-        hp.note(" * a difference from the parent only inside a tandem repeat is not de novo");
+        hp.line("--mosaic_flank", "INT", "mosaic GFA: only variants within INT bp of mosaic sites [" + format_size_arg_(GapfillOpts().mosaic_flank) + "]");
+        hp.line("--repeat_mask", "INT,INT,INT", "tandem repeats: min length, max period, max mismatches [" + std::to_string(GapfillOpts().repeat_mask_min_len) + "," + std::to_string(GapfillOpts().repeat_mask_max_period) + "," + std::to_string(GapfillOpts().repeat_mask_max_mismatch) + "]");
+        hp.note(" * 0,0,0 disables");
+        hp.note(" * a parent-child difference only in a tandem repeat is not de novo");
     }
 
     hp.blank();
 
     hp.section("Misplaced contig options");
-    hp.line("--haploid_overlap", "FLOAT", "move the shorter haplotype into the longer below FLOAT overlap; 0 disables [" + format_double_(GapfillOpts().haploid_overlap) + "]");
-    if (advanced) hp.line("--haploid_dup", "FLOAT", "remove duplicates the move leaves, at least FLOAT similar; 0 disables [" + format_double_(GapfillOpts().haploid_dup) + "]");
-    hp.line("--misplaced_overlap", "FLOAT", "move a contig that overlaps its haplotype by FLOAT to the other; 0 disables [" + format_double_(GapfillOpts().misplaced_overlap) + "]");
-    hp.line("--haploid_ref", "FILE", "FASTA of haploid chromosomes (e.g. chrX chrY) put on hap1, hap2 in carriers");
-    hp.note(" * one unmasked record each, in hap1, hap2 order; carriers have all of them");
+    hp.line("--haploid_overlap", "FLOAT", "move shorter hap into longer below FLOAT overlap; 0 disables [" + format_double_(GapfillOpts().haploid_overlap) + "]");
+    if (advanced) hp.line("--haploid_dup", "FLOAT", "drop leftover duplicates at least FLOAT similar; 0 disables [" + format_double_(GapfillOpts().haploid_dup) + "]");
+    hp.line("--misplaced_overlap", "FLOAT", "a contig overlapping its hap by FLOAT changes hap; 0 disables [" + format_double_(GapfillOpts().misplaced_overlap) + "]");
+    hp.line("--haploid_ref", "FILE", "haploid chromosome FASTA (e.g. chrX chrY) on hap1, hap2 in carriers");
+    hp.note(" * one unmasked record each, in hap1, hap2 order; carriers have all");
     if (advanced) hp.line("--haploid_ratio", "FLOAT", "label a contig with a record covering more than FLOAT of it [" + format_double_(GapfillOpts().haploid_ratio) + "]");
 
     hp.blank();
 
     hp.section("General options");
     hp.line("-t, --threads", "INT", "number of threads [" + std::to_string(GlobalOpts().threads) + "]");
+    hp.line("--resume", "", "reuse finished steps with unchanged inputs and options");
     if (advanced) hp.line("-d, --debug", "", "debug mode (forces threads=1)");
     hp.line("-h, --help", "", "show basic options");
     hp.line("-H, --advanced", "", "show advanced options");
@@ -2177,6 +2219,7 @@ AppConfig main_gapfill(int argc, char** argv) {
     cfg.mode = ToolMode::gapfill;
 
     const struct option long_opts[] = {
+        {"input",                  required_argument, nullptr, 'i'},
         {"gfa",                    required_argument, nullptr, 'g'},
         {"prefix",                 required_argument, nullptr, 'p'},
 
@@ -2197,8 +2240,6 @@ AppConfig main_gapfill(int argc, char** argv) {
         {"path_sim",               required_argument, nullptr, 3004},
         {"stall_rounds",           required_argument, nullptr, 3005},
 
-        {"trio",                   required_argument, nullptr, 4001},
-        {"full_phase",             required_argument, nullptr, 4002},
         {"part_phase",             required_argument, nullptr, 4003},
         {"phase_len",              required_argument, nullptr, 4004},
         {"phase_win",              required_argument, nullptr, 4005},
@@ -2236,17 +2277,22 @@ AppConfig main_gapfill(int argc, char** argv) {
         {"haploid_ratio",          required_argument, nullptr, 9005},
 
         {"threads",                required_argument, nullptr, 't'},
+        {"resume",                 no_argument,       nullptr, 14001},
         {"debug",                  no_argument,       nullptr, 'd'},
         {"help",                   no_argument,       nullptr, 'h'},
         {"advanced",               no_argument,       nullptr, 'H'},
         {0,0,0,0}
     };
-    const char* short_opts = "g:p:k:w:x:z:t:dhH";
+    const char* short_opts = "i:g:p:k:w:x:z:t:dhH";
 
     int idx = 0;
     int c = 0;
     while ((c = getopt_long(argc, argv, short_opts, long_opts, &idx)) != -1) {
         switch (c) {
+            case 'i': {
+                read_input_arg_(optarg, cfg.gapfill.input);
+                break;
+            }
             case 'g': {
                 cfg.gapfill.gfa_file = optarg;
                 break;
@@ -2256,11 +2302,11 @@ AppConfig main_gapfill(int argc, char** argv) {
                 break;
             }
             case 'k': {
-                cfg.global.kmerLen = std::max(1, parse_int_arg_(optarg, "--kmer"));
+                cfg.global.kmerLen = parse_int_arg_(optarg, "--kmer");
                 break;
             }
             case 'w': {
-                cfg.global.minimizerW = std::max(1, parse_int_arg_(optarg, "--window"));
+                cfg.global.minimizerW = parse_int_arg_(optarg, "--window");
                 break;
             }
             case 'x': {
@@ -2276,7 +2322,7 @@ AppConfig main_gapfill(int argc, char** argv) {
                 break;
             }
             case 'z': {
-                cfg.map.zdrop = std::max(1, parse_int_arg_(optarg, "--zdrop"));
+                cfg.map.zdrop = parse_int_arg_(optarg, "--zdrop");
                 cfg.map.zdrop_set = true;
                 break;
             }
@@ -2290,10 +2336,7 @@ AppConfig main_gapfill(int argc, char** argv) {
             }
             case 2005: {
                 const uint32_t value = parse_size_arg_u32_(optarg, argc, argv, optind, "--min_mapq");
-                if (value > 60) {
-                    error_stream() << "--min_mapq must be <= 60\n";
-                    std::exit(1);
-                }
+                if (value > 60) exit_error("--min_mapq must be <= 60", Exit::usage);
                 cfg.gapfill.min_mapq = static_cast<uint8_t>(value);
                 break;
             }
@@ -2318,15 +2361,6 @@ AppConfig main_gapfill(int argc, char** argv) {
                 break;
             }
 
-            case 4001: {
-                read_name_list_(optarg, argc, argv, optind, cfg.gapfill.trio);
-                for (std::string& name : cfg.gapfill.trio) name = gfa_name_check::normalize_name(name);
-                break;
-            }
-            case 4002: {
-                parse_sample_list_(optarg, argc, argv, optind, cfg.gapfill.full_phase);
-                break;
-            }
             case 4003: {
                 parse_sample_list_(optarg, argc, argv, optind, cfg.gapfill.part_phase);
                 break;
@@ -2336,7 +2370,7 @@ AppConfig main_gapfill(int argc, char** argv) {
                 break;
             }
             case 4005: {
-                cfg.gapfill.phase_win = parse_size_arg_u64_(optarg, argc, argv, optind, "--phase_win");
+                cfg.gapfill.phase_win = parse_size_arg_u64_(optarg, argc, argv, optind, "--phase_win", 0, MAX_WINDOW_BP);
                 break;
             }
             case 4006: {
@@ -2380,7 +2414,7 @@ AppConfig main_gapfill(int argc, char** argv) {
                 break;
             }
             case 5007: {
-                cfg.gapfill.scaffold_n = parse_size_arg_u64_(optarg, argc, argv, optind, "--scaffold_n");
+                cfg.gapfill.scaffold_n = parse_size_arg_u64_(optarg, argc, argv, optind, "--scaffold_n", 0, GapfillOpts::MAX_SCAFFOLD_N);
                 break;
             }
             case 6001: {
@@ -2410,7 +2444,9 @@ AppConfig main_gapfill(int argc, char** argv) {
                 break;
             }
             case 8001: {
-                cfg.gapfill.vcf_sample = gfa_name_check::normalize_name(optarg);
+                read_name_list_(optarg, argc, argv, optind, cfg.gapfill.vcf_sample);
+                for (std::string& name : cfg.gapfill.vcf_sample) name = gfa_name_check::normalize_name(name);
+                if (cfg.gapfill.vcf_sample.empty()) exit_error("--vcf_sample needs a sample name", Exit::usage);
                 break;
             }
             case 8002: {
@@ -2442,16 +2478,19 @@ AppConfig main_gapfill(int argc, char** argv) {
                 break;
             }
             case 9004: {
-                cfg.gapfill.haploid_ref = optarg;
+                cfg.gapfill.haploid_ref = parse_file_arg_(optarg, "--haploid_ref");
                 break;
             }
             case 9005: {
                 cfg.gapfill.haploid_ratio = parse_double_arg_(optarg, "--haploid_ratio");
                 break;
             }
-
             case 't': {
-                cfg.global.threads = std::max(1, parse_int_arg_(optarg, "--threads"));
+                cfg.global.threads = parse_int_arg_(optarg, "--threads");
+                break;
+            }
+            case 14001: {
+                cfg.global.resume = true;
                 break;
             }
             case 'd': {
@@ -2467,14 +2506,283 @@ AppConfig main_gapfill(int argc, char** argv) {
                 std::exit(0);
             }
             default: {
-                help_gapfill(diagnostic_stream(), argv);
-                std::exit(1);
+                exit_bad_option_(argc, argv, "gapfill", short_opts);
             }
         }
     }
 
+    GapfillOpts& opts = cfg.gapfill;
+    const table_reader::SampleTable table = read_input_table_(opts.input, true);
+    opts.family = table.family;
+    for (const table_reader::Row& row : table.rows) opts.samples.push_back(row.sample);
+    for (const std::string& sample : opts.vcf_sample) {
+        if (sample == "primary" && opts.family.has_roles()) exit_error("--vcf_sample primary: a trio run has no primary; its children are the default", Exit::usage);
+        if (sample == "primary" && opts.vcf_sample.size() > 1) exit_error("--vcf_sample primary goes alone", Exit::usage);
+        if (sample != "primary" && !table.has_sample(sample)) exit_error("--vcf_sample: " + sample + " is no sample of -i/--input", Exit::usage);
+    }
+    if (opts.vcf_sample.empty()) opts.vcf_sample = opts.family.has_roles() ? opts.family.children : std::vector<std::string>{"primary"};
+    for (const std::string& sample : opts.part_phase) {
+        if (sample == "all" && opts.part_phase.size() > 1) exit_error("--part_phase all goes alone", Exit::usage);
+        if (sample != "all" && sample != "coasm" && !table.has_sample(sample)) exit_error("--part_phase: " + sample + " is no sample of -i/--input", Exit::usage);
+    }
+    cfg.global.table_args = "samples";
+    for (const std::string& sample : opts.samples) cfg.global.table_args += " " + sample;
+    if (opts.family.has_roles()) cfg.global.table_args += " " + opts.family.format_roles();
     validate_and_print(argc, argv, cfg);
+    if (!opts.haploid_ref.empty()) input_check::check_fasta(opts.haploid_ref, "--haploid_ref");
     finalize_opt_cfg(cfg);
+    return cfg;
+}
+
+void help_denovo(std::ostream& out, char** argv, bool advanced) {
+    HelpPrinter hp(out);
+    out
+        << "Usage: " << argv[0] << " denovo -i FILE --vcf FILE ... [options]\n\n"
+        << "Check each child's new alleles in the trio's assemblies and reads\n"
+        << "  e.g. " << std::string(argv[0]).substr(std::string(argv[0]).rfind('/') + 1) << " denovo -i family.tsv --vcf C1.vcf.gz C2.vcf.gz --ref GRCh38.fa\n";
+    add_denovo_options(hp, advanced);
+}
+
+void add_denovo_options(HelpPrinter& hp, bool advanced) {
+    hp.blank();
+
+    hp.section("Input/Output");
+    hp.line("-i, --input", "FILE", "sample table; uses sample, role, ctg1, ctg2, hifi or hifi_bam");
+    hp.note(" * hifi_bam: aligned to ctg1, ctg2; sorted and indexed");
+    hp.line("--vcf", "FILE ...", "each child's VCF, or its hap1 and hap2 VCFs, in -i order");
+    hp.note(" * columns <child>.hap1 .hap2, <pat>.hap1 .hap2, <mat>.hap1 .hap2, as gapfill writes them");
+    hp.line("--vcf_genome", "FILE ...", "the contigs each --vcf is on, in the same order [the child's ctg1, ctg2]");
+    hp.line("-p, --prefix", "STR", "output prefix [" + DenovoOpts().prefix + "]");
+    hp.note(" * <prefix>.<child>.denovo.{vcf.gz,tsv,html}: calls");
+    hp.note(" * <prefix>.<child>.denovo.{fa,bam}: call windows and the reads used there, for IGV");
+
+    hp.blank();
+
+    hp.section("De novo filter options");
+    hp.line("--offspring", "FILE", "offspring table: sample, parent, ctg1, ctg2[, hifi or hifi_bam]");
+    hp.line("--panel", "FILE", "unrelated haplotypes (FASTA or list); alleles there are not de novo");
+    hp.line("--ref", "FILE", "reference FASTA (e.g. GRCh38): calls need a unique place there");
+    hp.line("--child_reads", "INT,FLOAT", "child: min new-allele reads, vaf [" + std::to_string(DenovoOpts().child_reads.reads) + "," + format_double_(DenovoOpts().child_reads.vaf) + "]");
+    hp.line("--parent_reads", "INT,INT,FLOAT", "parent: min other-allele, max new-allele reads, max vaf [" + std::to_string(DenovoOpts().parent_reads.others) + "," + std::to_string(DenovoOpts().parent_reads.reads) + "," + format_double_(DenovoOpts().parent_reads.vaf) + "]");
+    hp.line("--max_len", "INT", "check edits with both alleles shorter than INT bp [" + std::to_string(DenovoOpts().max_len) + "]");
+
+    hp.blank();
+
+    if (advanced) {
+        hp.section("De novo placement options");
+        hp.line("--flank", "INT", "place a candidate with INT bp on each side [" + format_size_arg_(DenovoOpts().flank) + "]");
+        hp.line("--min_mapq", "INT", "min mapping quality of a unique place [" + std::to_string(DenovoOpts().min_mapq) + "]");
+        hp.line("--ident", "FLOAT", "min identity of a unique place [" + format_double_(DenovoOpts().ident) + "]");
+        hp.line("--span", "INT", "a unique place spans INT bp on each side of the allele [" + format_size_arg_(DenovoOpts().span) + "]");
+        hp.line("--copy_ident", "FLOAT", "min identity of other copies in an offspring [" + format_double_(DenovoOpts().copy_ident) + "]");
+        hp.line("--copy_flank", "INT", "find other copies with INT bp on each side [" + format_size_arg_(DenovoOpts().copy_flank) + "]");
+        hp.line("--max_copies", "INT", "saturate above INT hits per hap if any can be placed [" + std::to_string(DenovoOpts().max_copies) + "]");
+        hp.line("--indexes", "INT|auto", "max sequence indexes in memory at once [auto]");
+        hp.note(" * auto: threads/3, 1-" + std::to_string(DenovoOpts::AUTO_INDEXES) + "; ~12 GB/human haplotype, 2x to map reads");
+        hp.blank();
+
+        hp.section("De novo read options");
+        hp.line("--child_indel", "INT,INT,FLOAT", "child indel per hap: min depth, new-allele reads, vaf [" + std::to_string(DenovoOpts().child_indel.depth) + "," + std::to_string(DenovoOpts().child_indel.reads) + "," + format_double_(DenovoOpts().child_indel.vaf) + "]");
+        hp.line("--child_snv", "INT", "child SNV without assembly support: min new-allele reads [" + std::to_string(DenovoOpts().child_snv) + "]");
+        hp.line("--min_odds", "FLOAT", "min log10 odds of a real allele over read errors, for child SNVs and offspring carriers [" + format_double_(DenovoOpts().min_odds) + "]");
+        hp.line("--read_pad", "INT", "pad assembly and read checks by INT bp per side [" + format_size_arg_(DenovoOpts().read_pad) + "]");
+        hp.blank();
+
+        hp.section("De novo offspring options");
+        hp.line("--carrier_reads", "INT,INT,FLOAT", "offspring has it: min depth, new-allele reads, vaf [" + std::to_string(DenovoOpts().carrier_reads.depth) + "," + std::to_string(DenovoOpts().carrier_reads.reads) + "," + format_double_(DenovoOpts().carrier_reads.vaf) + "]");
+        hp.line("--noncarrier_reads", "INT,INT", "offspring lacks it: min other-allele reads, per hap [" + std::to_string(DenovoOpts().noncarrier_reads.depth) + "," + std::to_string(DenovoOpts().noncarrier_reads.hap_depth) + "]");
+        hp.blank();
+    }
+
+    hp.section("General options");
+    hp.line("-t, --threads", "INT", "number of threads [" + std::to_string(GlobalOpts().threads) + "]");
+    hp.line("--resume", "", "reuse finished steps with unchanged inputs and options");
+    if (advanced) hp.line("-d, --debug", "", "debug mode (forces threads=1)");
+    hp.line("-h, --help", "", "show basic options");
+    hp.line("-H, --advanced", "", "show advanced options");
+
+    hp.blank();
+}
+
+AppConfig main_denovo(int argc, char** argv) {
+    if (argc < 3) { help_denovo(diagnostic_stream(), argv); std::exit(1); }
+
+    AppConfig cfg;
+    cfg.mode = ToolMode::denovo;
+    DenovoOpts& opts = cfg.denovo;
+
+    const struct option long_opts[] = {
+        {"input",                  required_argument, nullptr, 'i'},
+        {"vcf",                    required_argument, nullptr, 1001},
+        {"vcf_genome",             required_argument, nullptr, 1002},
+        {"prefix",                 required_argument, nullptr, 'p'},
+
+        {"offspring",              required_argument, nullptr, 10002},
+        {"panel",                  required_argument, nullptr, 10003},
+        {"ref",                    required_argument, nullptr, 10004},
+        {"child_reads",            required_argument, nullptr, 10005},
+        {"parent_reads",           required_argument, nullptr, 10006},
+        {"max_len",                required_argument, nullptr, 10007},
+
+        {"flank",                  required_argument, nullptr, 11001},
+        {"min_mapq",               required_argument, nullptr, 11002},
+        {"ident",                  required_argument, nullptr, 11003},
+        {"span",                   required_argument, nullptr, 11004},
+        {"copy_ident",             required_argument, nullptr, 11005},
+        {"copy_flank",             required_argument, nullptr, 11006},
+        {"max_copies",             required_argument, nullptr, 11007},
+        {"indexes",                required_argument, nullptr, 11008},
+
+        {"child_indel",            required_argument, nullptr, 12001},
+        {"child_snv",              required_argument, nullptr, 12002},
+        {"min_odds",               required_argument, nullptr, 12003},
+        {"read_pad",               required_argument, nullptr, 12004},
+
+        {"carrier_reads",          required_argument, nullptr, 13001},
+        {"noncarrier_reads",       required_argument, nullptr, 13002},
+
+        {"threads",                required_argument, nullptr, 't'},
+        {"resume",                 no_argument,       nullptr, 14001},
+        {"debug",                  no_argument,       nullptr, 'd'},
+        {"help",                   no_argument,       nullptr, 'h'},
+        {"advanced",               no_argument,       nullptr, 'H'},
+        {0,0,0,0}
+    };
+    const char* short_opts = "i:p:t:dhH";
+
+    int idx = 0;
+    int c = 0;
+    while ((c = getopt_long(argc, argv, short_opts, long_opts, &idx)) != -1) {
+        switch (c) {
+            case 'i': {
+                read_input_arg_(optarg, opts.input);
+                break;
+            }
+            case 1001: {
+                const std::vector<std::string> files = input_check::split_files(read_list_arg_(optarg, argc, argv, optind), "--vcf", Exit::usage);
+                if (files.empty()) exit_error("--vcf needs a file name", Exit::usage);
+                opts.vcfs.insert(opts.vcfs.end(), files.begin(), files.end());
+                break;
+            }
+            case 1002: {
+                const std::vector<std::string> files = input_check::split_files(read_list_arg_(optarg, argc, argv, optind), "--vcf_genome", Exit::usage);
+                if (files.empty()) exit_error("--vcf_genome needs a file name", Exit::usage);
+                opts.vcf_genomes.insert(opts.vcf_genomes.end(), files.begin(), files.end());
+                break;
+            }
+            case 'p': {
+                opts.prefix = optarg;
+                break;
+            }
+            case 10002: {
+                opts.offspring = parse_file_arg_(optarg, "--offspring");
+                break;
+            }
+            case 10003: {
+                opts.panel = parse_file_arg_(optarg, "--panel");
+                break;
+            }
+            case 10004: {
+                opts.ref = parse_file_arg_(optarg, "--ref");
+                break;
+            }
+            case 10005: {
+                parse_reads_arg_(read_list_arg_(optarg, argc, argv, optind), "--child_reads", {&opts.child_reads.reads}, &opts.child_reads.vaf);
+                break;
+            }
+            case 10006: {
+                parse_reads_arg_(read_list_arg_(optarg, argc, argv, optind), "--parent_reads", {&opts.parent_reads.others, &opts.parent_reads.reads}, &opts.parent_reads.vaf);
+                break;
+            }
+            case 10007: {
+                opts.max_len = parse_size_arg_u32_(optarg, argc, argv, optind, "--max_len", DenovoOpts::MIN_MAX_LEN);
+                break;
+            }
+            case 11001: {
+                opts.flank = parse_size_arg_u32_(optarg, argc, argv, optind, "--flank", 1);
+                break;
+            }
+            case 11002: {
+                opts.min_mapq = parse_size_arg_u32_(optarg, argc, argv, optind, "--min_mapq", 0, DenovoOpts::MAX_MAPQ);
+                break;
+            }
+            case 11003: {
+                opts.ident = parse_fraction_arg_(optarg, "--ident");
+                break;
+            }
+            case 11004: {
+                opts.span = parse_size_arg_u32_(optarg, argc, argv, optind, "--span");
+                break;
+            }
+            case 11005: {
+                opts.copy_ident = parse_fraction_arg_(optarg, "--copy_ident");
+                break;
+            }
+            case 11006: {
+                opts.copy_flank = parse_size_arg_u32_(optarg, argc, argv, optind, "--copy_flank");
+                break;
+            }
+            case 11007: {
+                opts.max_copies = parse_size_arg_u32_(optarg, argc, argv, optind, "--max_copies", 1, DenovoOpts::MAX_COPIES);
+                break;
+            }
+            case 11008: {
+                opts.indexes = std::string(optarg) == "auto" ? 0 : parse_size_arg_u32_(optarg, argc, argv, optind, "--indexes");
+                break;
+            }
+            case 12001: {
+                parse_reads_arg_(read_list_arg_(optarg, argc, argv, optind), "--child_indel", {&opts.child_indel.depth, &opts.child_indel.reads}, &opts.child_indel.vaf);
+                break;
+            }
+            case 12002: {
+                opts.child_snv = parse_size_arg_u32_(optarg, argc, argv, optind, "--child_snv");
+                break;
+            }
+            case 12003: {
+                opts.min_odds = parse_finite_arg_(optarg, "--min_odds");
+                break;
+            }
+            case 12004: {
+                opts.read_pad = parse_size_arg_u32_(optarg, argc, argv, optind, "--read_pad");
+                break;
+            }
+            case 13001: {
+                parse_reads_arg_(read_list_arg_(optarg, argc, argv, optind), "--carrier_reads", {&opts.carrier_reads.depth, &opts.carrier_reads.reads}, &opts.carrier_reads.vaf);
+                break;
+            }
+            case 13002: {
+                parse_reads_arg_(read_list_arg_(optarg, argc, argv, optind), "--noncarrier_reads", {&opts.noncarrier_reads.depth, &opts.noncarrier_reads.hap_depth}, nullptr);
+                break;
+            }
+            case 't': {
+                cfg.global.threads = parse_int_arg_(optarg, "--threads");
+                break;
+            }
+            case 14001: {
+                cfg.global.resume = true;
+                break;
+            }
+            case 'd': {
+                cfg.global.debug = true;
+                break;
+            }
+            case 'h': {
+                help_denovo(output_stream(), argv);
+                std::exit(0);
+            }
+            case 'H': {
+                help_denovo(output_stream(), argv, true);
+                std::exit(0);
+            }
+            default: {
+                exit_bad_option_(argc, argv, "denovo", short_opts);
+            }
+        }
+    }
+
+    opts.table = read_input_table_(opts.input, true);
+    validate_and_print(argc, argv, cfg);
+    DenovoFilter::check_inputs(opts);
     return cfg;
 }
 
@@ -2561,7 +2869,7 @@ AppConfig main_file2map(int argc, char** argv) {
                 break;
             }
             case 't': {
-                cfg.global.threads = std::max(1, parse_int_arg_(optarg, "--threads"));
+                cfg.global.threads = parse_int_arg_(optarg, "--threads");
                 break;
             }
             case 'h':
@@ -2570,8 +2878,7 @@ AppConfig main_file2map(int argc, char** argv) {
                 std::exit(0);
             }
             default: {
-                help_file2map(diagnostic_stream(), argv);
-                std::exit(1);
+                exit_bad_option_(argc, argv, "file2map", short_opts);
             }
         }
     }
@@ -2679,6 +2986,11 @@ AppConfig main_mapq_boost(int argc, char** argv) {
 
     AppConfig cfg;
     cfg.mode = ToolMode::mapq_boost;
+    const auto parse_mapq = [](const char* arg, const char* name) {
+        const int mapq = parse_int_arg_(arg, name);
+        if (mapq < 0 || mapq > 255) exit_error(std::string(name) + " must be in [0,255]", Exit::usage);
+        return static_cast<uint8_t>(mapq);
+    };
 
     const struct option long_opts[] = {
         {"map",             required_argument, nullptr, 'm'},
@@ -2750,11 +3062,11 @@ AppConfig main_mapq_boost(int argc, char** argv) {
                 break;
             }
             case 1002: {
-                cfg.mapq_boost.mapq_low = (uint8_t)std::clamp(parse_int_arg_(optarg, "--mapq_low"), 0, 255);
+                cfg.mapq_boost.mapq_low = parse_mapq(optarg, "--mapq_low");
                 break;
             }
             case 1003: {
-                cfg.mapq_boost.mapq_cap = (uint8_t)std::clamp(parse_int_arg_(optarg, "--mapq_cap"), 0, 255);
+                cfg.mapq_boost.mapq_cap = parse_mapq(optarg, "--mapq_cap");
                 break;
             }
             case 1004: {
@@ -2763,7 +3075,7 @@ AppConfig main_mapq_boost(int argc, char** argv) {
             }
 
             case 2001: {
-                cfg.mapq_boost.lift.hops = std::max(1, parse_int_arg_(optarg, "--lift_hops"));
+                cfg.mapq_boost.lift.hops = parse_int_arg_(optarg, "--lift_hops");
                 break;
             }
             case 2002: {
@@ -2775,7 +3087,7 @@ AppConfig main_mapq_boost(int argc, char** argv) {
                 break;
             }
             case 2004: {
-                cfg.mapq_boost.lift.min_frac = std::max(0.0, parse_double_arg_(optarg, "--lift_min_frac"));
+                cfg.mapq_boost.lift.min_frac = parse_fraction_arg_(optarg, "--lift_min_frac");
                 break;
             }
             case 2005: {
@@ -2784,51 +3096,51 @@ AppConfig main_mapq_boost(int argc, char** argv) {
             }
 
             case 3001: {
-                cfg.mapq_boost.sub_ovlp_frac = std::max(0.0, parse_double_arg_(optarg, "--sub_ovlp_frac"));
+                cfg.mapq_boost.sub_ovlp_frac = parse_double_arg_(optarg, "--sub_ovlp_frac");
                 break;
             }
             case 3002: {
-                cfg.mapq_boost.scale_mapq = std::max(1.0, parse_double_arg_(optarg, "--scale_mapq"));
+                cfg.mapq_boost.scale_mapq = parse_finite_arg_(optarg, "--scale_mapq");
                 break;
             }
             case 3003: {
-                cfg.mapq_boost.scale_rs = std::max(1.0, parse_double_arg_(optarg, "--scale_rs"));
+                cfg.mapq_boost.scale_rs = parse_finite_arg_(optarg, "--scale_rs");
                 break;
             }
             case 3004: {
-                cfg.mapq_boost.scale_as = std::max(1.0, parse_double_arg_(optarg, "--scale_as"));
+                cfg.mapq_boost.scale_as = parse_finite_arg_(optarg, "--scale_as");
                 break;
             }
             case 3005: {
-                cfg.mapq_boost.scale_ml = std::max(1.0, parse_double_arg_(optarg, "--scale_ml"));
+                cfg.mapq_boost.scale_ml = parse_finite_arg_(optarg, "--scale_ml");
                 break;
             }
             case 3006: {
-                cfg.mapq_boost.scale_nm = std::max(1.0, parse_double_arg_(optarg, "--scale_nm"));
+                cfg.mapq_boost.scale_nm = parse_finite_arg_(optarg, "--scale_nm");
                 break;
             }
             case 3007: {
-                cfg.mapq_boost.weight_mapq = std::max(1.0, parse_double_arg_(optarg, "--weight_mapq"));
+                cfg.mapq_boost.weight_mapq = parse_finite_arg_(optarg, "--weight_mapq");
                 break;
             }
             case 3008: {
-                cfg.mapq_boost.weight_rs = std::max(1.0, parse_double_arg_(optarg, "--weight_rs"));
+                cfg.mapq_boost.weight_rs = parse_finite_arg_(optarg, "--weight_rs");
                 break;
             }
             case 3009: {
-                cfg.mapq_boost.weight_as = std::max(1.0, parse_double_arg_(optarg, "--weight_as"));
+                cfg.mapq_boost.weight_as = parse_finite_arg_(optarg, "--weight_as");
                 break;
             }
             case 3010: {
-                cfg.mapq_boost.weight_ml = std::max(1.0, parse_double_arg_(optarg, "--weight_ml"));
+                cfg.mapq_boost.weight_ml = parse_finite_arg_(optarg, "--weight_ml");
                 break;
             }
             case 3011: {
-                cfg.mapq_boost.weight_nm = std::max(1.0, parse_double_arg_(optarg, "--weight_nm"));
+                cfg.mapq_boost.weight_nm = parse_finite_arg_(optarg, "--weight_nm");
                 break;
             }
             case 3012: {
-                cfg.mapq_boost.close_as_eps = std::max(1e-6, parse_double_arg_(optarg, "--close_as_eps"));
+                cfg.mapq_boost.close_as_eps = parse_double_arg_(optarg, "--close_as_eps");
                 break;
             }
 
@@ -2842,7 +3154,7 @@ AppConfig main_mapq_boost(int argc, char** argv) {
             }
 
             case 't': {
-                cfg.global.threads = std::max(1, parse_int_arg_(optarg, "--threads"));
+                cfg.global.threads = parse_int_arg_(optarg, "--threads");
                 break;
             }
             case 'd': {
@@ -2858,8 +3170,7 @@ AppConfig main_mapq_boost(int argc, char** argv) {
                 std::exit(0);
             }
             default: {
-                help_mapq_boost(diagnostic_stream(), argv);
-                std::exit(1);
+                exit_bad_option_(argc, argv, "mapq_boost", short_opts);
             }
         }
     }
@@ -2898,7 +3209,7 @@ void help_liftover(std::ostream& out, char** argv, bool advanced) {
         hp.line("--flank_win", "INT", "also lift through mapped flanks, searched INT bp at a time [" + format_size_arg_(LiftoverOpts().flank_win) + "]");
         hp.note(" * for intervals the maps miss, e.g. insertions; such results end in _ext");
         hp.line("--max_flank", "INT", "search at most INT bp beyond each BED end for a mapped flank [" + format_size_arg_(LiftoverOpts().max_flank) + "]");
-        hp.line("--max_gap_diff", "INT", "pair two flanks only if source and target spacing differ by at most INT bp [" + format_size_arg_(LiftoverOpts().max_gap_diff) + "]");
+        hp.line("--max_gap_diff", "INT", "pair two flanks if source and target spacing differ by at most INT bp [" + format_size_arg_(LiftoverOpts().max_gap_diff) + "]");
         hp.line("--max_hits", "INT", "keep at most INT _ext results per interval [" + std::to_string(LiftoverOpts().max_hits) + "]");
     }
 
@@ -3007,7 +3318,7 @@ AppConfig main_liftover(int argc, char** argv) {
                 break;
             }
             case 1002: {
-                cfg.liftover.min_frac = std::max(0.0, std::min(1.0, parse_double_arg_(optarg, "--min_frac")));
+                cfg.liftover.min_frac = parse_fraction_arg_(optarg, "--min_frac");
                 break;
             }
             case 1003: {
@@ -3054,7 +3365,7 @@ AppConfig main_liftover(int argc, char** argv) {
             }
 
             case 4001: {
-                cfg.liftover.lift.hops = std::max(1, parse_int_arg_(optarg, "--lift_hops"));
+                cfg.liftover.lift.hops = parse_int_arg_(optarg, "--lift_hops");
                 break;
             }
             case 4002: {
@@ -3066,7 +3377,7 @@ AppConfig main_liftover(int argc, char** argv) {
                 break;
             }
             case 4004: {
-                cfg.liftover.lift.min_frac = std::max(0.0, parse_double_arg_(optarg, "--lift_min_frac"));
+                cfg.liftover.lift.min_frac = parse_fraction_arg_(optarg, "--lift_min_frac");
                 break;
             }
             case 4005: {
@@ -3075,7 +3386,7 @@ AppConfig main_liftover(int argc, char** argv) {
             }
 
             case 't': {
-                cfg.global.threads = std::max(1, parse_int_arg_(optarg, "--threads"));
+                cfg.global.threads = parse_int_arg_(optarg, "--threads");
                 break;
             }
             case 'h': {
@@ -3087,8 +3398,7 @@ AppConfig main_liftover(int argc, char** argv) {
                 std::exit(0);
             }
             default: {
-                help_liftover(diagnostic_stream(), argv);
-                std::exit(1);
+                exit_bad_option_(argc, argv, "liftover", short_opts);
             }
         }
     }
@@ -3118,9 +3428,9 @@ void help_clean(std::ostream& out, char** argv, bool advanced) {
     hp.blank();
 
     hp.section("Cleaning options");
-    hp.line("--min_reads", "INT", "remove a link only when both unitigs hold INT or more reads found in the contigs [" + std::to_string(CleanOpts().min_reads) + "]");
-    hp.line("--min_purity", "FLOAT", "and FLOAT of those reads lie on one contig, a different contig for each unitig [" + format_double_(CleanOpts().min_purity) + "]");
-    hp.line("--min_comp_overlap", "FLOAT", "and those two contigs share less than FLOAT of the smaller one's unitigs [" + format_double_(CleanOpts().min_comp_overlap) + "]");
+    hp.line("--min_reads", "INT", "remove a link only if both unitigs hold INT or more reads on contigs [" + std::to_string(CleanOpts().min_reads) + "]");
+    hp.line("--min_purity", "FLOAT", "and FLOAT of those reads lie on one contig, different per unitig [" + format_double_(CleanOpts().min_purity) + "]");
+    hp.line("--min_comp_overlap", "FLOAT", "and the two contigs share under FLOAT of the smaller one's unitigs [" + format_double_(CleanOpts().min_comp_overlap) + "]");
 
     hp.blank();
 
@@ -3190,7 +3500,7 @@ AppConfig main_clean(int argc, char** argv) {
             }
 
             case 't': {
-                cfg.global.threads = std::max(1, parse_int_arg_(optarg, "--threads"));
+                cfg.global.threads = parse_int_arg_(optarg, "--threads");
                 break;
             }
             case 'd': {
@@ -3206,8 +3516,7 @@ AppConfig main_clean(int argc, char** argv) {
                 std::exit(0);
             }
             default: {
-                help_clean(diagnostic_stream(), argv);
-                std::exit(1);
+                exit_bad_option_(argc, argv, "clean", short_opts);
             }
         }
     }
@@ -3265,7 +3574,7 @@ AppConfig main_stat(int argc, char** argv) {
             }
 
             case 't': {
-                cfg.global.threads = std::max(1, parse_int_arg_(optarg, "--threads"));
+                cfg.global.threads = parse_int_arg_(optarg, "--threads");
                 break;
             }
             case 'h':
@@ -3274,8 +3583,7 @@ AppConfig main_stat(int argc, char** argv) {
                 std::exit(0);
             }
             default: {
-                help_stat(diagnostic_stream(), argv);
-                std::exit(1);
+                exit_bad_option_(argc, argv, "stat", short_opts);
             }
         }
     }
@@ -3288,14 +3596,14 @@ AppConfig main_stat(int argc, char** argv) {
 void help_seq(std::ostream& out, char** argv) {
     HelpPrinter hp(out);
     out
-        << "Usage: " << argv[0] << " seq -g FILE ... -p FILE [options]\n\n"
+        << "Usage: " << argv[0] << " seq -g FILE ... --path FILE [options]\n\n"
         << "Write the sequence of each path listed in a file (one per line) as FASTA\n";
 
     hp.blank();
 
     hp.section("Input/Output");
     hp.line("-g, --gfa", "FILE ...", "input GFA file(s)");
-    hp.line("-p, --path", "FILE", "text file, one path per line");
+    hp.line("--path", "FILE", "text file, one path per line");
     hp.note(" * '>S1<S2>S3', 'S1+,S2-,S3+', or 'S1<TAB>+/-<TAB>LEN' to walk LEN bp");
     hp.line("-o, --output", "FILE", "output FASTA file [stdout]");
 
@@ -3316,7 +3624,7 @@ AppConfig main_seq(int argc, char** argv) {
 
     const struct option long_opts[] = {
         {"gfa",       required_argument, nullptr, 'g'},
-        {"path",      required_argument, nullptr, 'p'},
+        {"path",      required_argument, nullptr, 1001},
         {"output",    required_argument, nullptr, 'o'},
 
         {"threads",   required_argument, nullptr, 't'},
@@ -3324,7 +3632,7 @@ AppConfig main_seq(int argc, char** argv) {
         {"advanced",  no_argument,       nullptr, 'H'},
         {0,0,0,0}
     };
-    const char* short_opts = "g:p:o:t:hH";
+    const char* short_opts = "g:o:t:hH";
 
     int idx = 0, c;
     while ((c = getopt_long(argc, argv, short_opts, long_opts, &idx)) != -1) {
@@ -3337,7 +3645,7 @@ AppConfig main_seq(int argc, char** argv) {
                 }
                 break;
             }
-            case 'p': {
+            case 1001: {
                 cfg.seq.pathFile = optarg;
                 break;
             }
@@ -3347,7 +3655,7 @@ AppConfig main_seq(int argc, char** argv) {
             }
 
             case 't': {
-                cfg.global.threads = std::max(1, parse_int_arg_(optarg, "--threads"));
+                cfg.global.threads = parse_int_arg_(optarg, "--threads");
                 break;
             }
             case 'h':
@@ -3356,8 +3664,7 @@ AppConfig main_seq(int argc, char** argv) {
                 std::exit(0);
             }
             default: {
-                help_seq(diagnostic_stream(), argv);
-                std::exit(1);
+                exit_bad_option_(argc, argv, "seq", short_opts);
             }
         }
     }
@@ -3385,15 +3692,15 @@ void help_bubble(std::ostream& out, char** argv, bool advanced) {
     hp.blank();
 
     hp.section("Mutation options");
-    hp.line("--vcf_sample", "STR", "also write the VCF, with the contigs (P lines) of sample STR as its reference");
+    hp.line("--vcf_sample", "STR", "also write the VCF, with sample STR's contigs (P lines) as reference");
     hp.note(" * <prefix>.<STR>.hap{1,2}.bubbles.vcf.gz");
-    hp.line("--mosaic_freq", "FLOAT", "mark VCF alleles carried by at most FLOAT of samples as mosaic; 0 disables [" + format_double_(BubbleOpts().mosaic_freq) + "]");
+    hp.line("--mosaic_freq", "FLOAT", "mosaic: VCF alleles in at most FLOAT of samples; 0 disables [" + format_double_(BubbleOpts().mosaic_freq) + "]");
 
     hp.blank();
 
     hp.section("Bubble options");
     if (advanced) hp.line("--max_depth", "INT", "walk at most INT nodes inside one bubble [" + std::to_string(BubbleOpts().max_depth) + "]");
-    hp.line("--max_paths", "INT|auto", "keep at most INT paths per bubble; auto: two per sample, at least 20 [auto]");
+    hp.line("--max_paths", "INT|auto", "max INT paths per bubble; auto: two per sample, at least 20 [auto]");
     if (advanced) hp.line("--max_states", "INT", "stop searching a bubble after INT steps [" + std::to_string(BubbleOpts().max_states) + "]");
     if (advanced) hp.line("--path_sim", "FLOAT", "group paths at least FLOAT similar into one allele [" + format_double_(BubbleOpts().path_sim) + "]");
     if (advanced) hp.line("--stall_rounds", "INT", "stop searching a bubble after INT rounds find no new path [" + std::to_string(BubbleOpts().stall_rounds) + "]");
@@ -3410,17 +3717,17 @@ void help_bubble(std::ostream& out, char** argv, bool advanced) {
         hp.blank();
 
         hp.section("Homologous path options");
-        hp.line("--same_sim", "FLOAT", "report two paths leaving one node when they are at least FLOAT similar [" + format_double_(BubbleOpts().same_sim) + "]");
+        hp.line("--same_sim", "FLOAT", "report two paths leaving one node if at least FLOAT similar [" + format_double_(BubbleOpts().same_sim) + "]");
         hp.note(" * written as TP:Z:homo records next to the bubbles");
         hp.line("--same_len", "INT", "and when each is at least INT bp [" + format_size_arg_(BubbleOpts().same_len) + "]");
         hp.line("--diff_src_len", "INT", "compare paths from two start nodes of at least INT bp each [" + format_size_arg_(BubbleOpts().diff_src_len) + "]");
-        hp.line("--diff_sim", "FLOAT", "report two paths from two start nodes when they are at least FLOAT similar [" + format_double_(BubbleOpts().diff_sim) + "]");
+        hp.line("--diff_sim", "FLOAT", "report two paths from two start nodes if at least FLOAT similar [" + format_double_(BubbleOpts().diff_sim) + "]");
         hp.line("--diff_len", "INT", "and when each is at least INT bp [" + format_size_arg_(BubbleOpts().diff_len) + "]");
         hp.line("--homo_paths", "INT", "search at most INT paths from each start node [" + std::to_string(BubbleOpts().homo_paths) + "]");
         hp.line("--homo_k", "INT", "k-mer length of the minimizers for comparing paths [" + std::to_string(BubbleOpts().homo_k) + "]");
         hp.line("--homo_w", "INT", "minimizer window for comparing paths [" + std::to_string(BubbleOpts().homo_w) + "]");
         hp.line("--homo_extend", "INT", "extend paths by INT bp per round [" + format_size_arg_(BubbleOpts().homo_extend) + "]");
-        hp.line("--homo_bits", "INT", "Bloom filter bits per compared path; more bits, fewer false matches [" + std::to_string(BubbleOpts().homo_bits) + "]");
+        hp.line("--homo_bits", "INT", "Bloom filter bits per path; more bits, fewer false matches [" + std::to_string(BubbleOpts().homo_bits) + "]");
         hp.line("--homo_hashes", "INT", "hash functions per Bloom filter [" + std::to_string(BubbleOpts().homo_hashes) + "]");
     }
 
@@ -3511,7 +3818,7 @@ AppConfig main_bubble(int argc, char** argv) {
             }
 
             case 1001: {
-                cfg.bubble.max_depth = parse_size_arg_u32_(optarg, argc, argv, optind, "--max_depth");
+                cfg.bubble.max_depth = parse_size_arg_u32_(optarg, argc, argv, optind, "--max_depth", 0, BubbleOpts::MAX_DEPTH);
                 break;
             }
             case 1002: {
@@ -3519,7 +3826,7 @@ AppConfig main_bubble(int argc, char** argv) {
                 break;
             }
             case 1003: {
-                cfg.bubble.max_states = parse_size_arg_u64_(optarg, argc, argv, optind, "--max_states");
+                cfg.bubble.max_states = parse_size_arg_u64_(optarg, argc, argv, optind, "--max_states", 0, BubbleOpts::MAX_STATES);
                 break;
             }
             case 1004: {
@@ -3568,7 +3875,7 @@ AppConfig main_bubble(int argc, char** argv) {
                 break;
             }
             case 2002: {
-                cfg.bubble.same_len = parse_size_arg_u64_(optarg, argc, argv, optind, "--same_len");
+                cfg.bubble.same_len = parse_size_arg_u32_(optarg, argc, argv, optind, "--same_len");
                 break;
             }
             case 2003: {
@@ -3580,7 +3887,7 @@ AppConfig main_bubble(int argc, char** argv) {
                 break;
             }
             case 2005: {
-                cfg.bubble.diff_len = parse_size_arg_u64_(optarg, argc, argv, optind, "--diff_len");
+                cfg.bubble.diff_len = parse_size_arg_u32_(optarg, argc, argv, optind, "--diff_len");
                 break;
             }
             case 2006: {
@@ -3600,7 +3907,7 @@ AppConfig main_bubble(int argc, char** argv) {
                 break;
             }
             case 2010: {
-                cfg.bubble.homo_bits = parse_size_arg_u64_(optarg, argc, argv, optind, "--homo_bits");
+                cfg.bubble.homo_bits = parse_size_arg_u64_(optarg, argc, argv, optind, "--homo_bits", BubbleOpts::MIN_HOMO_BITS, BubbleOpts::MAX_HOMO_BITS);
                 break;
             }
             case 2011: {
@@ -3609,7 +3916,7 @@ AppConfig main_bubble(int argc, char** argv) {
             }
 
             case 't': {
-                cfg.global.threads = std::max(1, parse_int_arg_(optarg, "--threads"));
+                cfg.global.threads = parse_int_arg_(optarg, "--threads");
                 break;
             }
             case 'd': {
@@ -3625,8 +3932,7 @@ AppConfig main_bubble(int argc, char** argv) {
                 std::exit(0);
             }
             default: {
-                help_bubble(diagnostic_stream(), argv);
-                std::exit(1);
+                exit_bad_option_(argc, argv, "bubble", short_opts);
             }
         }
     }
@@ -3646,7 +3952,7 @@ void help_augment(std::ostream& out, char** argv, bool advanced) {
 
     hp.section("Input/Output");
     hp.line("-g, --gfa", "FILE", "input GFA file");
-    hp.note(" * overlaps between nodes are removed as in deoverlap, with the index/align options");
+    hp.note(" * node overlaps are removed as in deoverlap, with the index/align options");
     hp.line("-v, --vcf", "FILE", "input VCF or VCF.GZ on the GFA nodes (CHROM = node name)");
     hp.note(" * ALT alleles must be sequences; GT gives SN tags, INFO/MT gives VT:Z tags");
     hp.line("-p, --prefix", "STR", "output prefix [" + AugmentOpts().prefix + "]");
@@ -3663,10 +3969,10 @@ void help_augment(std::ostream& out, char** argv, bool advanced) {
 
     if (advanced) {
         hp.section("Align options");
-        hp.line("-x, --preset", "STR", "minimap2 preset: asm5/asm10/asm20/sr/lr:hq; -k, -w and -z override it [" + CollapseOpts().mm2_preset + "]");
+        hp.line("-x, --preset", "STR", "minimap2 preset asm5/asm10/asm20/sr/lr:hq; -k/-w/-z override [" + CollapseOpts().mm2_preset + "]");
         hp.line("--use_wfa", "", "align with WFA instead of minimap2 (not implemented yet)");
-        hp.line("-z, --zdrop", "INT", "stop extending an alignment where its score drops INT below the best [" + std::to_string(MapOpts().extendOpts.dyn_zdrop) + "]");
-        hp.line("--min_match", "FLOAT", "keep alignments where at least FLOAT of the aligned bases match [" + format_double_(CollapseOpts().min_match) + "]");
+        hp.line("-z, --zdrop", "INT", "stop an alignment where its score drops INT below the best [" + std::to_string(MapOpts().extendOpts.dyn_zdrop) + "]");
+        hp.line("--min_match", "FLOAT", "keep alignments where at least FLOAT of aligned bases match [" + format_double_(CollapseOpts().min_match) + "]");
         hp.line("--min_ali_ratio", "FLOAT", "keep alignments spanning at least FLOAT of the shorter sequence [" + format_double_(CollapseOpts().min_ali_ratio) + "]");
         hp.line("--min_mapq", "INT", "keep alignments with mapping quality at least INT (at most 60) [" + std::to_string(int(CollapseOpts().min_mapq)) + "]");
         hp.blank();
@@ -3674,10 +3980,10 @@ void help_augment(std::ostream& out, char** argv, bool advanced) {
 
     if (advanced) {
         hp.section("Collapse options");
-        hp.line("--min_eq", "INT", "merge aligned sequences only along exact matches of at least INT bp [" + std::to_string(CollapseOpts().min_eq) + "]");
+        hp.line("--min_eq", "INT", "merge aligned sequences at exact matches of at least INT bp [" + std::to_string(CollapseOpts().min_eq) + "]");
         hp.line("--max_cut_rounds", "INT", "spread cut points between aligned sequences for at most INT rounds [" + std::to_string(CollapseOpts().max_cut_rounds) + "]");
-        hp.line("--abnormal_cut", "LEN,COUNT", "drop the cut points between COUNT or more pieces of at most LEN bp in a row [" + std::to_string(CollapseOpts().abnormal_cut_len) + "," + std::to_string(CollapseOpts().abnormal_cut_count) + "]");
-        hp.line("--min_trans_len", "INT", "pass merged pieces over INT bp on to further aligned sequences; 0 disables [" + format_size_arg_(CollapseOpts().min_trans_len) + "]");
+        hp.line("--abnormal_cut", "LEN,COUNT", "drop cut points in runs of COUNT or more pieces of at most LEN bp [" + std::to_string(CollapseOpts().abnormal_cut_len) + "," + std::to_string(CollapseOpts().abnormal_cut_count) + "]");
+        hp.line("--min_trans_len", "INT", "pass merged pieces over INT bp on to later alignments; 0 disables [" + format_size_arg_(CollapseOpts().min_trans_len) + "]");
         hp.blank();
     }
 
@@ -3739,11 +4045,11 @@ AppConfig main_augment(int argc, char** argv) {
                 break;
             }
             case 'k': {
-                cfg.global.kmerLen = std::max(1, parse_int_arg_(optarg, "--kmer"));
+                cfg.global.kmerLen = parse_int_arg_(optarg, "--kmer");
                 break;
             }
             case 'w': {
-                cfg.global.minimizerW = std::max(1, parse_int_arg_(optarg, "--window"));
+                cfg.global.minimizerW = parse_int_arg_(optarg, "--window");
                 break;
             }
 
@@ -3756,21 +4062,21 @@ AppConfig main_augment(int argc, char** argv) {
                 break;
             }
             case 'z': {
-                cfg.map.zdrop = std::max(1, parse_int_arg_(optarg, "--zdrop"));
+                cfg.map.zdrop = parse_int_arg_(optarg, "--zdrop");
                 cfg.map.zdrop_set = true;
                 break;
             }
             case 2002: {
-                cfg.collapse.min_match = std::max(0.0, parse_double_arg_(optarg, "--min_match"));
+                cfg.collapse.min_match = parse_double_arg_(optarg, "--min_match");
                 break;
             }
             case 2003: {
-                cfg.collapse.min_ali_ratio = std::max(0.0, parse_double_arg_(optarg, "--min_ali_ratio"));
+                cfg.collapse.min_ali_ratio = parse_double_arg_(optarg, "--min_ali_ratio");
                 break;
             }
             case 2004: {
                 const uint32_t value = parse_size_arg_u32_(optarg, argc, argv, optind, "--min_mapq");
-                if (value > 60) { error_stream() << "--min_mapq must be <= 60\n"; std::exit(1); }
+                if (value > 60) exit_error("--min_mapq must be <= 60", Exit::usage);
                 cfg.collapse.min_mapq = static_cast<uint8_t>(value);
                 break;
             }
@@ -3793,7 +4099,7 @@ AppConfig main_augment(int argc, char** argv) {
             }
 
             case 't': {
-                cfg.global.threads = std::max(1, parse_int_arg_(optarg, "--threads"));
+                cfg.global.threads = parse_int_arg_(optarg, "--threads");
                 break;
             }
             case 'd': {
@@ -3809,8 +4115,7 @@ AppConfig main_augment(int argc, char** argv) {
                 std::exit(0);
             }
             default: {
-                help_augment(diagnostic_stream(), argv);
-                std::exit(1);
+                exit_bad_option_(argc, argv, "augment", short_opts);
             }
         }
     }
@@ -3845,17 +4150,17 @@ void help_deoverlap(std::ostream& out, char** argv, bool advanced) {
 
     hp.section("Align options");
     if (advanced) {
-        hp.line("-x, --preset", "STR", "minimap2 preset: asm5/asm10/asm20/sr/lr:hq; -k, -w and -z override it [" + CollapseOpts().mm2_preset + "]");
+        hp.line("-x, --preset", "STR", "minimap2 preset asm5/asm10/asm20/sr/lr:hq; -k/-w/-z override [" + CollapseOpts().mm2_preset + "]");
         hp.line("--use_wfa", "", "align with WFA instead of minimap2 (not implemented yet)");
         hp.line("--min_freq", "FLOAT", "ignore the most repetitive FLOAT fraction of minimizers [" + format_double_(MapOpts().min_freq) + "]");
         hp.line("--max_occ", "INT", "ignore minimizers seen more than INT times [" + std::to_string(MapOpts().max_occ) + "]");
-        hp.line("-z, --zdrop", "INT", "stop extending an alignment where its score drops INT below the best [" + std::to_string(MapOpts().extendOpts.dyn_zdrop) + "]");
+        hp.line("-z, --zdrop", "INT", "stop an alignment where its score drops INT below the best [" + std::to_string(MapOpts().extendOpts.dyn_zdrop) + "]");
     }
-    hp.line("--min_match", "FLOAT", "keep alignments where at least FLOAT of the aligned bases match [" + format_double_(CollapseOpts().min_match) + "]");
+    hp.line("--min_match", "FLOAT", "keep alignments where at least FLOAT of aligned bases match [" + format_double_(CollapseOpts().min_match) + "]");
     hp.line("--min_ali_ratio", "FLOAT", "keep alignments spanning at least FLOAT of the shorter sequence [" + format_double_(CollapseOpts().min_ali_ratio) + "]");
     hp.line("--min_mapq", "INT", "keep alignments with mapping quality at least INT (at most 60) [" + std::to_string(int(CollapseOpts().min_mapq)) + "]");
     if (advanced) {
-        hp.line("--trim_len", "INT", "trim, not drop, the shorter of two overlapping alignments of INT bp or more [" + format_size_arg_(CollapseOpts().trim_len) + "]");
+        hp.line("--trim_len", "INT", "trim, not drop, a shorter overlapping alignment of INT bp or more [" + format_size_arg_(CollapseOpts().trim_len) + "]");
         hp.line("--trim_ovlp", "FLOAT", "and they overlap by at most FLOAT of the shorter one [" + format_double_(CollapseOpts().trim_ovlp) + "]");
     }
 
@@ -3863,10 +4168,10 @@ void help_deoverlap(std::ostream& out, char** argv, bool advanced) {
 
     if (advanced) {
         hp.section("Collapse options");
-        hp.line("--min_eq", "INT", "merge aligned sequences only along exact matches of at least INT bp [" + std::to_string(CollapseOpts().min_eq) + "]");
+        hp.line("--min_eq", "INT", "merge aligned sequences at exact matches of at least INT bp [" + std::to_string(CollapseOpts().min_eq) + "]");
         hp.line("--max_cut_rounds", "INT", "spread cut points between aligned sequences for at most INT rounds [" + std::to_string(CollapseOpts().max_cut_rounds) + "]");
-        hp.line("--abnormal_cut", "LEN,COUNT", "drop the cut points between COUNT or more pieces of at most LEN bp in a row [" + std::to_string(CollapseOpts().abnormal_cut_len) + "," + std::to_string(CollapseOpts().abnormal_cut_count) + "]");
-        hp.line("--min_trans_len", "INT", "pass merged pieces over INT bp on to further aligned sequences; 0 disables [" + format_size_arg_(CollapseOpts().min_trans_len) + "]");
+        hp.line("--abnormal_cut", "LEN,COUNT", "drop cut points in runs of COUNT or more pieces of at most LEN bp [" + std::to_string(CollapseOpts().abnormal_cut_len) + "," + std::to_string(CollapseOpts().abnormal_cut_count) + "]");
+        hp.line("--min_trans_len", "INT", "pass merged pieces over INT bp on to later alignments; 0 disables [" + format_size_arg_(CollapseOpts().min_trans_len) + "]");
         hp.blank();
     }
 
@@ -3938,11 +4243,11 @@ AppConfig main_deoverlap(int argc, char** argv) {
             }
 
             case 'k': {
-                cfg.global.kmerLen = std::max(1, parse_int_arg_(optarg, "--kmer"));
+                cfg.global.kmerLen = parse_int_arg_(optarg, "--kmer");
                 break;
             }
             case 'w': {
-                cfg.global.minimizerW = std::max(1, parse_int_arg_(optarg, "--window"));
+                cfg.global.minimizerW = parse_int_arg_(optarg, "--window");
                 break;
             }
 
@@ -3963,24 +4268,21 @@ AppConfig main_deoverlap(int argc, char** argv) {
                 break;
             }
             case 'z': {
-                cfg.map.zdrop = std::max(1, parse_int_arg_(optarg, "--zdrop"));
+                cfg.map.zdrop = parse_int_arg_(optarg, "--zdrop");
                 cfg.map.zdrop_set = true;
                 break;
             }
             case 2004: {
-                cfg.collapse.min_match = std::max(0.0, parse_double_arg_(optarg, "--min_match"));
+                cfg.collapse.min_match = parse_double_arg_(optarg, "--min_match");
                 break;
             }
             case 2005: {
-                cfg.collapse.min_ali_ratio = std::max(0.0, parse_double_arg_(optarg, "--min_ali_ratio"));
+                cfg.collapse.min_ali_ratio = parse_double_arg_(optarg, "--min_ali_ratio");
                 break;
             }
             case 2006: {
                 const uint32_t v = parse_size_arg_u32_(optarg, argc, argv, optind, "--min_mapq");
-                if (v > 60) {
-                    error_stream() << "--min_mapq must be <= 60\n";
-                    std::exit(1);
-                }
+                if (v > 60) exit_error("--min_mapq must be <= 60", Exit::usage);
                 cfg.collapse.min_mapq = static_cast<uint8_t>(v);
                 break;
             }
@@ -4011,7 +4313,7 @@ AppConfig main_deoverlap(int argc, char** argv) {
             }
 
             case 't': {
-                cfg.global.threads = std::max(1, parse_int_arg_(optarg, "--threads"));
+                cfg.global.threads = parse_int_arg_(optarg, "--threads");
                 break;
             }
             case 'd': {
@@ -4025,9 +4327,8 @@ AppConfig main_deoverlap(int argc, char** argv) {
                 help_deoverlap(output_stream(), argv, true);
                 std::exit(0);
             }
-            default : {
-                help_deoverlap(diagnostic_stream(), argv);
-                std::exit(1);
+            default: {
+                exit_bad_option_(argc, argv, "deoverlap", short_opts);
             }
         }
     }
@@ -4123,7 +4424,7 @@ AppConfig main_gfa2fa(int argc, char** argv) {
             }
 
             case 't': {
-                cfg.global.threads = std::max(1, parse_int_arg_(optarg, "--threads"));
+                cfg.global.threads = parse_int_arg_(optarg, "--threads");
                 break;
             }
             case 'h':
@@ -4132,8 +4433,7 @@ AppConfig main_gfa2fa(int argc, char** argv) {
                 std::exit(0);
             }
             default: {
-                help_gfa2fa(diagnostic_stream(), argv);
-                std::exit(1);
+                exit_bad_option_(argc, argv, "gfa2fa", short_opts);
             }
         }
     }
@@ -4260,7 +4560,7 @@ AppConfig main_depth(int argc, char** argv) {
             }
 
             case 't': {
-                cfg.global.threads = std::max(1, parse_int_arg_(optarg, "--threads"));
+                cfg.global.threads = parse_int_arg_(optarg, "--threads");
                 break;
             }
             case 'd': {
@@ -4276,8 +4576,7 @@ AppConfig main_depth(int argc, char** argv) {
                 std::exit(0);
             }
             default: {
-                help_depth(diagnostic_stream(), argv);
-                std::exit(1);
+                exit_bad_option_(argc, argv, "depth", short_opts);
             }
         }
     }
@@ -4298,7 +4597,7 @@ void help_align(std::ostream& out, char** argv, bool advanced) {
     hp.section("Input/Output");
     hp.line("-g, --gfa", "FILE ...", "input GFA file(s)");
     hp.line("-r, --read", "FILE ...", "read file(s), FASTA/FASTQ (.gz)");
-    hp.line("-p, --paf", "", "output PAF (default SAM)");
+    hp.line("--paf", "", "output PAF (default SAM)");
     hp.line("-o, --output", "FILE", "output alignments to file [stdout]");
 
     hp.blank();
@@ -4310,7 +4609,7 @@ void help_align(std::ostream& out, char** argv, bool advanced) {
     hp.blank();
 
     hp.section("Alignment options");
-    hp.line("-x, --preset", "STR", "read type: hifi/ont/illumina/other [" + MapOpts().preset + "]");
+    hp.line("-x, --preset", "STR", "read type: hifi/ont/illumina/asm5/other [" + MapOpts().preset + "]");
     hp.line("-s, --secondary", "FLOAT", "secondary alignments score at least FLOAT of the primary [" + format_double_(MapOpts().sec_pri_ratio) + "]");
     hp.line("-N", "INT", "number of secondary to keep [" + std::to_string(MapOpts().sec_pri_num) + "]");
 
@@ -4334,7 +4633,7 @@ AppConfig main_align(int argc, char** argv) {
     const struct option long_opts[] = {
         {"gfa",       required_argument, nullptr, 'g'},
         {"read",      required_argument, nullptr, 'r'},
-        {"paf",       no_argument,       nullptr, 'p'},
+        {"paf",       no_argument,       nullptr, 1001},
         {"output",    required_argument, nullptr, 'o'},
 
         {"kmer",      required_argument, nullptr, 'k'},
@@ -4350,7 +4649,7 @@ AppConfig main_align(int argc, char** argv) {
         {"advanced",  no_argument,       nullptr, 'H'},
         {0,0,0,0}
     };
-    const char* short_opts = "g:r:po:k:w:x:s:N:t:dhH";
+    const char* short_opts = "g:r:o:k:w:x:s:N:t:dhH";
 
     int idx = 0, c;
     while ((c = getopt_long(argc, argv, short_opts, long_opts, &idx)) != -1) {
@@ -4370,7 +4669,7 @@ AppConfig main_align(int argc, char** argv) {
                 }
                 break;
             }
-            case 'p': {
+            case 1001: {
                 cfg.map.outPAF = true;
                 break;
             }
@@ -4402,7 +4701,7 @@ AppConfig main_align(int argc, char** argv) {
             }
 
             case 't': {
-                cfg.global.threads = std::max(1, parse_int_arg_(optarg, "--threads"));
+                cfg.global.threads = parse_int_arg_(optarg, "--threads");
                 break;
             }
             case 'd': {
@@ -4418,8 +4717,7 @@ AppConfig main_align(int argc, char** argv) {
                 std::exit(0);
             }
             default: {
-                help_align(diagnostic_stream(), argv);
-                std::exit(1);
+                exit_bad_option_(argc, argv, "align", short_opts);
             }
         }
     }
@@ -4499,7 +4797,7 @@ AppConfig main_res_cut(int argc, char** argv) {
             }
 
             case 't': {
-                cfg.global.threads = std::max(1, parse_int_arg_(optarg, "--threads"));
+                cfg.global.threads = parse_int_arg_(optarg, "--threads");
                 break;
             }
             case 'h':
@@ -4508,8 +4806,7 @@ AppConfig main_res_cut(int argc, char** argv) {
                 std::exit(0);
             }
             default: {
-                help_res_cut(diagnostic_stream(), argv);
-                std::exit(1);
+                exit_bad_option_(argc, argv, "ressit", short_opts);
             }
         }
     }
@@ -4580,7 +4877,7 @@ AppConfig main_split(int argc, char** argv) {
                 break;
             }
             case 't': {
-                cfg.global.threads = std::max(1, parse_int_arg_(optarg, "--threads"));
+                cfg.global.threads = parse_int_arg_(optarg, "--threads");
                 break;
             }
             case 'h':
@@ -4589,8 +4886,7 @@ AppConfig main_split(int argc, char** argv) {
                 std::exit(0);
             }
             default: {
-                help_split(diagnostic_stream(), argv);
-                std::exit(1);
+                exit_bad_option_(argc, argv, "split", short_opts);
             }
         }
     }

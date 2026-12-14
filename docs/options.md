@@ -14,13 +14,13 @@ These are the pipeline options worth changing. Every command uses 4 threads by d
 : CTG mode: drop unmerged and trim merged contigs under INT bp; `0` disables; `--keep_ends` keeps their unshared ends.
 
 `--repeat_mask INT,INT,INT` [24,6,2]
-: tandem repeats (min length, max period, max mismatches): in UTG mode they stay unmerged, in CTG mode their bubbles take the alleles of `--repeat_sample`; `0,0,0` disables, as for a family graph.
+: tandem repeats (min length, max period, max mismatches): in UTG mode they stay unmerged, in CTG mode their bubbles take the alleles of `--repeat_sample`; `0,0,0` disables, the default with `pat` and `mat` roles in `-i`.
 
 `--repeat_sample STR ...` [all, by contig N50]
 : CTG mode: samples to take repeat alleles from, best first.
 
 `--resume`
-: continue a stopped run from the step it stopped in. For other `--repeat_mask` or `--repeat_sample` values, a CTG run needs only its last round again: delete the last round's graph (`out.iter3.collapse.gfa.gz` by default) and rerun with `--resume`.
+: continue a stopped run from the step it stopped in. A step runs again when its inputs or options changed. `msreads`, `coasm`, `msfix`, `gapfill` and `denovo` have it too.
 
 ## msreads
 
@@ -39,6 +39,17 @@ These are the pipeline options worth changing. Every command uses 4 threads by d
 `--misplaced_overlap FLOAT` [0.9]
 : move a contig that overlaps its haplotype by FLOAT into a gap of the other; `0` disables.
 
+## coasm
+
+`--msreads STR`
+: the `msreads` output prefix, e.g. `out`.
+
+`--hifiasm STR`
+: the hifiasm command for each region, quoted. `{hifi}` and `{ont}` are the region's reads, `{hic_r1}` and `{hic_r2}` the whole Hi-C files, `{threads}` is `--hifiasm_threads` (at most `-t`) and `{out}` the output prefix, e.g. `'hifiasm -t {threads} -o {out} --ul {ont} --h1 {hic_r1} --h2 {hic_r2} {hifi}'`.
+
+`--hifiasm_threads INT` [4]
+: threads of each hifiasm run; `-t / INT` regions run at once.
+
 ## msfix
 
 `-a FILE`
@@ -48,16 +59,13 @@ Give `--min_contig`, `--haploid_overlap`, `--haploid_dup` and `--misplaced_overl
 
 ## gapfill
 
+`-i FILE`
+: the input table; `pat`, `mat` and `child` rows in its `role` column make a trio run, on a graph from `collapse` with the same table.
+
 `-g FILE`
-: graph from CTG-mode `collapse` or `msfix`; with `--trio`, the whole collapse graph.
+: graph from CTG-mode `collapse` or `msfix`; in a trio run, the whole collapse graph.
 
 ### Phase options
-
-`--trio PAT,MAT`
-: parents of the `--full_phase` children; needs `collapse --repeat_mask 0,0,0`.
-
-`--full_phase STR ...`
-: trio-binned children, each haplotype from one parent; needs `--trio`.
 
 `--part_phase STR ...`
 : Hi-C or Pore-C phased samples, `coasm` for such co-assemblies, or `all`.
@@ -84,8 +92,8 @@ Give `--min_contig`, `--haploid_overlap`, `--haploid_dup` and `--misplaced_overl
 
 ### Mutation options
 
-`--vcf_sample STR` [primary]
-: use the contigs of sample STR as the VCF reference; for `--trio`, see [Families](phasing.md#families-with-trio-binned-children).
+`--vcf_sample STR ...` [primary]
+: use the contigs of sample STR as the VCF reference; in a trio run, the children by default; see [Families](phasing.md#families-with-trio-binned-children).
 
 `--vcf_coord STR` [gapfill]
 : VCF positions after gap filling, or on the input contigs (`original`, not for the primary).
@@ -96,7 +104,34 @@ Give `--min_contig`, `--haploid_overlap`, `--haploid_dup` and `--misplaced_overl
 ### Misplaced contig options
 
 `--haploid_overlap FLOAT` [0], `--misplaced_overlap FLOAT` [0]
-: move contigs as `msreads` does; on a graph not from `msfix`, set e.g. `0.5` and `0.9`; not with `--trio`.
+: move contigs as `msreads` does; on a graph not from `msfix`, set e.g. `0.5` and `0.9`; not in a trio run.
 
 `--haploid_ref FILE`
 : FASTA of the haploid chromosomes, see [Haploid chromosomes](phasing.md#haploid-chromosomes).
+
+## denovo
+
+`--vcf FILE ...`
+: each child's VCF from `gapfill --vcf_coord original`, or its hap1 and hap2 VCFs, in `-i` order.
+
+`--ref FILE`
+: a reference such as GRCh38; a call needs a unique place on it.
+
+`--panel FILE`
+: unrelated haplotypes, as FASTA or a list of FASTA paths; alleles found there are not de novo.
+
+`--offspring FILE`
+: the child's children, with the columns `sample`, `parent`, `ctg1`, `ctg2` and optionally `hifi` or `hifi_bam`, to see which calls they inherited.
+
+`--child_reads INT,FLOAT` [3,0.2]
+: the child needs INT reads of the new allele, at least FLOAT of its depth.
+
+`--parent_reads INT,INT,FLOAT` [4,1,0.05]
+: each parent needs INT reads of the other allele, and at most INT reads and FLOAT of the new one.
+
+`--max_len INT` [50]
+: check SNVs and indels with both alleles shorter than INT bp.
+
+## trio and samples
+
+These run the steps above in one command and take their options. Some carry the step name in front, e.g. `--denovo_ref` for `denovo --ref`; shared ones such as `--min_contig` go to every step that has them. `kinasm trio -H` and `kinasm samples -H` list them all. `-o DIR` is the output folder: each step writes `out.*` in its own numbered folder, and running the same command again resumes a stopped run.

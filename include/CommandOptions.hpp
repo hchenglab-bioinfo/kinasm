@@ -1,12 +1,14 @@
 #pragma once
 
-#include "CollapseConfig.hpp"
 #include "options.hpp"
+#include "table_reader.hpp"
 
 #include <cstddef>
 #include <cstdint>
 #include <string>
 #include <vector>
+
+constexpr uint64_t MAX_WINDOW_BP = INT64_MAX / 2;
 
 struct GlobalOpts {
     /**
@@ -19,6 +21,8 @@ struct GlobalOpts {
 
     int threads   = 4;
     bool debug    = false;
+    bool resume   = false;
+    std::string table_args;
 };
 
 struct MapOpts {
@@ -54,14 +58,13 @@ struct LiftOpts {
 };
 
 struct CollapseOpts {
-    std::string configFile;  // sample/GFA input table
-    CollapseConfig input;   // parsed collapse input
+    std::string input;
+    table_reader::SampleTable table;
 
     // Direct graph input is used by deoverlap; collapse uses input above.
     std::vector<std::string> gfaFiles;
     std::vector<std::string> gfaNames;
     std::string prefix = "out";  // output file prefix
-    bool resume = false;  // reuse the steps a stopped run finished
 
     // De-overlap alignment and filtering
     std::string mm2_preset = "asm5";
@@ -112,13 +115,14 @@ struct CollapseOpts {
     uint32_t repeat_norm_len          = 1000;
     std::vector<std::string> repeat_sample;
 
+    std::vector<std::string> round_only_options;
     std::string command_line;  // recorded in output headers
 };
 
 struct MsReadsOpts {
     std::string gfa_file;  // final contig-mode collapse GFA
-    std::string config_file;  // collapse input table; only the sample and utg columns are used
-    CollapseConfig input;
+    std::string input;
+    table_reader::SampleTable table;
     std::vector<std::string> map_files;  // every .map.gz written by collapse, including the <prefix>.<sample>.reads.map.gz files
     std::string prefix = "out";
 
@@ -147,6 +151,16 @@ struct MsReadsOpts {
     static bool is_reads_map(const std::string& path) { return path.ends_with(".reads.map.gz") || path.ends_with(".reads.map"); }
 };
 
+struct CoasmOpts {
+    std::string input;
+    table_reader::SampleTable table;
+    std::string msreads;
+    std::string prefix = "out";
+    std::string hifiasm;
+    int hifiasm_threads = 4;
+    int threads = 1;
+};
+
 struct MsFixOpts {
     std::string gfa_file;  // final contig-mode collapse GFA with sequences, the graph given to msreads
     std::string regions_file;  // <prefix>.msreads.regions.tsv
@@ -167,7 +181,48 @@ struct MsFixOpts {
     uint32_t ctg_side = 500'000;
 };
 
+struct DenovoReads {
+    uint32_t depth = 0, hap_depth = 0, others = 0, reads = 0;
+    double vaf = 0;
+};
+
+struct DenovoOpts {
+    std::string input;
+    table_reader::SampleTable table;
+    std::string offspring;
+    std::string prefix = "out";
+    std::vector<std::string> vcfs;
+    std::vector<std::string> vcf_genomes;
+    std::string panel;
+    std::string ref;
+    DenovoReads child_reads{.reads = 3, .vaf = 0.2};
+    DenovoReads parent_reads{.others = 4, .reads = 1, .vaf = 0.05};
+    uint32_t max_len = 50;
+    static constexpr uint32_t MIN_MAX_LEN = 2;
+    uint32_t flank = 10'000;
+    uint32_t min_mapq = 30;
+    static constexpr uint32_t MAX_MAPQ = 60;
+    double ident = 0.95;
+    uint32_t span = 200;
+    double copy_ident = 0.95;
+    uint32_t copy_flank = 1'000;
+    uint32_t max_copies = 100;
+    static constexpr uint32_t MAX_COPIES = 32766;
+    uint32_t indexes = 0;
+    static constexpr uint32_t AUTO_INDEXES = 8;
+    DenovoReads child_indel{.depth = 5, .reads = 3, .vaf = 0.7};
+    uint32_t child_snv = 5;
+    double min_odds = 2;
+    uint32_t read_pad = 500;
+    DenovoReads carrier_reads{.depth = 5, .reads = 3, .vaf = 0.2};
+    DenovoReads noncarrier_reads{.depth = 8, .hap_depth = 3};
+    uint32_t threads = 1;
+};
+
 struct GapfillOpts {
+    std::string input;
+    table_reader::Family family;
+    std::vector<std::string> samples;  // the samples of -i
     std::string gfa_file;
     std::string prefix = "out";
 
@@ -184,8 +239,6 @@ struct GapfillOpts {
     uint32_t stall_rounds = 2;
 
     // phasing
-    std::vector<std::string> trio;  // father and mother of the --full_phase children
-    std::vector<std::string> full_phase;  // samples phased along the whole genome, each haplotype from one parent
     std::vector<std::string> part_phase;  // samples phased only within each contig
     uint32_t phase_len = 10;
     uint64_t phase_win = 500'000;
@@ -199,6 +252,7 @@ struct GapfillOpts {
     uint64_t max_gap = 2'000'000;
     uint64_t max_discard = 200'000;
     uint64_t scaffold_n = 100;  // N's of a scaffold join; 0 disables
+    static constexpr uint64_t MAX_SCAFFOLD_N = 1'000'000'000;
     double max_overlap = 0.1;
     uint64_t min_shared = 1'000'000;
     double span_sim = 0.7;
@@ -220,13 +274,15 @@ struct GapfillOpts {
     uint64_t dedup_len = 10'000'000;
 
     // mutation output
-    std::string vcf_sample = "primary";  // sample whose contigs are the VCF reference; primary: the primary, or with --trio the only child
+    std::vector<std::string> vcf_sample;  // samples whose contigs are the VCF references; primary: the primary; empty: primary, or in a trio run every child
     std::string vcf_coord = "gapfill";   // positions on the contigs after gap filling (gapfill) or on the input contigs (original)
     double mosaic_freq = 0;              // mosaic alleles: carried by at most this fraction of the samples; 0 disables
     uint64_t mosaic_flank = 100'000;
-    uint32_t repeat_mask_min_len = 18;   // --trio: not denovo where child and parent alleles differ only inside one tandem repeat; 0 disables
+    uint32_t repeat_mask_min_len = 18;   // trio runs: not denovo where child and parent alleles differ only inside one tandem repeat; 0 disables
     uint32_t repeat_mask_max_period = 6;
     uint32_t repeat_mask_max_mismatch = 2;
+
+    bool vcf_primary() const { return vcf_sample == std::vector<std::string>{"primary"}; }
 
     // Runtime alignment and output, completed by runner
     opt::AlignmentOptions alignment_options;
@@ -348,8 +404,10 @@ struct BubbleOpts {
 
     // Bubble search
     uint32_t max_depth = 100'000;
+    static constexpr uint32_t MAX_DEPTH = UINT32_MAX / 10;
     uint16_t max_paths = 0;  // paths kept per bubble; 0 = auto: two per sample of the graph, at least 20
     uint64_t max_states = 1'000'000;
+    static constexpr uint64_t MAX_STATES = UINT64_MAX / 10;
     double path_sim = 0.9;           // minimum minimizer Jaccard for path clustering
     uint32_t stall_rounds = 2;
     bool skip_complement = false;
@@ -366,6 +424,7 @@ struct BubbleOpts {
     uint32_t homo_w = 100;
     uint32_t homo_extend = 1'000'000;
     uint64_t homo_bits = 1ULL << 27;
+    static constexpr uint64_t MIN_HOMO_BITS = 64, MAX_HOMO_BITS = 1ULL << 63;
     uint32_t homo_hashes = 4;
 
     // complex-source detection (is_complex_source_)
@@ -425,8 +484,10 @@ struct SplitOpts {
 enum class ToolMode {
     collapse,   // collapse unitigs and bubbles (requires no-overlap graph, output by deoverlap)
     msreads,    // extract reads from low-confidence intervals
+    coasm,
     msfix,      // replace msreads low-confidence stretches and collapse co-assemblies in, for gapfill
     gapfill,    // fill sample contig gaps from cross-sample paths
+    denovo,     // check the children's new alleles in the trio's assemblies and reads
     file2map,   // convert GFA/PAF to map format
     mapq_boost, // adjust mapping quality
     liftover,   // Liftover coordinates using a mapping file
@@ -449,8 +510,10 @@ struct AppConfig {
     MapOpts          map;
     CollapseOpts     collapse;
     MsReadsOpts      msreads;
+    CoasmOpts        coasm;
     MsFixOpts        msfix;
     GapfillOpts      gapfill;
+    DenovoOpts       denovo;
     File2mapOpts     file2map;
     MapqBoostOpts    mapq_boost;
     LiftoverOpts     liftover;

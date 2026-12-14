@@ -5,7 +5,6 @@
 #include <cctype>
 #include <climits>
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
 #include <iostream>
 #include <limits>
@@ -213,11 +212,7 @@ static FragAlign finalize_frag_align(
     std::string cigar = CIGAR::pack(ops);
     IdentityMetrics identity_scores = compute_cigar_stats(ops);
 
-    if (identity_scores.full_qry_len != read_len) {
-        error_stream() << read_name <<  ": CIGAR length mismatch: expected " << read_len
-            << ", got " << identity_scores.full_qry_len << " in CIGAR: " << cigar << "\n";
-        exit(1);
-    }
+    if (identity_scores.full_qry_len != read_len) exit_error(std::string(read_name) + ": CIGAR length mismatch: expected " + std::to_string(read_len) + ", got " + std::to_string(identity_scores.full_qry_len) + " in CIGAR: " + cigar, Exit::internal);
 
     FragAlign out;
     out.ops       = std::move(ops);
@@ -421,10 +416,7 @@ std::vector<FragAlign> extend_chain_wfa(
 
             // Check coordinates
             if (t.r_beg > t.r_end || t.q_beg > t.q_end) {
-                error_stream() << "Invalid alignment gap for read " << read_name << " on " << ref_name << ": "
-                    << "reference [" << t.r_beg << ", " << t.r_end << "), "
-                    << "read [" << t.q_beg << ", " << t.q_end << ")\n";
-                exit(1);
+                exit_error("Invalid alignment gap for read " + std::string(read_name) + " on " + ref_name + ": reference [" + std::to_string(t.r_beg) + ", " + std::to_string(t.r_end) + "), read [" + std::to_string(t.q_beg) + ", " + std::to_string(t.q_end) + ")", Exit::internal);
             } else if (t.r_beg == t.r_end && t.q_end > t.q_beg) {  // Insertion
                 t.align_success = true;
                 tasks_cigs.push_back(std::to_string(t.q_end - t.q_beg) + "I");

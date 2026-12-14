@@ -1,20 +1,22 @@
 # kinasm
 
-`kinasm` merges the [hifiasm](https://github.com/chhylp123/hifiasm) assembly graphs of related genomes into one graph, where the sequence they share becomes shared nodes. Its main use is a family trio. It fills the gaps in a child's haplotypes with sequence from the parent each came from, and writes the child's variants. You then filter them with [denovocall](https://github.com/duzezhen/denovocall). It also works on several tissues or samples of one person: it finds the regions no sample assembled well and lists their reads for re-assembly, brings the new assemblies into the graph, and fills each sample's contig gaps with sequence the other samples support.
+`kinasm` merges the [hifiasm](https://github.com/chhylp123/hifiasm) assembly graphs of related genomes into one graph, where the sequence they share becomes shared nodes. Its main use is a family trio. It fills the gaps in a child's haplotypes with sequence from the parent each came from, writes the child's variants, and checks which of them are de novo. It also works on several tissues or samples of one person: it finds the regions no sample assembled well and lists their reads for re-assembly, brings the new assemblies into the graph, and fills each sample's contig gaps with sequence the other samples support.
 
 For a family trio:
 
 1. `collapse` merges the graphs.
-2. `gapfill --trio` fills the gaps and writes the child's variants.
-3. `denovocall` filters the de novo candidates.
+2. `gapfill` fills the gaps and writes the child's variants.
+3. `denovo` checks the de novo candidates against the parents' assemblies and reads.
 
 For several tissues:
 
 1. `collapse` merges the graphs.
 2. `msreads` finds the low-confidence and gap regions and lists their reads.
-3. Co-assemble the reads of each region, for example with hifiasm.
+3. `coasm` co-assembles the reads of each region with hifiasm.
 4. `msfix` brings these co-assemblies into the graph.
 5. `gapfill` fills the contig gaps and writes the final haplotypes.
+
+`kinasm trio` and `kinasm samples` run these steps in one command.
 
 `collapse` also writes coordinate maps between the input contigs and the merged graph. Use them with `mapq_boost` to fix the MAPQ of reads aligned to a diploid genome, or with `liftover` to move BED intervals.
 
@@ -42,7 +44,7 @@ fi
 unset _kinasm_completion_file
 ```
 
-### Bioconda (beta)
+### Bioconda
 
 ```bash
 conda create -n kinasm -c conda-forge -c bioconda kinasm
@@ -53,70 +55,75 @@ conda activate kinasm
 
 This example has a child, NA12877, and the parents NA12889 (father) and NA12890 (mother). Each person has a hifiasm `p_utg` graph and hap1 and hap2 `p_ctg` graphs. The child must be a hifiasm trio-binned assembly.
 
-### 1. Collapse the family
-
-List the graphs in `family.tsv`, with a header line:
+List the graphs, roles and HiFi reads in `family.tsv`, with a header line:
 
 ```text
-sample     utg                  ctg1                      ctg2
-NA12877    NA12877.p_utg.gfa    NA12877.hap1.p_ctg.gfa    NA12877.hap2.p_ctg.gfa
-NA12889    NA12889.p_utg.gfa    NA12889.hap1.p_ctg.gfa    NA12889.hap2.p_ctg.gfa
-NA12890    NA12890.p_utg.gfa    NA12890.hap1.p_ctg.gfa    NA12890.hap2.p_ctg.gfa
+sample     role     utg                  ctg1                      ctg2                      hifi
+NA12877    child    NA12877.p_utg.gfa    NA12877.hap1.p_ctg.gfa    NA12877.hap2.p_ctg.gfa    NA12877.fq.gz
+NA12889    pat      NA12889.p_utg.gfa    NA12889.hap1.p_ctg.gfa    NA12889.hap2.p_ctg.gfa    NA12889.fq.gz
+NA12890    mat      NA12890.p_utg.gfa    NA12890.hap1.p_ctg.gfa    NA12890.hap2.p_ctg.gfa    NA12890.fq.gz
 ```
+
+### One command
 
 ```bash
-kinasm collapse -t 16 -i family.tsv --repeat_mask 0,0,0
+kinasm trio -t 32 -i family.tsv -o family --denovo_ref GRCh38.fa
 ```
 
-`--repeat_mask 0,0,0` keeps each person's own alleles in tandem repeats. The merged graph is `out.iter3.collapse.gfa.gz`.
+Or run the steps one by one:
+
+### 1. Collapse the family
+
+```bash
+kinasm collapse -t 16 -i family.tsv
+```
+
+The merged graph is `out.iter3.collapse.gfa.gz`.
 
 ### 2. Find the child's variants
 
 ```bash
-kinasm gapfill -t 16 -g out.iter3.collapse.gfa.gz \
-    --trio NA12889,NA12890 --full_phase NA12877 --vcf_coord original
+kinasm gapfill -t 16 -i family.tsv -g out.iter3.collapse.gfa.gz --vcf_coord original
 ```
 
-`--trio` takes the father and then the mother, and `--full_phase` the child, with the names from the table. Each child haplotype takes gap sequence only from the parent it came from. The child's variants are in `out.NA12877.hap1.bubbles.vcf.gz` and `hap2`, on its own hifiasm contigs (`--vcf_coord original`). `gapfill` also writes each person's gap-filled haplotypes, `out.<sample>.hap1.gapfill.gfa.gz` and `hap2`, but no `out.primary.*` files. With two or more children, give `--vcf_sample` the child to check; otherwise no VCF is written.
+The `pat`, `mat` and `child` roles make this a trio run. Each child haplotype takes gap sequence only from the parent it came from. The child's variants are in `out.NA12877.hap1.bubbles.vcf.gz` and `hap2`, on its own hifiasm contigs (`--vcf_coord original`). `gapfill` also writes each person's gap-filled haplotypes, `out.<sample>.hap1.gapfill.gfa.gz` and `hap2`.
 
-### 3. Filter the candidates with denovocall
-
-The VCFs list the child's variants. [denovocall](https://github.com/duzezhen/denovocall) checks them against both parents' assemblies and reads, and keeps de novo SNVs and indels under 50 bp. Install it from its repository:
+### 3. Check the de novo candidates
 
 ```bash
-git clone https://github.com/duzezhen/denovocall.git
-cd denovocall
-conda env create -f environment.yml
-conda activate denovocall
-denovocall -h
+kinasm denovo -t 16 -i family.tsv --ref GRCh38.fa --panel hprc_panel.txt \
+    --vcf out.NA12877.hap1.bubbles.vcf.gz out.NA12877.hap2.bubbles.vcf.gz
 ```
 
-Then run it where you ran `gapfill`, with the child's two VCFs, a reference genome, and for each person the HiFi reads and the hap1 and hap2 contigs given to `collapse`, as FASTA:
+`denovo` checks each candidate against both parents' assemblies and HiFi reads, and keeps de novo SNVs and indels under 50 bp. `--ref` places the calls on a reference. `--panel` is optional: it drops alleles found in HPRC haplotypes, listed in `hprc_panel.txt` as one FASTA path per line. `--offspring` adds the child's own children, to see which calls they inherited.
 
-```bash
-denovocall --out trio --reference GRCh38.fa \
-    --vcf out.NA12877.hap1.bubbles.vcf.gz out.NA12877.hap2.bubbles.vcf.gz \
-    --child NA12877 NA12877.h1.fa NA12877.h2.fa --child-hifi NA12877.fq.gz \
-    --father NA12889 NA12889.h1.fa NA12889.h2.fa --father-hifi NA12889.fq.gz \
-    --mother NA12890 NA12890.h1.fa NA12890.h2.fa --mother-hifi NA12890.fq.gz \
-    --panel hprc_panel.txt
-```
-
-Use the sample names from the table, and give the VCFs and FASTAs in hap1, hap2 order. `--panel` is optional: it drops alleles found in HPRC haplotypes, listed in `hprc_panel.txt` as one FASTA path per line. The final calls are in `trio/06-results/calls.vcf.gz`, on the reference, and `trio/06-results/report.html` shows how each candidate was filtered.
+The calls are in `out.NA12877.denovo.vcf.gz`, and `out.NA12877.denovo.tsv` and `.html` show how each candidate was judged. `out.NA12877.denovo.fa` and `.bam` hold each call's window and the reads used there.
 
 ## Quick start: several tissues
 
 This example has two tissues, `blood` and `heart`. Each has a hifiasm `p_utg` graph and its hap1 and hap2 `p_ctg` graphs.
 
-### 1. Collapse the graphs
-
-List the graphs in `samples.tsv`, with a header line:
+List the graphs and HiFi reads in `samples.tsv`, with a header line:
 
 ```text
-sample    utg                  ctg1                         ctg2
-blood     blood.p_utg.gfa      blood.hap1.p_ctg.gfa         blood.hap2.p_ctg.gfa
-heart     heart.p_utg.gfa      heart.hap1.p_ctg.gfa         heart.hap2.p_ctg.gfa
+sample    utg                  ctg1                         ctg2                         hifi
+blood     blood.p_utg.gfa      blood.hap1.p_ctg.gfa         blood.hap2.p_ctg.gfa         blood.fq.gz
+heart     heart.p_utg.gfa      heart.hap1.p_ctg.gfa         heart.hap2.p_ctg.gfa         heart.fq.gz
 ```
+
+### One command
+
+```bash
+kinasm samples -t 32 -i samples.tsv -o donor \
+    --hifiasm 'hifiasm -t {threads} -o {out} {hifi}' \
+    --haploid_ref chm13v2.0.chrXY.fa
+```
+
+The gap-filled haplotypes are in `donor/04-gapfill`. `--hifiasm` is the command that co-assembles each region; without it, `samples` skips the co-assembly. If `hifiasm` is not in your `PATH`, give its full path, e.g. `'/path/to/hifiasm -t {threads} -o {out} {hifi}'`. Run the same command again to resume a stopped run.
+
+Or run the steps one by one:
+
+### 1. Collapse the graphs
 
 ```bash
 kinasm collapse -t 16 -i samples.tsv
@@ -130,28 +137,22 @@ The merged graph is `out.iter3.collapse.gfa.gz`, from the last of three rounds. 
 kinasm msreads -t 16 -g out.iter3.collapse.gfa.gz -i samples.tsv -m out.*.map.gz
 ```
 
-`out.msreads.regions.tsv` lists the regions. `out.msreads.reads.tsv` lists the reads of each region that needs re-assembly, from all samples (columns `region`, `sample`, `read`, `source`). A region where some sample already has a complete copy needs no reads. If no region is found, still run `msfix` (step 4) with a `coasm.tsv` that has only its header line.
+`out.msreads.regions.tsv` lists the regions. `out.msreads.reads.tsv` lists the reads of each region that needs re-assembly, from all samples (columns `region`, `sample`, `read`, `source`). A region where some sample already has a complete copy needs no reads.
 
 ### 3. Co-assemble each region
 
-Assemble the reads of each region from all samples together, and list the hap1 and hap2 `p_ctg` graphs of each region in `coasm.tsv`. For example, with seqkit and hifiasm:
-
 ```bash
-mkdir -p coasm && printf "region\tctg1\tctg2\n" > coasm.tsv
-for L in $(awk -F'\t' 'NR > 1 { print $1 }' out.msreads.reads.tsv | sort -nu); do
-    for S in blood heart; do
-        awk -F'\t' -v L=$L -v S=$S 'NR > 1 && $1 == L && $2 == S { print $3 }' out.msreads.reads.tsv > coasm/region$L.$S.names
-        seqkit grep -f coasm/region$L.$S.names $S.reads.fq.gz
-    done | gzip > coasm/region$L.fq.gz
-    hifiasm -t 16 -o coasm/region$L coasm/region$L.fq.gz
-    printf "%s\t%s\t%s\n" $L $PWD/coasm/region$L.bp.hap1.p_ctg.gfa $PWD/coasm/region$L.bp.hap2.p_ctg.gfa >> coasm.tsv
-done
+kinasm coasm -t 16 -i samples.tsv --msreads out \
+    --hifiasm 'hifiasm -t {threads} -o {out} {hifi}'
 ```
+
+`coasm` runs hifiasm on the reads of each region from all samples together, and lists the hap1 and hap2 graphs of each region in `out.coasm.tsv`. `{hifi}` and `{ont}` are the region's reads.
 
 ### 4. Patch the graph
 
 ```bash
-kinasm msfix -t 16 -g out.iter3.collapse.gfa.gz -r out.msreads.regions.tsv -a coasm.tsv
+kinasm msfix -t 16 -g out.iter3.collapse.gfa.gz \
+    -r out.msreads.regions.tsv -a out.coasm.tsv
 ```
 
 `msfix` replaces low-confidence stretches, where it can, with the haplotype of a complete sample, or else with a co-assembled contig, and writes the patched graph `out.msfix.gfa.gz`. If you changed `--min_contig`, `--haploid_overlap`, `--haploid_dup` or `--misplaced_overlap` in `msreads`, give `msfix` the same values, and `gapfill` the same `--min_contig`.
@@ -159,7 +160,8 @@ kinasm msfix -t 16 -g out.iter3.collapse.gfa.gz -r out.msreads.regions.tsv -a co
 ### 5. Fill the gaps
 
 ```bash
-kinasm gapfill -t 16 -g out.msfix.gfa.gz --haploid_ref chm13v2.0.chrXY.fa
+kinasm gapfill -t 16 -i samples.tsv -g out.msfix.gfa.gz \
+    --haploid_ref chm13v2.0.chrXY.fa
 ```
 
 The main outputs:
@@ -170,14 +172,24 @@ The main outputs:
 
 ## The input table
 
-`collapse -i` reads a table with a header line. Columns may come in any order, separated by tabs or spaces. Lines starting with `#` are ignored.
+`collapse`, `msreads`, `coasm`, `gapfill`, `denovo`, `trio` and `samples` read the same `-i` table, with a header line, and each uses the columns it needs. Columns may come in any order, separated by tabs or spaces. Lines starting with `#` are ignored.
 
-| Column | Meaning |
-| --- | --- |
-| `sample` | Sample name, unique in the table. |
-| `utg` | The sample's `p_utg` GFA. |
-| `ctg1`, `ctg2` | The sample's hap1 and hap2 `p_ctg` GFAs. |
-| `vcf` | Optional, needs `ctg1` and `ctg2`: a VCF of the sample's variants, added to its graph. Use `.` for a sample without one. |
+| Column | Used by | Meaning |
+| --- | --- | --- |
+| `sample` | all | Sample name, unique in the table. |
+| `role` | `collapse`, `gapfill`, `denovo` | `pat`, `mat` or `child`, for a trio. |
+| `utg` | `collapse`, `msreads` | The sample's `p_utg` GFA. |
+| `ctg1` | `collapse`, `denovo` | The sample's hap1 `p_ctg` GFA. |
+| `ctg2` | `collapse`, `denovo` | The sample's hap2 `p_ctg` GFA. |
+| `vcf` | `collapse` | Optional, needs `ctg1` and `ctg2`: a VCF of the sample's variants, added to its graph. Use `.` for a sample without one. |
+| `hifi` | `coasm`, `denovo` | HiFi reads. |
+| `hifi_bam` | `coasm`, `denovo` | HiFi reads as a BAM aligned to `ctg1` and `ctg2`, sorted and indexed. |
+| `ont` | `coasm` | ONT reads. A sample that also has HiFi reads needs its ONT reads as `ont_bam`. |
+| `ont_bam` | `coasm` | ONT reads as a BAM aligned to `ctg1` and `ctg2`, sorted and indexed. |
+| `hic_r1` | `coasm` | Hi-C read 1. |
+| `hic_r2` | `coasm` | Hi-C read 2. |
+
+`a,b` lists several read files in one cell. When both the reads and their BAM are given, the BAM is used.
 
 ## Other uses
 
@@ -186,7 +198,8 @@ The main outputs:
 `--part_phase` lists the Hi-C or Pore-C phased samples (`all` for every sample and co-assembly). Their gaps are filled only from the contigs of other `--part_phase` samples:
 
 ```bash
-kinasm gapfill -t 16 -g out.msfix.gfa.gz --haploid_ref chm13v2.0.chrXY.fa --part_phase all
+kinasm gapfill -t 16 -i samples.tsv -g out.msfix.gfa.gz \
+    --haploid_ref chm13v2.0.chrXY.fa --part_phase all
 ```
 
 ### Scaffold with `--scaffold_n`
@@ -194,7 +207,8 @@ kinasm gapfill -t 16 -g out.msfix.gfa.gz --haploid_ref chm13v2.0.chrXY.fa --part
 `gapfill` scaffolds by default: it puts 100 N's between neighbouring contigs of one haplotype that no fill joins. To turn it off:
 
 ```bash
-kinasm gapfill -t 16 -g out.msfix.gfa.gz --haploid_ref chm13v2.0.chrXY.fa --scaffold_n 0
+kinasm gapfill -t 16 -i samples.tsv -g out.msfix.gfa.gz \
+    --haploid_ref chm13v2.0.chrXY.fa --scaffold_n 0
 ```
 
 ### Fix MAPQ with `mapq_boost`
