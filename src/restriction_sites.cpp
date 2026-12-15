@@ -1,8 +1,6 @@
 #include <algorithm>
 #include <cctype>
-#include <cstdlib>
 #include <future>
-#include <stdexcept>
 #include <utility>
 
 #include <htslib/bgzf.h>
@@ -103,10 +101,7 @@ static inline std::string remove_caret(std::string_view s, uint32_t& cut_offset)
 
     for (char c : s) {
         if (c == '^') {
-            if (seen) {
-                error_stream() << "Enzyme site has multiple '^': " << std::string(s) << std::endl;
-                std::exit(1);
-            }
+            if (seen) exit_error("Enzyme site has multiple '^': " + std::string(s), Exit::usage);
             seen = true;
             cut_offset = (uint32_t)out.size();
         } else {
@@ -114,20 +109,11 @@ static inline std::string remove_caret(std::string_view s, uint32_t& cut_offset)
         }
     }
 
-    if (!seen) {
-        error_stream() << "Enzyme site must contain '^': " << std::string(s) << std::endl;
-        std::exit(1);
-    }
-    if (out.empty()) {
-        error_stream() << "empty enzyme pattern: " << std::string(s) << std::endl;
-        std::exit(1);
-    }
+    if (!seen) exit_error("Enzyme site must contain '^': " + std::string(s), Exit::usage);
+    if (out.empty()) exit_error("empty enzyme pattern: " + std::string(s), Exit::usage);
 
     for (char c : out) {
-        if (iupac_mask(c) == 0) {
-            error_stream() << "Invalid IUPAC base in enzyme site: " << std::string(s) << std::endl;
-            std::exit(1);
-        }
+        if (iupac_mask(c) == 0) exit_error("Invalid IUPAC base in enzyme site: " + std::string(s), Exit::usage);
     }
     return out;
 }
@@ -193,19 +179,13 @@ public:
         seqs.clear();
 
         BGZF* fp = bgzf_open(path.c_str(), "r");
-        if (!fp) {
-            error_stream() << path << ": No such file or directory" << std::endl;
-            std::exit(1);
-        }
+        if (!fp) exit_file_error(path);
 
         kseq_t* ks = kseq_init(fp);
-        if (!ks) {
-            bgzf_close(fp);
-            error_stream() << "Cannot read sequences from " << path << std::endl;
-            std::exit(1);
-        }
+        if (!ks) exit_error("Cannot read sequences from " + path, Exit::memory);
 
-        while (kseq_read(ks) >= 0) {
+        int ret = 0;
+        while ((ret = kseq_read(ks)) >= 0) {
             if (!ks->name.s || ks->name.l == 0) continue;
 
             std::string name(ks->name.s, ks->name.l);
@@ -216,6 +196,7 @@ public:
             names.push_back(name);
             seqs.emplace_back(std::move(name), std::move(s));
         }
+        if (ret < -1) exit_kseq_error(path, ret);
 
         kseq_destroy(ks);
         bgzf_close(fp);
@@ -265,10 +246,7 @@ void Index::build(const ResSitOpts& params)
 
     stage_stream() << "Finding restriction sites in " << params.genome_file << " ...\n";
 
-    if (params.enzymes.empty()) {
-        error_stream() << "No enzyme site given (-e/--enzyme)" << std::endl;
-        std::exit(1);
-    }
+    if (params.enzymes.empty()) exit_error("No enzyme site given (-e/--enzyme)", Exit::usage);
 
     auto parsed = parse_enzyme_specs(params.enzymes);
     enzymes_.reserve(parsed.size());

@@ -5,6 +5,7 @@
 #include "logger.hpp"
 #include "save.hpp"
 #include "seq_utils.hpp"
+#include "sys.hpp"
 #include "ThreadPool.hpp"
 
 #include <algorithm>
@@ -31,7 +32,7 @@ public:
     std::string_view next_field() {
         skip_space_();
         const size_t beg = pos_;
-        while (pos_ < line_.size() && !is_space_(line_[pos_])) ++pos_;
+        while (pos_ < line_.size() && !gfa_name_check::is_gfa_space(line_[pos_])) ++pos_;
         return line_.substr(beg, pos_ - beg);
     }
 
@@ -45,8 +46,7 @@ public:
     std::string_view rest() const { return line_.substr(pos_); }
 
 private:
-    static bool is_space_(char c) { return c == ' ' || (c >= '\t' && c <= '\r'); }
-    void skip_space_() { while (pos_ < line_.size() && is_space_(line_[pos_])) ++pos_; }
+    void skip_space_() { while (pos_ < line_.size() && gfa_name_check::is_gfa_space(line_[pos_])) ++pos_; }
 
     std::string_view line_;
     size_t pos_{0};
@@ -57,8 +57,18 @@ void to_upper(std::string& seq) {
     for (char& c : seq) c = (c >= 'a' && c <= 'z') ? static_cast<char>(c - 32) : c;
 }
 
-// Whether a GFA file was written by kinasm (TS:Z:kinasm in its header)
-bool gfa_is_kinasm_output(const std::string& path) {
+bool share_sample_id(const std::vector<uint32_t>& a, const std::vector<uint32_t>& b) {
+    size_t i = 0;
+    size_t j = 0;
+    while (i < a.size() && j < b.size()) {
+        if (a[i] == b[j]) return true;
+        if (a[i] < b[j]) ++i;
+        else ++j;
+    }
+    return false;
+}
+
+bool is_kinasm_output(const std::string& path) {
     GzChunkReader reader(path);
     std::string line;
     while (reader.readLine(line)) {
@@ -69,9 +79,10 @@ bool gfa_is_kinasm_output(const std::string& path) {
     return false;
 }
 
-// Sample of a GFA file from its name; "" for a kinasm output, whose nodes carry SN tags already
-std::string gfa_sample_name_from_path(const std::string& path) {
-    if (gfa_is_kinasm_output(path)) return "";
+}  // namespace
+
+std::string infer_graph_sample(const std::string& path) {
+    if (is_kinasm_output(path)) return "";
 
     size_t p = path.find_last_of("/\\");
     std::string s = (p == std::string::npos) ? path : path.substr(p + 1);
@@ -89,7 +100,6 @@ std::string gfa_sample_name_from_path(const std::string& path) {
         strip(".gz");
     }
 
-    // A collapse or deoverlap graph adds no sample to its nodes
     if (s.find(".collapse") != std::string::npos || s.find(".deoverlap") != std::string::npos) {
         return "";
     }
@@ -123,18 +133,26 @@ std::string gfa_sample_name_from_path(const std::string& path) {
     return s.empty() ? "gfa" : s;
 }
 
+bool parse_haplotype_name(const std::string& name, std::string& sample, uint8_t& hap) {
+    static const std::pair<const char*, uint8_t> markers[] = {
+        {".h1tg", 1}, {".h2tg", 2}, {".h1ms", 1}, {".h2ms", 2}, {".h1gf", 1}, {".h2gf", 2}, {".h1mv", 1}, {".h2mv", 2}
+    };
+    for (const auto& [marker, marker_hap] : markers) {
+        const size_t pos = name.find(marker);
+        if (pos == std::string::npos) continue;
+        if (pos == 0) return false;
+        sample = name.substr(0, pos);
+        hap = marker_hap;
+        return true;
+    }
+    return false;
+}
+
 // Owner of a P line (sample and haplotype), taken before callers normalize the contig name
 std::string gfa_sample_name_from_p_path(const std::string& name) {
-    const std::pair<const char*, const char*> markers[] = {
-        {".h1tg",  ".hap1"}, {".h2tg",  ".hap2"},
-        {".h1ms",  ".hap1"}, {".h2ms",  ".hap2"},
-        {".h1gf",  ".hap1"}, {".h2gf",  ".hap2"},
-        {".h1mv",  ".hap1"}, {".h2mv",  ".hap2"}
-    };
-    for (const auto& [marker, suffix] : markers) {
-        const size_t pos = name.find(marker);
-        if (pos != std::string::npos && pos > 0) return name.substr(0, pos) + suffix;
-    }
+    std::string sample;
+    uint8_t hap = 0;
+    if (parse_haplotype_name(name, sample, hap)) return sample + ".hap" + std::to_string(hap);
 
     // PanSN: sample#haplotype#contig.
     const size_t first = name.find('#');
@@ -144,20 +162,6 @@ std::string gfa_sample_name_from_p_path(const std::string& name) {
     }
     return name;
 }
-
-// Whether two sorted sample id lists share an id
-bool sample_ids_intersect(const std::vector<uint32_t>& a, const std::vector<uint32_t>& b) {
-    size_t i = 0;
-    size_t j = 0;
-    while (i < a.size() && j < b.size()) {
-        if (a[i] == b[j]) return true;
-        if (a[i] < b[j]) ++i;
-        else ++j;
-    }
-    return false;
-}
-
-}  // namespace
 
 
 // ======== Load ========
@@ -178,22 +182,14 @@ bool GfaGraph::input_node_names_need_namespace_(
         std::string line;
         while (reader.readLine(line)) {
             if (line.empty() || line[0] != 'S') continue;
-            FieldReader fields(line);
-            fields.next_char();
-            const std::string name(fields.next_field());
+            const std::string name(gfa_name_check::read_s_name(line));
             if (name.empty()) continue;
 
-            if (!local_names.insert(name).second) {
-                error_stream() << "Duplicate node name '" << name << "' within GFA file '" << filenames[file_id] << "'\n";
-                std::exit(1);
-            }
+            if (!local_names.insert(name).second) exit_error("Duplicate node name '" + name + "' within GFA file '" + filenames[file_id] + "'", Exit::input);
 
             if (grouped) {
                 const std::string key = std::to_string(duplicate_groups[file_id]) + '\t' + name;
-                if (!grouped_names.insert(key).second) {
-                    error_stream() << "Duplicate node name '" << name << "' in '" << filenames[first_file.at(name)] << "' and '" << filenames[file_id] << "'\n";
-                    std::exit(1);
-                }
+                if (!grouped_names.insert(key).second) exit_error("Duplicate node name '" + name + "' in '" + filenames[first_file.at(name)] + "' and '" + filenames[file_id] + "'", Exit::input);
             }
 
             const auto inserted = first_file.emplace(name, file_id);
@@ -206,54 +202,32 @@ bool GfaGraph::input_node_names_need_namespace_(
     return found_cross_file_duplicate;
 }
 
-// Load GFA file(s): register every node name first (renaming clashes), then read the lines and build the graph
-void GfaGraph::load_from_GFA(
+// ------ Pass 1 of load_from_GFA: register the node names of each file, and count the links ------
+size_t GfaGraph::register_node_names_(
     const std::vector<std::string>& filenames,
     const std::vector<std::string>& sample_names,
-    bool read_links,
-    const std::vector<uint32_t>& duplicate_groups
+    const std::vector<uint32_t>& duplicate_groups,
+    bool namespace_all,
+    std::vector<gfa_name_check::FileRenamePlan>& plans,
+    std::vector<std::string>& file_samples
 ) {
-    if (filenames.empty()) {
-        error_stream() << "No GFA input file provided.\n";
-        std::exit(1);
-    }
-
-    if (!sample_names.empty() && sample_names.size() != filenames.size()) {
-        error_stream() << "-n/--name must have the same number of values as -g/--gfa\n";
-        std::exit(1);
-    }
-    if (!duplicate_groups.empty() && duplicate_groups.size() != filenames.size()) {
-        error_stream() << "Internal error: duplicate-name groups must match the number of GFA files\n";
-        std::exit(1);
-    }
-
-    const bool namespace_all = filenames.size() > 1 && input_node_names_need_namespace_(filenames, duplicate_groups);
-    if (namespace_all) {
-        warning_stream() << "  ! The same node names appear in several input " << (duplicate_groups.empty() ? "files" : "samples") << "; adding the sample name in front of every node name\n";
-    }
-
-    // ------ Pass 1: register the node names of each file, and count the links ------
-    std::vector<gfa_name_check::FileRenamePlan> plans;
-    std::vector<std::string> file_samples;
     plans.reserve(filenames.size());
     file_samples.reserve(filenames.size());
     std::unordered_map<std::string, uint32_t> namespace_groups;
+    const bool ctg = !duplicate_groups.empty();
     uint32_t node_total = static_cast<uint32_t>(nodes_.size());
     size_t link_total = 0;
 
     for (size_t file_id = 0; file_id < filenames.size(); ++file_id) {
         const auto& filename = filenames[file_id];
-        file_samples.push_back(sample_names.empty() ? gfa_sample_name_from_path(filename) : sample_names[file_id]);
+        file_samples.push_back(sample_names.empty() ? infer_graph_sample(filename) : sample_names[file_id]);
         std::string namespace_name = file_samples.back();
         if (namespace_name.empty()) namespace_name = "sample" + std::to_string(file_id + 1);
         namespace_name = gfa_name_check::normalize_name(std::move(namespace_name));
 
         const uint32_t group = duplicate_groups.empty() ? file_id : duplicate_groups[file_id];
         const auto [group_it, prefix_inserted] = namespace_groups.emplace(namespace_name, group);
-        if (namespace_all && !prefix_inserted && group_it->second != group) {
-            error_stream() << "Two sample names give the same node name prefix after replacing ':', ';', ',', '-' and '+' with '_': '" << namespace_name << "'\n";
-            std::exit(1);
-        }
+        if (namespace_all && !prefix_inserted && group_it->second != group) exit_error("Two sample names give the same node name prefix after replacing ':', ';', ',', '-' and '+' with '_': '" + namespace_name + "'", Exit::usage);
 
         gfa_name_check::FileRenamePlan plan(/*max_log_examples=*/5, namespace_all ? namespace_name + "." : "", NodeId(node_total));
 
@@ -265,19 +239,18 @@ void GfaGraph::load_from_GFA(
             if (line[0] != 'S') continue;
             if (line.back() == '\n' || line.back() == '\r') line.pop_back();
 
-            FieldReader fields(line);
-            fields.next_char();
-            const std::string raw_name(fields.next_field());
-            if (raw_name.empty()) continue;
+            size_t pos = 1;
+            const std::string name(gfa_name_check::read_s_field(line, pos));
+            if (name.empty()) exit_error(filename + ": an S line has no node name", Exit::input);
+            const std::string_view seq = gfa_name_check::read_s_field(line, pos, 2);
+            if ((ctg || need_sequence_) && (seq.empty() || seq == "*")) exit_error(filename + ": S " + name + " has no sequence; give a GFA with sequences", Exit::input);
+            if (ctg && name.find_first_of(",;") != std::string::npos) exit_error(filename + ": contig " + name + " has ',' or ';' in its name; rename the contig", Exit::input);
 
-            const std::string fixed_name = plan.register_node_name(raw_name, name_to_id_map_, filename);
+            const std::string fixed_name = plan.register_node_name(name, name_to_id_map_, filename);
             const auto name_it = name_to_id_map_.emplace(fixed_name, NodeId(node_total++)).first;
             if (track_original_names_) {
-                const auto [original_it, original_inserted] = original_name_to_id_.emplace(raw_name, name_it->second);
-                if (!original_inserted && original_it->second != name_it->second) {
-                    error_stream() << "Duplicate original node name '" << raw_name << "' across CTG haplotypes\n";
-                    std::exit(1);
-                }
+                const auto [original_it, original_inserted] = original_name_to_id_.emplace(name, name_it->second);
+                if (!original_inserted && original_it->second != name_it->second) exit_error("Duplicate original node name '" + name + "' across CTG haplotypes", Exit::input);
             }
         }
         zr.close();
@@ -286,6 +259,27 @@ void GfaGraph::load_from_GFA(
     }
 
     nodes_.resize(node_total);
+    return link_total;
+}
+
+void GfaGraph::load_from_GFA(
+    const std::vector<std::string>& filenames,
+    const std::vector<std::string>& sample_names,
+    bool read_links,
+    const std::vector<uint32_t>& duplicate_groups
+) {
+    if (filenames.empty()) exit_error("No GFA input file provided.", Exit::usage);
+
+    if (!sample_names.empty() && sample_names.size() != filenames.size()) exit_error("-n/--name must have the same number of values as -g/--gfa", Exit::usage);
+
+    const bool namespace_all = filenames.size() > 1 && input_node_names_need_namespace_(filenames, duplicate_groups);
+    if (namespace_all) {
+        warning_stream() << "  ! The same node names appear in several input " << (duplicate_groups.empty() ? "files" : "samples") << "; adding the sample name in front of every node name\n";
+    }
+
+    std::vector<gfa_name_check::FileRenamePlan> plans;
+    std::vector<std::string> file_samples;
+    const size_t link_total = register_node_names_(filenames, sample_names, duplicate_groups, namespace_all, plans, file_samples);
 
     // ------ Pass 2: workers parse the lines with the names each file's plan gives, the main thread adds them ------
     if (read_links) {
@@ -298,10 +292,7 @@ void GfaGraph::load_from_GFA(
         plans[i] = gfa_name_check::FileRenamePlan();
     }
 
-    if (forbid_overlap_ && has_overlap_) {
-        error_stream() << "Overlap-style GFA is not supported. Please check the input file.\n";
-        std::exit(1);
-    }
+    if (forbid_overlap_ && has_overlap_) exit_error("Overlap-style GFA is not supported. Please check the input file.", Exit::input);
 
     finalize_();
     print_graph_stats_();
@@ -332,11 +323,9 @@ struct GfaGraph::LinkRecord {
     std::vector<uint8_t> aux;        // tags without SR, L1 and L2
 };
 
-// An L, P or A line that names a node without an S line: what its error message says
-struct GfaGraph::MissingNode {
-    const char* problem;
-    const char* label;
-    std::string item, node;
+// A line that names a node without an S line or has a bad tag: what its error message says
+struct GfaGraph::LineError {
+    std::string message;
     uint64_t line_no{0};
 };
 
@@ -389,7 +378,7 @@ void GfaGraph::load_gfa_file_(const std::string& filename, const gfa_name_check:
     while (!parsing.empty()) add_oldest_batch();
 }
 
-// Parse a batch of lines without changing the graph, up to the first line naming a missing node
+// Parse a batch of lines without changing the graph, up to the first bad line
 std::vector<GfaGraph::ParsedLine> GfaGraph::parse_batch_(const LineBatch& batch, const gfa_name_check::FileRenamePlan& plan) const {
     std::vector<ParsedLine> parsed;
     parsed.reserve(batch.ends.size());
@@ -399,31 +388,27 @@ std::vector<GfaGraph::ParsedLine> GfaGraph::parse_batch_(const LineBatch& batch,
         if (plan.renames_nodes()) line = renamed = plan.rewrite_gfa_line(std::string(line));
 
         switch (line[0]) {
-            case 'S': parsed.push_back(parse_s_line_(line)); break;
+            case 'S': parsed.push_back(parse_s_line_(line, batch.line_nos[i])); break;
             case 'L': parsed.push_back(parse_l_line_(line, batch.line_nos[i])); break;
             case 'P': parsed.push_back(parse_p_line_(line, batch.line_nos[i])); break;
             case 'A': parsed.push_back(parse_a_line_(line, batch.line_nos[i])); break;
         }
-        if (std::holds_alternative<MissingNode>(parsed.back())) break;
+        if (std::holds_alternative<LineError>(parsed.back())) break;
     }
     return parsed;
 }
 
-// S line (registered in pass 1): name, sequence, then tags; SN, LN, SR and CX are taken out of the kept tags
-GfaGraph::ParsedLine GfaGraph::parse_s_line_(std::string_view line) const {
-    FieldReader fields(line);
-    fields.next_char();
-    const std::string_view name = fields.next_field();
-    const std::string_view seq = fields.next_field();
-    if (name.empty()) return {};
-
+GfaGraph::ParsedLine GfaGraph::parse_s_line_(std::string_view line, uint64_t line_no) const {
+    const auto [name, seq, tags] = gfa_name_check::read_s_fields(line);
     NodeRecord node;
     node.id = name_to_id_map_.find(name)->second;
     node.name = name;
     node.sequence = seq;
     to_upper(node.sequence);
     node.length = (seq == "*") ? 0u : static_cast<uint32_t>(seq.length());
-    node.aux = GfaAuxParser::parse_aux_string(fields.rest());
+    std::string_view bad;
+    node.aux = GfaAuxParser::parse_aux_string(tags, bad);
+    if (!bad.empty()) return LineError{"S " + node.name + ": tag " + std::string(bad) + " is not one number of its type", line_no};
     std::vector<uint8_t>& aux = node.aux;
 
     // ------ SN, LN, SR and CX tags ------
@@ -460,13 +445,10 @@ GfaGraph::ParsedLine GfaGraph::parse_l_line_(std::string_view line, uint64_t lin
     const char w_ori = fields.next_char();
     const std::string ovlap_field(fields.next_field());
 
-    // All valid nodes were registered from S lines in pass 1
     auto v_it = name_to_id_map_.find(v_name);
     auto w_it = name_to_id_map_.find(w_name);
     if (v_it == name_to_id_map_.end() || w_it == name_to_id_map_.end()) {
-        return MissingNode{"Invalid L line: link refers to a node without an S line", "Link",
-                           std::string(v_name) + v_ori + " -> " + std::string(w_name) + w_ori,
-                           std::string(v_it == name_to_id_map_.end() ? v_name : w_name), line_no};
+        return LineError{"L " + std::string(v_name) + v_ori + " " + std::string(w_name) + w_ori + ": node " + std::string(v_it == name_to_id_map_.end() ? v_name : w_name) + " has no S line", line_no};
     }
 
     LinkRecord link;
@@ -502,8 +484,9 @@ GfaGraph::ParsedLine GfaGraph::parse_l_line_(std::string_view line, uint64_t lin
                 if (j == ovlap_field.size()) break;
                 long val = std::strtol(ovlap_field.c_str() + i, nullptr, 10);
                 char op = ovlap_field[j];
-                if (op == 'M' || op == 'D' || op == 'N') ov += val;
-                if (op == 'M' || op == 'I' || op == 'S') ow += val;
+                const bool match = op == 'M' || op == '=' || op == 'X';
+                if (match || op == 'D' || op == 'N') ov += val;
+                if (match || op == 'I' || op == 'S') ow += val;
                 i = j + 1;
             }
         }
@@ -513,7 +496,9 @@ GfaGraph::ParsedLine GfaGraph::parse_l_line_(std::string_view line, uint64_t lin
 
     // ------ Tags; L1 and L2 are kept aside for the nodes ------
     std::vector<uint8_t>& aux = link.aux;
-    aux = GfaAuxParser::parse_aux_string(fields.rest());
+    std::string_view bad;
+    aux = GfaAuxParser::parse_aux_string(fields.rest(), bad);
+    if (!bad.empty()) return LineError{"L " + std::string(v_name) + v_ori + " " + std::string(w_name) + w_ori + ": tag " + std::string(bad) + " is not one number of its type", line_no};
 
     const uint8_t* sr = GfaAuxParser::find_aux_tag(aux, "SR");
     if (sr && *sr == 'i') GfaAuxParser::delete_aux_tag(aux, sr);
@@ -544,11 +529,13 @@ GfaGraph::ParsedLine GfaGraph::parse_p_line_(std::string_view line, uint64_t lin
     path.name = name;
     path.sample = gfa_sample_name_from_p_path(path.name);
     for (std::string_view tag = fields.next_field(); !tag.empty(); tag = fields.next_field()) {
-        if (tag.starts_with("TB:i:")) path.trimmed_bp = std::stoull(std::string(tag.substr(5)));
-        else if (tag.starts_with("TE:i:")) path.trimmed_end_bp = std::stoull(std::string(tag.substr(5)));
+        bool parsed = true;
+        if (tag.starts_with("TB:i:")) parsed = parse_number(tag.substr(5), path.trimmed_bp);
+        else if (tag.starts_with("TE:i:")) parsed = parse_number(tag.substr(5), path.trimmed_end_bp);
         else if (tag.starts_with("OC:Z:")) path.contig = tag.substr(5);
         else if (tag.starts_with("CE:Z:")) path.contig_edits = parse_contig_edits(tag.substr(5));
         else if (tag.starts_with("UT:Z:")) path.utg_blocks = parse_utg_blocks(tag.substr(5));
+        if (!parsed) return LineError{"P " + path.name + ": tag " + std::string(tag) + " is not one number of its type", line_no};
     }
 
     path.vertices.reserve(std::count(steps.begin(), steps.end(), ',') + 1);
@@ -562,7 +549,7 @@ GfaGraph::ParsedLine GfaGraph::parse_p_line_(std::string_view line, uint64_t lin
         const std::string_view node_name = step.substr(0, step.size() - 1);
         auto it = name_to_id_map_.find(node_name);
         if (it == name_to_id_map_.end()) {
-            return MissingNode{"Invalid P line: path refers to a node without an S line", "Path", path.name, std::string(node_name), line_no};
+            return LineError{"P " + path.name + ": node " + std::string(node_name) + " has no S line", line_no};
         }
         path.vertices.push_back(Vertex(it->second, step.back() == '-'));
     }
@@ -580,7 +567,7 @@ GfaGraph::ParsedLine GfaGraph::parse_a_line_(std::string_view line, uint64_t lin
 
     auto it = name_to_id_map_.find(unitig);
     if (it == name_to_id_map_.end()) {
-        return MissingNode{"Invalid A line: alignment refers to a node without an S line", "Read", rname, unitig, line_no};
+        return LineError{"A " + unitig + " (read " + rname + "): node " + unitig + " has no S line", line_no};
     }
     GfaAlignment a;
     a.unitig_node_id = it->second;
@@ -593,20 +580,14 @@ GfaGraph::ParsedLine GfaGraph::parse_a_line_(std::string_view line, uint64_t lin
     return a;
 }
 
-// Add parsed lines to the graph in file order; a line naming a missing node stops the program
+// Add parsed lines to the graph in file order; a bad line stops the program
 void GfaGraph::add_parsed_lines_(std::vector<ParsedLine>& lines, const std::string& filename, const std::string& sample_name) {
     for (ParsedLine& line : lines) {
         if (auto* node = std::get_if<NodeRecord>(&line))           add_node_record_(*node, sample_name);
         else if (auto* link = std::get_if<LinkRecord>(&line))      add_link_record_(*link);
         else if (auto* path = std::get_if<GfaPath>(&line))         paths_.push_back(std::move(*path));
         else if (auto* read = std::get_if<GfaAlignment>(&line))    alignments_.push_back(std::move(*read));
-        else if (auto* missing = std::get_if<MissingNode>(&line)) {
-            error_stream() << missing->problem << "\n";
-            error_stream() << "  - File: " << filename << ":" << missing->line_no << "\n";
-            error_stream() << "  - " << missing->label << ": " << missing->item << "\n";
-            error_stream() << "  - Node: " << missing->node << "\n";
-            std::exit(1);
-        }
+        else if (auto* error = std::get_if<LineError>(&line))      exit_error(filename + ": line " + std::to_string(error->line_no) + ": " + error->message, Exit::input);
     }
 }
 
@@ -823,8 +804,7 @@ NodeId GfaGraph::add_node_(const std::string& name, const std::string& sequence,
             return existing;
         }
 
-        error_stream() << "Duplicated node name with different sequence: " << name << "\n";
-        std::exit(1);
+        exit_error("Duplicated node name with different sequence: " + name, Exit::input);
     }
 
     const NodeId id(static_cast<uint32_t>(nodes_.size()));
@@ -1660,7 +1640,7 @@ bool GfaGraph::intersect_node_sample(NodeId a, NodeId b) const {
     const auto& sa = nodes_[a].sample_ids;
     const auto& sb = nodes_[b].sample_ids;
     if (sa.empty() || sb.empty()) return true;
-    return sample_ids_intersect(sa, sb);
+    return share_sample_id(sa, sb);
 }
 
 // Whether two nodes have the same samples (true when either has none)
@@ -1697,7 +1677,7 @@ std::string GfaGraph::graph_header_(const std::string& command_line) {
         {"S", "VI:Z", "VCF variant ID (augment)"},
         {"P", "TB:i", "bp cut off the start of the contig; the path starts at contig base TB"},
         {"P", "TE:i", "bp cut off the end of the contig; the path ends TE bp before the contig end"},
-        {"P", "OC:Z", "the original contig, when the path is named otherwise: moved to the other haplotype (h?mv) or cut out as a misassembly (h?ms)"},
+        {"P", "OC:Z", "the original contig, when the path is named otherwise: renamed from the input (h1tg-1 -> h1tg_1), moved to the other haplotype (h?mv) or cut out as a misassembly (h?ms)"},
         {"P", "CE:Z", "stretches of the original contig replaced by other sequence (collapsed tandem-repeat bubbles, msfix), as start-end:bp put in, 0-based half-open"},
         {"P", "UT:Z", "the sample's unitig at each stretch of the original contig (shared reads; the longest by LN where unitigs overlap), as unitig:start-end, 0-based half-open"},
     }) + "H\tCO:Z:Other tags are copied from the input GFA\n";

@@ -68,14 +68,12 @@ void Alignmenter::align(
     auto tracker = ProgressTracker::Every(30000);
     for (const auto& read : reads) {
         BGZF* fq = bgzf_open(read.c_str(), "r");
-        if (!fq) {
-            error_stream() << read << ": No such file or directory\n";
-            std::exit(1);
-        }
+        if (!fq) exit_file_error(read);
         if (alignParams_.threads > 1) bgzf_mt(fq, std::min(alignParams_.threads, HTS_MAX_THREADS), 0);
         kseq_t* ks = kseq_init(fq);
 
-        while (kseq_read(ks) >= 0) {
+        int ret = 0;
+        while ((ret = kseq_read(ks)) >= 0) {
             tracker.hit();  // update progress
 
             std::string name(ks->name.s, ks->name.l);
@@ -99,6 +97,7 @@ void Alignmenter::align(
                 }
             ));
         }
+        if (ret < -1) exit_kseq_error(read, ret);
 
         kseq_destroy(ks);
         bgzf_close(fq);

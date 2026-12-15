@@ -35,10 +35,7 @@ public:
         uint64_t end,
         bool is_rev
     ) const {
-        if (!(beg < end)) {
-            error_stream() << "Node piece start must be smaller than its end, got [" << beg << "," << end << ")\n";
-            std::exit(1);
-        }
+        if (!(beg < end)) exit_error("Node piece start must be smaller than its end, got [" + std::to_string(beg) + "," + std::to_string(end) + ")", Exit::internal);
 
         // Plain root → no inherent per-token direction.
         if (base.find(':') == std::string::npos) {
@@ -61,10 +58,7 @@ public:
         // Total path length is the sum of piece lengths (|hi-lo|).
         uint64_t total_len = 0;
         for (const auto& p : pieces) total_len += p.len;
-        if (end > total_len) {
-            error_stream() << "Node piece [" + std::to_string(beg) + "," + std::to_string(end) + ") goes past the end of " + base + " (" + std::to_string(total_len) + " bp)\n";
-            std::exit(1);
-        }
+        if (end > total_len) exit_error("Node piece [" + std::to_string(beg) + "," + std::to_string(end) + ") goes past the end of " + base + " (" + std::to_string(total_len) + " bp)", Exit::internal);
 
         // Build forward-path spans honoring each piece direction.
         std::vector<Span> spans; // path order = base order; span may ascend or descend
@@ -359,10 +353,7 @@ private:
         std::vector<Piece> out;
         for (auto& tk : split_(base, delim)) {
             std::string r; uint64_t lo=0, hi=0; bool rev=false;
-            if (!parse_token_dir_(tk, r, lo, hi, rev)) {
-                error_stream() << "Cannot read part " + tk + " of node name " + base + "\n";
-                std::exit(1);
-            }
+            if (!parse_token_dir_(tk, r, lo, hi, rev)) exit_error("Cannot read part " + tk + " of node name " + base, Exit::input);
             out.push_back(Piece{std::move(r), lo, hi, rev, hi - lo});
         }
         return out;

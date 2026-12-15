@@ -76,10 +76,7 @@ static inline void paf_emit_match_blocks(const paf::Record& p, SAVE& out) {
     char cg_ty = 0; std::string_view cg_sv;
     const bool has_cg = paf::find_tag(p, "cg", cg_ty, cg_sv) && cg_ty=='Z' && !cg_sv.empty();
 
-    if (!has_cg) {
-        error_stream() << "Missing CG tag in PAF file. Please use minimap2 with the -c option.\n";
-        std::exit(1);
-    }
+    if (!has_cg) exit_error("Missing CG tag in PAF file. Please use minimap2 with the -c option.", Exit::input);
 
     uint32_t tpos= p.tstart, qofs=0, run_t0=0, run_q0=0, run_len=0;
 
@@ -115,19 +112,13 @@ static inline void paf_emit_match_blocks(const paf::Record& p, SAVE& out) {
 static inline void validate_paf_record_names(const paf::Record& r) {
     auto check = [](const std::string& s, const char* kind) {
         for (char c : s)
-            if (c == ':' || c == '-' || c == '+') {
-                error_stream() << "Invalid " << kind << " sequence name '" << s << "' (must not contain ':', '-', '+').\n";
-                std::exit(1);
-            }
+            if (c == ':' || c == '-' || c == '+') exit_error(std::string("Invalid ") + kind + " sequence name '" + s + "' (must not contain ':', '-', '+').", Exit::input);
     };
 
     check(r.qname, "query");
     check(r.tname, "reference");
 
-    if (r.qname == r.tname) {
-        error_stream() << "Reference and query sequence names must be different ('" << r.qname << "').\n";
-        std::exit(1);
-    }
+    if (r.qname == r.tname) exit_error("Reference and query sequence names must be different ('" + r.qname + "').", Exit::input);
 }
 
 static inline bool keep_paf_record(const paf::Record& r, bool primary_only, uint32_t min_ali_len, int min_mapq) {
@@ -157,10 +148,7 @@ static inline void paf_to_map(const std::vector<std::string>& pafFiles, SAVE& ou
 }
 
 static inline void file_to_map_auto(const File2mapOpts& params) {
-    if (params.input_files.empty()) {
-        error_stream() << "No input file provided.\n";
-        std::exit(1);
-    }
+    if (params.input_files.empty()) exit_error("No input file provided.", Exit::usage);
     
     SAVE out(params.output_file, params.threads);
 

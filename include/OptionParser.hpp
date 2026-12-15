@@ -4,23 +4,39 @@
 
 #include <ostream>
 
+class HelpPrinter;
+
 void help(std::ostream& out, char** argv, bool advanced=false);
 
 // collapse unitigs and bubbles (requires no-overlap graph, output by deoverlap)
 AppConfig main_collapse(int argc, char** argv);
 void help_collapse(std::ostream& out, char** argv, bool advanced=false);
+void add_collapse_options(HelpPrinter& hp, bool advanced);
 
 // extract reads from low-confidence intervals
 AppConfig main_msreads(int argc, char** argv);
 void help_msreads(std::ostream& out, char** argv, bool advanced=false);
+void add_msreads_options(HelpPrinter& hp, bool advanced);
+
+// co-assemble each msreads region with hifiasm
+AppConfig main_coasm(int argc, char** argv);
+void help_coasm(std::ostream& out, char** argv);
+void add_coasm_options(HelpPrinter& hp, bool advanced);
 
 // patch msreads regions with local co-assemblies
 AppConfig main_msfix(int argc, char** argv);
 void help_msfix(std::ostream& out, char** argv, bool advanced=false);
+void add_msfix_options(HelpPrinter& hp, bool advanced);
 
 // fill sample contig gaps from cross-sample paths
 AppConfig main_gapfill(int argc, char** argv);
 void help_gapfill(std::ostream& out, char** argv, bool advanced=false);
+void add_gapfill_options(HelpPrinter& hp, bool advanced);
+
+// check the children's new alleles in the trio's assemblies and reads
+AppConfig main_denovo(int argc, char** argv);
+void help_denovo(std::ostream& out, char** argv, bool advanced=false);
+void add_denovo_options(HelpPrinter& hp, bool advanced);
 
 // convert GFA/PAF to map format
 AppConfig main_file2map(int argc, char** argv);

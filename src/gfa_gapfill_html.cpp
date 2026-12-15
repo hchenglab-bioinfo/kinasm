@@ -7,10 +7,8 @@
 #include <iomanip>
 #include <sstream>
 
-namespace {
-
 // A JSON string literal with quotes and control characters escaped
-std::string json_string(const std::string& value) {
+std::string gapfill_html::json_string(const std::string& value) {
     std::string out;
     out.reserve(value.size() + 2);
     out.push_back('"');
@@ -37,6 +35,8 @@ std::string json_string(const std::string& value) {
     out.push_back('"');
     return out;
 }
+
+namespace {
 
 // Page styles and layout; the script fills it from N (contigs) and E (joins)
 constexpr const char* PAGE_HEAD = R"HTML(<!doctype html>

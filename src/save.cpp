@@ -11,17 +11,11 @@ SAVE::SAVE(const std::string& outFileName, uint32_t threads)
     : outputFileName_(outFileName == "-" ? std::string() : outFileName) {
     if (outputFileName_.ends_with(".gz")) {
         bgzfO_ = bgzf_open(outputFileName_.c_str(), "w");
-        if (!bgzfO_) {
-            error_stream() << outputFileName_ << ": No such file or directory\n";
-            std::exit(1);
-        }
+        if (!bgzfO_) exit_file_error(outputFileName_);
         if (threads > 1) bgzf_mt(bgzfO_, std::min<uint32_t>(threads, HTS_MAX_THREADS), 0);
     } else if (!outputFileName_.empty()) {
         fpO.open(outputFileName_, std::ios::out);
-        if (!fpO) {
-            error_stream() << outputFileName_ << ": No such file or directory\n";
-            std::exit(1);
-        }
+        if (!fpO) exit_file_error(outputFileName_);
     }
 
     buffer_.reserve(cache_size_);
@@ -41,10 +35,7 @@ SAVE::~SAVE() {
     } else {
         failed = !output_stream().flush();
     }
-    if (failed) {
-        error_stream() << (outputFileName_.empty() ? "stdout" : outputFileName_) << ": write error\n";
-        std::exit(1);
-    }
+    if (failed) exit_error((outputFileName_.empty() ? "stdout" : outputFileName_) + ": write error", Exit::io);
 }
 
 /*------------------------------------------------------------*/
@@ -59,10 +50,7 @@ void SAVE::write_(std::string_view txt) {
     } else {
         failed = !output_stream().write(txt.data(), static_cast<std::streamsize>(txt.size()));
     }
-    if (failed) {
-        error_stream() << (outputFileName_.empty() ? "stdout" : outputFileName_) << ": write error\n";
-        std::exit(1);
-    }
+    if (failed) exit_error((outputFileName_.empty() ? "stdout" : outputFileName_) + ": write error", Exit::io);
 }
 
 void SAVE::flush() {

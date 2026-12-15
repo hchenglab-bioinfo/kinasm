@@ -120,10 +120,7 @@ std::string GfaSeq::extract_open_walk_(const OpenWalkRequest& req) const {
 
 void GfaSeq::extract_from_file(const std::string& path_file, std::vector<std::string>& paths, std::vector<std::string>& seqs) {
     std::ifstream fin(path_file);
-    if (!fin) {
-        error_stream() << path_file << ": No such file or directory\n";
-        std::exit(1);
-    }
+    if (!fin) exit_file_error(path_file);
 
     paths.reserve(1024);
     seqs.reserve(1024);
@@ -148,14 +145,11 @@ void GfaSeq::extract_from_file(const std::string& path_file, std::vector<std::st
 
         paths.push_back(std::move(line));
     }
-    return;
+    if (fin.bad()) exit_file_error(path_file);
 }
 
 void GfaSeq::save_to_file(const std::string& out_file, const std::vector<std::string>& paths, const std::vector<std::string>& seqs) {
-    if (paths.size() != seqs.size()) {
-        error_stream() << "Numbers of paths and sequences differ (" << paths.size() << " != " << seqs.size() << ")\n";
-        std::exit(1);
-    }
+    if (paths.size() != seqs.size()) exit_error("Numbers of paths and sequences differ (" + std::to_string(paths.size()) + " != " + std::to_string(seqs.size()) + ")", Exit::internal);
 
     SAVE saver(out_file);
 

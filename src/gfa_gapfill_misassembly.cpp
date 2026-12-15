@@ -601,7 +601,7 @@ std::vector<GfaGapfill::MisassemblyContig> GfaGapfillMisassembly::split_confirme
     for (const GfaPath& path : graph_.paths_) {
         std::string sample;
         uint8_t hap = 0;
-        if (!GfaGapfill::parse_path_name_(path.name, sample, hap)) continue;
+        if (!parse_haplotype_name(path.name, sample, hap)) continue;
         for (Vertex vertex : path.vertices) {
             if (vertex.node() < path_nodes.size()) path_nodes[vertex.node()] = true;
         }

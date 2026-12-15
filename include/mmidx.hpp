@@ -47,9 +47,7 @@ public:
     void sort_seeds_by_qry(std::vector<MM128>& seeds) const;
 
     // K-mer query
-    span_pos query(std::string_view kmer) const;
     span_pos lookup_hash(__uint128_t key) const;
-    __uint128_t canonical_key(std::string_view s) const;
 
     // count k-mer depth from reads
     void count_depth(const std::vector<std::string>& reads);

@@ -235,7 +235,7 @@ size_t GfaGapfill::build_sample_fills_(
         Candidate& candidate = candidates[selected[i]];
         const Fragment& left = fragments_[candidate.left];
         const Fragment& bridge = fragments_[candidate.bridge];
-        const bool copied = (left.trio_parent && full_phase_.count(bridge.sample)) || part_phase_.count(left.sample);
+        const bool copied = (left.trio_parent && children_.count(bridge.sample)) || part_phase_.count(left.sample);
         uint32_t taken_from = candidate.bridge;
         std::vector<Vertex> vertices;
         if (copied) vertices.assign(bridge.vertices.begin() + candidate.left_boundary.bridge_pos, bridge.vertices.begin() + candidate.right_boundary.bridge_pos + 1);
@@ -277,7 +277,7 @@ std::vector<Vertex> GfaGapfill::walk_trio_fill_(const Candidate& candidate, uint
     if (source == sink) return {source};
 
     // ------------------------------------------------ The parent's unitig across the gap: its contig is more like the target than the parent's other contigs on both sides ------------------------------------------------
-    const std::string& parent_sample = params_.trio[left.trio_parent - 1];
+    const std::string& parent_sample = params_.family.parent(left.trio_parent - 1);
     const auto find_closest_parent_contig = [&](const Fragment& target, uint32_t pos, bool before) {
         std::vector<std::pair<uint32_t, uint32_t>> contigs;
         uint64_t window = before ? target.path_bp[pos] : target.length - target.path_bp[pos + 1];

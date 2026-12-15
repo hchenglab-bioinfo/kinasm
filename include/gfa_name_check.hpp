@@ -1,6 +1,7 @@
 #pragma once
 
 #include <string>
+#include <string_view>
 #include <vector>
 #include <unordered_map>
 #include <sstream>
@@ -19,6 +20,29 @@ inline std::string normalize_name(std::string name) {
         if (c == ':' || c == ';' || c == ',' || c == '-' || c == '+') c = '_';
     }
     return name;
+}
+
+inline bool is_gfa_space(char c) { return c == ' ' || (c >= '\t' && c <= '\r'); }
+
+struct SFields { std::string_view name, seq, tags; };
+
+inline std::string_view read_s_field(std::string_view line, size_t& pos, size_t limit = std::string_view::npos) {
+    int tabs = 0;
+    while (pos < line.size() && is_gfa_space(line[pos])) tabs += line[pos++] == '\t';
+    const size_t begin = pos;
+    while (tabs < 2 && pos < line.size() && pos - begin < limit && !is_gfa_space(line[pos])) ++pos;
+    return line.substr(begin, pos - begin);
+}
+
+inline std::string_view read_s_name(std::string_view line) {
+    size_t pos = 1;
+    return read_s_field(line, pos);
+}
+
+inline SFields read_s_fields(std::string_view line) {
+    size_t pos = 1;
+    const std::string_view name = read_s_field(line, pos), seq = read_s_field(line, pos);
+    return {name, seq, line.substr(pos)};
 }
 
 struct RenameStats {
@@ -71,12 +95,12 @@ public:
 
         // A raw name seen before in this file was renamed then, or kept as the name of a node from this file
         const auto used = global_used_names.find(base);
-        if (raw_to_norm_.contains(raw_name) ||
-            (base == raw_name && used != global_used_names.end() && used->second >= first_node_ && !renamed_[used->second - first_node_])) {
-            std::string msg = "Duplicate node name '" + raw_name + "'";
-            if (!filename.empty()) msg += " in file '" + filename + "'";
-            error_stream() << msg << "\n";
-            std::exit(1);
+        const bool own = used != global_used_names.end() && used->second >= first_node_;
+        const auto in_file = [&] { return filename.empty() ? std::string() : " in file '" + filename + "'"; };
+        if (raw_to_norm_.contains(raw_name) || (own && base == raw_name && !renamed_[used->second - first_node_])) exit_error("Duplicate node name '" + raw_name + "'" + in_file(), Exit::input);
+        if (own) {
+            const auto other = std::find_if(raw_to_norm_.begin(), raw_to_norm_.end(), [&](const auto& item) { return item.second == base; });
+            exit_error("Node names '" + (other == raw_to_norm_.end() ? base : other->first) + "' and '" + raw_name + "'" + in_file() + " both become '" + base + "'; rename one of them", Exit::input);
         }
 
         std::string final_name = base;
@@ -100,20 +124,12 @@ public:
         if (line.empty()) return line;
 
         const char type = line[0];
-        std::stringstream ss(line);
-
         if (type == 'S') {
-            char c;
-            std::string name, seq, rest;
-            ss >> c >> name >> seq;
-            std::getline(ss, rest);
-
-            name = remap_node_name_(name);
-
-            std::ostringstream out;
-            out << c << '\t' << name << '\t' << seq << rest;
-            return out.str();
+            const std::string_view name = read_s_name(line);
+            const size_t begin = name.data() - line.data();
+            return line.substr(0, begin) + remap_node_name_(std::string(name)) + line.substr(begin + name.size());
         }
+        std::stringstream ss(line);
 
         if (type == 'L') {
             char c, v_ori, w_ori;

@@ -14,7 +14,6 @@
 #include <cstdint>
 #include <deque>
 #include <limits>
-#include <stdexcept>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -106,12 +105,6 @@ struct Sketch {
 class MinimizerBuilder {
 public:
     explicit MinimizerBuilder(Options opt = {}) : opt_(opt) {
-        if (opt_.k == 0 || opt_.k > 32) {
-            throw std::invalid_argument("k must be in [1,32]");
-        }
-        if (opt_.w == 0) {
-            throw std::invalid_argument("w must be >= 1");
-        }
         mask_ = (opt_.k == 32) ? ~uint64_t(0) : ((uint64_t(1) << (2 * opt_.k)) - 1);
     }
 

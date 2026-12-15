@@ -1,6 +1,7 @@
 #pragma once
 
 #include "gfa_collapser.hpp"
+#include "resume.hpp"
 
 #include <array>
 #include <cstdint>
@@ -24,9 +25,10 @@ public:
     void load_haplotypes(
         const std::vector<std::string>& hap1_files,
         const std::vector<std::string>& hap2_files,
-        const std::vector<std::string>& sample_names,
-        bool map_original_names = false
+        const std::vector<std::string>& sample_names
     );
+
+    std::unordered_set<std::string> list_vcf_chroms(const std::string& ctg1, const std::string& ctg2, const std::string& sample);
 
     void merge_haplotypes(
         const std::vector<std::string>& vcf_files,
@@ -36,12 +38,7 @@ public:
         bool anchor_only
     );
 
-    std::vector<std::string> build_ctg_graph(const CollapseOpts& options) const;
-
-    // A collapse step writes into <prefix>.tmp/ and moves its files out when it ends; --resume reuses the finished steps
-    static std::string start_step(const std::string& prefix);
-    static void finish_step(const std::string& prefix);
-    static bool step_done(const std::string& prefix, const std::string& previous_file);
+    std::vector<std::string> build_ctg_graph(const CollapseOpts& options, const resume::Stages& stages) const;
 
     void rebuild_component_paths();
 
@@ -92,6 +89,7 @@ private:
     struct Backbone {
         std::string name;
         NodeId sid;
+        std::string contig;
     };
 
     struct ReadOccurrence {

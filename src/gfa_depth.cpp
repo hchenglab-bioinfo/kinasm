@@ -150,10 +150,7 @@ bool GfaDepth::count_from_kmer(
 ) {
     stage_stream() << "Computing node depth from read k-mers ..." << "\n";
 
-    if (GIndex.size() == 0) {
-        error_stream() << "k-mer index is empty. Please check the input GFA file for correctness.\n";
-        std::exit(1);
-    }
+    if (GIndex.size() == 0) exit_error("k-mer index is empty. Please check the input GFA file for correctness.", Exit::input);
 
     // 1) Build segment offsets
     std::vector<uint64_t> seg_offsets;

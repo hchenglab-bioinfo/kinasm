@@ -1,4 +1,5 @@
 #include "gfa_parser_AUX.hpp"
+#include "sys.hpp"
 
 #include <sstream>
 
@@ -11,13 +12,16 @@ const uint8_t* GfaAuxParser::skip_tag_data_(const uint8_t* type_ptr, const uint8
         case 'A': return cur + 1;
         case 'i':
         case 'f': return cur + 4;
-        case 'Z': while (cur < end && *cur) ++cur; return cur < end ? cur + 1 : nullptr;
+        case 'Z':
+        case 'B':
+        case 'H':
+        case 'J': while (cur < end && *cur) ++cur; return cur < end ? cur + 1 : nullptr;
         default:  return nullptr;
     }
 }
 
-// Pack the tab-separated tags of a line; types other than A, i and f are kept as strings (Z)
-std::vector<uint8_t> GfaAuxParser::parse_aux_string(std::string_view text) {
+// The packed tags, up to the first i or f tag whose value is not one number, which goes to bad
+std::vector<uint8_t> GfaAuxParser::parse_aux_string(std::string_view text, std::string_view& bad) {
     std::vector<uint8_t> out;
     auto push4 = [&](const auto v) { const uint8_t* p = reinterpret_cast<const uint8_t*>(&v); out.insert(out.end(), p, p + 4); };
     size_t beg = !text.empty() && text[0] == '\t' ? 1 : 0;
@@ -32,14 +36,16 @@ std::vector<uint8_t> GfaAuxParser::parse_aux_string(std::string_view text) {
         const std::string_view value = token.substr(5);
         out.push_back(static_cast<uint8_t>(token[0]));
         out.push_back(static_cast<uint8_t>(token[1]));
-        out.push_back(static_cast<uint8_t>(type == 'A' || type == 'i' || type == 'f' ? type : 'Z'));
+        out.push_back(static_cast<uint8_t>(type == 'A' || type == 'i' || type == 'f' || type == 'B' || type == 'H' || type == 'J' ? type : 'Z'));
 
         if (type == 'A') {
             out.push_back(value.empty() ? 0 : static_cast<uint8_t>(value[0]));
-        } else if (type == 'i') {
-            push4(static_cast<int32_t>(std::stol(std::string(value))));
-        } else if (type == 'f') {
-            push4(std::stof(std::string(value)));
+        } else if (int32_t number = 0; type == 'i') {
+            if (!parse_number(value, number)) { bad = token; return out; }
+            push4(number);
+        } else if (float real = 0; type == 'f') {
+            if (!parse_number(value, real)) { bad = token; return out; }
+            push4(real);
         } else {
             out.insert(out.end(), value.begin(), value.end());
             out.push_back(0);
@@ -92,7 +98,7 @@ std::string GfaAuxParser::write_aux_as_text(const std::vector<uint8_t>& aux_data
             if (value + 4 <= end) oss << read_le_i32(value);
         } else if (type == 'f') {
             if (value + 4 <= end) oss << read_le_f32_(value);
-        } else if (type == 'Z') {
+        } else {
             const uint8_t* stop = value;
             while (stop < end && *stop) ++stop;
             oss.write(reinterpret_cast<const char*>(value), stop - value);

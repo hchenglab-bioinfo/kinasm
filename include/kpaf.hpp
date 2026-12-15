@@ -5,6 +5,8 @@
 #include <ostream>
 
 #include "GZ_chunk_reader.hpp"
+#include "logger.hpp"
+#include "sys.hpp"
 
 namespace paf {
 
@@ -26,15 +28,6 @@ struct Record {
     // Example: "cg:Z:10=1X5=\tNM:i:1\ttp:A:P"
     std::string opt;
 };
-
-static inline uint32_t parse_u32(std::string_view sv) {
-    uint32_t v = 0;
-    for (char c : sv) {
-        if (c < '0' || c > '9') break;
-        v = v * 10u + uint32_t(c - '0');
-    }
-    return v;
-}
 
 static inline bool split_12_fields(std::string_view v, std::string_view f[12], size_t& pos_after_12) {
     size_t pos = 0;
@@ -127,7 +120,7 @@ public:
         while (in_.readLine(line)) {
             if (!line.empty() && line.back() == '\r') line.pop_back();
             if (line.empty() || line[0] == '#') continue;
-            return parse_line_(line, r);
+            if (parse_line_(line, r)) return true;
         }
         return false;
     }
@@ -140,24 +133,18 @@ private:
         std::string_view f[12];
         size_t pos = 0;
 
-        if (!split_12_fields(v, f, pos)) {
-            throw std::runtime_error(
-                "PAF parse error: " + s + " (mandatory columns < 12)"
-            );
-        }
+        if (!split_12_fields(v, f, pos)) exit_error("PAF parse error: " + s + " (mandatory columns < 12)", Exit::input);
 
+        const int numbers[] = {1, 2, 3, 6, 7, 8, 9, 10, 11};
+        uint32_t* fields[] = {&r.qlen, &r.qstart, &r.qend, &r.tlen, &r.tstart, &r.tend, &r.nmatch, &r.alen, &r.mapq};
+        for (int k = 0; k < 9; ++k) {
+            if (!parse_number(f[numbers[k]], *fields[k])) exit_error("PAF parse error: " + s + " (column " + std::to_string(numbers[k] + 1) + " is not a number)", Exit::input);
+        }
+        if (f[4] == "*" && f[5] == "*") return false;
+        if (f[4] != "+" && f[4] != "-") exit_error("PAF parse error: " + s + " (strand is not + or -)", Exit::input);
         r.qname  = std::string(f[0]);
-        r.qlen   = parse_u32(f[1]);
-        r.qstart = parse_u32(f[2]);
-        r.qend   = parse_u32(f[3]);
-        r.strand = f[4].empty() ? '+' : f[4][0];
+        r.strand = f[4][0];
         r.tname  = std::string(f[5]);
-        r.tlen   = parse_u32(f[6]);
-        r.tstart = parse_u32(f[7]);
-        r.tend   = parse_u32(f[8]);
-        r.nmatch = parse_u32(f[9]);
-        r.alen   = parse_u32(f[10]);
-        r.mapq   = parse_u32(f[11]);
 
         if (pos < v.size()) {
             // pos points to beginning of optional fields

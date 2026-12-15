@@ -23,6 +23,9 @@ struct GfaTagNote {
 
 // GFA header lines: version, program, command line, then a comment for each tag the file uses
 std::string gfa_header(const std::string& command_line, std::initializer_list<GfaTagNote> tags);
+std::string infer_graph_sample(const std::string& path);
+bool parse_haplotype_name(const std::string& name, std::string& sample, uint8_t& hap);
+std::string gfa_sample_name_from_p_path(const std::string& name);
 
 /* ================================================================================================================
  *                                              GFA GRAPH START
@@ -38,6 +41,7 @@ public:
     );
     void save_to_disk(const std::string& filename, bool write_paths, bool write_align, bool write_seq, const std::string& command_line = "") const;
     void set_forbid_overlap(bool forbid) { forbid_overlap_ = forbid; }
+    void set_need_sequence(bool need)    { need_sequence_ = need; }
     void set_threads(uint32_t threads)   { threads_ = threads; }
     uint32_t threads() const             { return threads_; }
 
@@ -114,6 +118,8 @@ protected:
 
     uint32_t SN_id_or_add_(const std::string& name);
     std::string sample_ids_to_csv_(const std::vector<uint32_t>& ids) const;
+    size_t register_node_names_(const std::vector<std::string>& filenames, const std::vector<std::string>& sample_names, const std::vector<uint32_t>& duplicate_groups, bool namespace_all,
+                                std::vector<gfa_name_check::FileRenamePlan>& plans, std::vector<std::string>& file_samples);
 
     // ======== Graph data ========
     std::vector<GfaNode> nodes_;
@@ -140,13 +146,13 @@ private:
     struct LineBatch;
     struct NodeRecord;
     struct LinkRecord;
-    struct MissingNode;
-    using ParsedLine = std::variant<std::monostate, NodeRecord, LinkRecord, GfaPath, GfaAlignment, MissingNode>;
+    struct LineError;
+    using ParsedLine = std::variant<std::monostate, NodeRecord, LinkRecord, GfaPath, GfaAlignment, LineError>;
 
     bool input_node_names_need_namespace_(const std::vector<std::string>& filenames, const std::vector<uint32_t>& duplicate_groups) const;
     void load_gfa_file_(const std::string& filename, const gfa_name_check::FileRenamePlan& plan, const std::string& sample_name, bool read_links);
     std::vector<ParsedLine> parse_batch_(const LineBatch& batch, const gfa_name_check::FileRenamePlan& plan) const;
-    ParsedLine parse_s_line_(std::string_view line) const;
+    ParsedLine parse_s_line_(std::string_view line, uint64_t line_no) const;
     ParsedLine parse_l_line_(std::string_view line, uint64_t line_no) const;
     ParsedLine parse_p_line_(std::string_view line, uint64_t line_no) const;
     ParsedLine parse_a_line_(std::string_view line, uint64_t line_no) const;
@@ -165,6 +171,7 @@ private:
     void print_graph_stats_() const;
 
     bool forbid_overlap_{false};
+    bool need_sequence_{false};
     bool has_overlap_{false};
     std::vector<uint32_t> arc_offsets_;      // arcs_[arc_offsets_[v], arc_offsets_[v + 1]) leave vertex v
     std::vector<uint32_t> node_components_;  // node -> component

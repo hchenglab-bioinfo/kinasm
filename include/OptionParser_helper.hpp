@@ -4,13 +4,14 @@
 #include "gfa_name_check.hpp"
 
 #include <algorithm>
-#include <cerrno>
 #include <cctype>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <iomanip>
+#include <initializer_list>
 #include <iostream>
+#include <iterator>
 #include <limits>
 #include <sstream>
 #include <string>
@@ -52,10 +53,7 @@ static inline T parse_number_arg_(const char* arg, const char* opt_name, const c
     size_t used = 0;
     T value{};
     try { value = convert(s, &used); } catch (...) { used = 0; }
-    if (s.empty() || used != s.size()) {
-        error_stream() << "invalid " << opt_name << ", expected " << expected << ", got: " << s << "\n";
-        std::exit(1);
-    }
+    if (s.empty() || used != s.size()) exit_error("invalid " + std::string(opt_name) + ", expected " + expected + ", got: " + s, Exit::usage);
     return value;
 }
 
@@ -67,69 +65,91 @@ static inline double parse_double_arg_(const char* arg, const char* opt_name) {
     return parse_number_arg_<double>(arg, opt_name, "number", [](const std::string& s, size_t* used) { return std::stod(s, used); });
 }
 
+static inline double parse_finite_arg_(const char* arg, const char* opt_name) {
+    const double value = parse_double_arg_(arg, opt_name);
+    if (!std::isfinite(value)) exit_error("invalid " + std::string(opt_name) + ", expected a finite number, got: " + trim_copy_(arg), Exit::usage);
+    return value;
+}
+
+static inline double parse_fraction_arg_(const char* arg, const char* opt_name) {
+    const double value = parse_double_arg_(arg, opt_name);
+    if (!(value >= 0 && value <= 1)) exit_error("invalid " + std::string(opt_name) + ", expected a number in [0,1], got: " + trim_copy_(arg), Exit::usage);
+    return value;
+}
+
+static inline std::string parse_file_arg_(const char* arg, const char* opt_name) {
+    if (*arg == '\0') exit_error(std::string(opt_name) + " needs a file name, got an empty one", Exit::usage);
+    return arg;
+}
+
 static inline uint64_t parse_size_arg_(const char* arg, const char* opt_name) {
-    std::string s(arg ? arg : "");
-    auto die = [&]() {
-        error_stream() << "invalid " << opt_name << ", expected non-negative number with optional unit " << "(k/kb/m/mb/g/gb), got: " << s << "\n";
-        std::exit(1);
-    };
+    const std::string s = trim_copy_(arg ? arg : "");
+    const char* syntax = "a non-negative integer with optional unit (k/kb/m/mb/g/gb)";
+    auto die = [&](const char* expected) { exit_error("invalid " + std::string(opt_name) + ", expected " + expected + ", got: " + s, Exit::usage); };
+    auto too_large = [&]() { exit_error(std::string(opt_name) + " is too large: " + s + " (max " + std::to_string(UINT64_MAX) + ")", Exit::usage); };
+    const auto digit = [](char c) { return std::isdigit(static_cast<unsigned char>(c)) != 0; };
 
-    s = trim_copy_(s);
-    if (s.empty()) die();
-
-    errno = 0;
-    char* end = nullptr;
-    const long double value = std::strtold(s.c_str(), &end);
-    if (end == s.c_str() || errno == ERANGE || !std::isfinite(value) || value < 0) die();
-
-    while (*end && std::isspace(static_cast<unsigned char>(*end))) ++end;
-    const std::string unit = lower_copy_(trim_copy_(std::string(end)));
-
-    long double multiplier = 1.0L;
-    if (unit.empty() || unit == "b") {
-        multiplier = 1.0L;
-    } else if (unit == "k" || unit == "kb") {
-        multiplier = 1000.0L;
-    } else if (unit == "m" || unit == "mb") {
-        multiplier = 1000000.0L;
-    } else if (unit == "g" || unit == "gb") {
-        multiplier = 1000000000.0L;
-    } else {
-        die();
+    const char* p = s.c_str();
+    const bool negative = *p == '-';
+    if (*p == '+' || *p == '-') ++p;
+    std::string digits;
+    int64_t shift = 0;
+    for (; digit(*p); ++p) digits += *p;
+    if (*p == '.') for (++p; digit(*p); ++p) digits += *p, --shift;
+    if (digits.empty()) die(syntax);
+    if ((*p == 'e' || *p == 'E') && (digit(p[1]) || ((p[1] == '+' || p[1] == '-') && digit(p[2])))) {
+        const bool minus = *++p == '-';
+        if (*p == '+' || *p == '-') ++p;
+        int64_t exp = 0;
+        for (; digit(*p); ++p) exp = std::min<int64_t>(exp * 10 + (*p - '0'), INT32_MAX);
+        shift += minus ? -exp : exp;
     }
+    while (std::isspace(static_cast<unsigned char>(*p))) ++p;
+    const std::string unit = lower_copy_(p);
+    if (unit == "k" || unit == "kb") shift += 3;
+    else if (unit == "m" || unit == "mb") shift += 6;
+    else if (unit == "g" || unit == "gb") shift += 9;
+    else if (!unit.empty() && unit != "b") die(syntax);
 
-    const long double scaled = value * multiplier;
-    const long double rounded = std::floor(scaled + 0.5L);
-    if (!std::isfinite(scaled) ||
-        rounded > static_cast<long double>(std::numeric_limits<uint64_t>::max()) ||
-        std::fabs(scaled - rounded) > 1e-6L) {
-        die();
+    digits.erase(0, digits.find_first_not_of('0'));
+    if (digits.empty()) return 0;
+    if (negative) die(syntax);
+    if (shift < 0) {
+        if (static_cast<uint64_t>(-shift) >= digits.size() || digits.find_first_not_of('0', digits.size() + shift) != std::string::npos)
+            die("a non-negative integer after unit scaling");
+        digits.resize(digits.size() + shift);
+        shift = 0;
     }
-
-    return static_cast<uint64_t>(rounded);
+    uint64_t value = 0;
+    for (char c : digits) {
+        if (value > (UINT64_MAX - (c - '0')) / 10) too_large();
+        value = value * 10 + (c - '0');
+    }
+    for (; shift > 0; --shift) {
+        if (value > UINT64_MAX / 10) too_large();
+        value *= 10;
+    }
+    return value;
 }
 
-static inline uint64_t parse_size_arg_u64_(const char* arg, int argc, char** argv, int& optind, const char* opt_name) {
-    const std::string s = join_size_arg_(arg, argc, argv, optind);
-    return parse_size_arg_(s.c_str(), opt_name);
+template <typename T>
+static inline T parse_bounded_size_(const char* arg, const std::string& opt_name, uint64_t min = 0, uint64_t max = std::numeric_limits<T>::max()) {
+    const uint64_t value = parse_size_arg_(arg, opt_name.c_str());
+    if (value < min) exit_error(opt_name + " is too small: " + std::to_string(value) + " (min " + std::to_string(min) + ")", Exit::usage);
+    if (value > max) exit_error(opt_name + " is too large: " + std::to_string(value) + " (max " + std::to_string(max) + ")", Exit::usage);
+    return static_cast<T>(value);
 }
 
-static inline uint32_t parse_size_arg_u32_(const char* arg, int argc, char** argv, int& optind, const char* opt_name) {
-    const uint64_t value = parse_size_arg_u64_(arg, argc, argv, optind, opt_name);
-    if (value > std::numeric_limits<uint32_t>::max()) {
-        error_stream() << opt_name << " is too large: " << value << " (max " << std::numeric_limits<uint32_t>::max() << ")\n";
-        std::exit(1);
-    }
-    return static_cast<uint32_t>(value);
+static inline uint64_t parse_size_arg_u64_(const char* arg, int argc, char** argv, int& optind, const char* opt_name, uint64_t min = 0, uint64_t max = UINT64_MAX) {
+    return parse_bounded_size_<uint64_t>(join_size_arg_(arg, argc, argv, optind).c_str(), opt_name, min, max);
+}
+
+static inline uint32_t parse_size_arg_u32_(const char* arg, int argc, char** argv, int& optind, const char* opt_name, uint64_t min = 0, uint64_t max = std::numeric_limits<uint32_t>::max()) {
+    return parse_bounded_size_<uint32_t>(join_size_arg_(arg, argc, argv, optind).c_str(), opt_name, min, max);
 }
 
 static inline uint16_t parse_size_arg_u16_(const char* arg, int argc, char** argv, int& optind, const char* opt_name) {
-    const uint64_t value = parse_size_arg_u64_(arg, argc, argv, optind, opt_name);
-    if (value > std::numeric_limits<uint16_t>::max()) {
-        error_stream() << opt_name << " is too large: " << value << " (max " << std::numeric_limits<uint16_t>::max() << ")\n";
-        std::exit(1);
-    }
-    return static_cast<uint16_t>(value);
+    return parse_bounded_size_<uint16_t>(join_size_arg_(arg, argc, argv, optind).c_str(), opt_name);
 }
 
 static inline std::vector<uint32_t> parse_size_list_u32_(const std::string& s, const char* opt_name) {
@@ -137,17 +157,8 @@ static inline std::vector<uint32_t> parse_size_list_u32_(const std::string& s, c
     std::stringstream ss(s);
     std::string tok;
 
-    while (std::getline(ss, tok, ',')) {
-        tok = trim_copy_(tok);
-        if (tok.empty()) continue;
-
-        const uint64_t value = parse_size_arg_(tok.c_str(), opt_name);
-        if (value > std::numeric_limits<uint32_t>::max()) {
-            error_stream() << opt_name << " is too large: " << value << " (max " << std::numeric_limits<uint32_t>::max() << ")\n";
-            std::exit(1);
-        }
-        out.push_back(static_cast<uint32_t>(value));
-    }
+    while (std::getline(ss, tok, ',')) out.push_back(parse_bounded_size_<uint32_t>(trim_copy_(tok).c_str(), opt_name));
+    if (s.empty() || s.back() == ',') out.push_back(parse_bounded_size_<uint32_t>("", opt_name));
 
     return out;
 }
@@ -155,14 +166,8 @@ static inline std::vector<uint32_t> parse_size_list_u32_(const std::string& s, c
 template <typename Opts>
 static inline void parse_repeat_mask_(const std::string& s, Opts& opt) {
     const std::vector<uint32_t> values = parse_size_list_u32_(s, "--repeat_mask");
-    if (values.size() != 3) {
-        error_stream() << "--repeat_mask expects MIN_LEN,MAX_PERIOD,MAX_MISMATCH, e.g. --repeat_mask 24,6,2\n";
-        std::exit(1);
-    }
-    if (values[1] > values[0]) {
-        error_stream() << "--repeat_mask MAX_PERIOD should be <= MIN_LEN\n";
-        std::exit(1);
-    }
+    if (values.size() != 3) exit_error("--repeat_mask expects MIN_LEN,MAX_PERIOD,MAX_MISMATCH, e.g. --repeat_mask 24,6,2", Exit::usage);
+    if (values[1] > values[0]) exit_error("--repeat_mask MAX_PERIOD should be <= MIN_LEN", Exit::usage);
     opt.repeat_mask_min_len = values[0];
     opt.repeat_mask_max_period = values[1];
     opt.repeat_mask_max_mismatch = values[2];
@@ -170,10 +175,7 @@ static inline void parse_repeat_mask_(const std::string& s, Opts& opt) {
 
 static inline void parse_abnormal_cut_(const std::string& s, CollapseOpts& opt) {
     const std::vector<uint32_t> values = parse_size_list_u32_(s, "--abnormal_cut");
-    if (values.size() != 2) {
-        error_stream() << "invalid --abnormal_cut, expected LEN,COUNT, got: " << s << "\n";
-        std::exit(1);
-    }
+    if (values.size() != 2) exit_error("invalid --abnormal_cut, expected LEN,COUNT, got: " + s, Exit::usage);
     opt.abnormal_cut_len = values[0];
     opt.abnormal_cut_count = values[1];
 }
@@ -225,10 +227,16 @@ static inline std::string join_ints_(const std::vector<int>& xs) {
     return out;
 }
 
+template <typename T, typename U>
+static inline void add_list_(std::vector<T>& list, const std::vector<U>& values, bool again) {
+    if (!again) list.clear();
+    list.insert(list.end(), values.begin(), values.end());
+}
+
 // The value of a list option and the following non-option arguments, joined by commas, so a list may use commas or spaces
 static inline std::string read_list_arg_(const char* arg, int argc, char** argv, int& optind) {
     std::string values = arg ? arg : "";
-    while (optind < argc && !is_flag_(argv[optind])) values += std::string(",") + argv[optind++];
+    for (; optind < argc && !is_flag_(argv[optind]); ++optind) values += (*argv[optind] && (values.ends_with(',') || argv[optind][0] == ',') ? "" : ",") + std::string(argv[optind]);
     return values;
 }
 
@@ -254,11 +262,26 @@ static inline std::vector<double> parse_double_list_(const std::string& s, const
     std::stringstream ss(s);
     std::string tok;
 
-    while (std::getline(ss, tok, ',')) {
-        if (!trim_copy_(tok).empty()) out.push_back(parse_double_arg_(tok.c_str(), opt_name));
-    }
+    while (std::getline(ss, tok, ',')) out.push_back(parse_double_arg_(tok.c_str(), opt_name));
+    if (s.empty() || s.back() == ',') out.push_back(parse_double_arg_("", opt_name));
 
     return out;
+}
+
+static inline void parse_reads_arg_(const std::string& s, const char* opt_name, std::initializer_list<uint32_t*> ints, double* vaf) {
+    std::string expected;
+    for (size_t i = 0; i < ints.size(); ++i) expected += i ? ",INT" : "INT";
+    if (vaf) expected += ",FLOAT";
+    const size_t n = ints.size() + (vaf != nullptr);
+    std::vector<std::string> values;
+    std::stringstream ss(s);
+    for (std::string tok; std::getline(ss, tok, ',');) values.push_back(trim_copy_(tok));
+    if (values.size() != n || s.back() == ',' || std::count(values.begin(), values.end(), "")) exit_error("invalid " + std::string(opt_name) + ", expected " + expected + ", got: " + s, Exit::usage);
+    for (size_t i = 0; i < n; ++i) {
+        const std::string field = std::string(opt_name) + " field " + std::to_string(i + 1);
+        if (i < ints.size()) *std::data(ints)[i] = parse_bounded_size_<uint32_t>(values[i].c_str(), field);
+        else *vaf = parse_fraction_arg_(values[i].c_str(), field.c_str());
+    }
 }
 
 static inline std::string join_doubles_(const std::vector<double>& xs) {
@@ -279,21 +302,32 @@ static inline std::string format_double_(double x) {
 // Help lines in three columns (option, type, description), each column its longest entry plus gap spaces; printed when it goes out of scope
 class HelpPrinter {
 public:
-    explicit HelpPrinter(std::ostream& out) : out_(out) {}
+    struct Row {
+        std::string opt, type, desc;
+        bool plain;
+    };
+
+    HelpPrinter() = default;
+    explicit HelpPrinter(std::ostream& out) : out_(&out) {}
 
     ~HelpPrinter() {
-        int opt_width = 0, type_width = 0;
+        if (!out_) return;
+        size_t opt_width = 0, type_width = 0;
         for (const Row& row : rows_) {
             if (row.plain) continue;
-            opt_width = std::max(opt_width, static_cast<int>(row.opt.size()));
-            type_width = std::max(type_width, static_cast<int>(row.type.size()));
+            opt_width = std::max(opt_width, row.opt.size());
+            type_width = std::max(type_width, row.type.size());
         }
-        opt_width += gap_;
-        if (type_width != 0) type_width += gap_;
+        opt_width += GAP;
+        if (type_width != 0) type_width += GAP;
         for (const Row& row : rows_) {
-            if (row.plain) out_ << row.opt << "\n";
-            else out_ << "  " << std::left << std::setw(opt_width) << row.opt << std::setw(type_width) << row.type << row.desc << "\n";
+            if (row.plain) *out_ << row.opt << "\n";
+            else *out_ << "  " << std::left << std::setw(static_cast<int>(opt_width)) << row.opt << std::setw(static_cast<int>(type_width)) << row.type << row.desc << "\n";
         }
+    }
+
+    const std::vector<Row>& rows() const {
+        return rows_;
     }
 
     void section(const std::string& title) {
@@ -313,12 +347,7 @@ public:
     }
 
 private:
-    struct Row {
-        std::string opt, type, desc;
-        bool plain;  // a section title or a blank line, printed as is
-    };
-
-    static constexpr int gap_ = 4;  // spaces after the longest option and after the longest type
-    std::ostream& out_;
+    static constexpr size_t GAP = 4;
+    std::ostream* out_ = nullptr;
     std::vector<Row> rows_;
 };

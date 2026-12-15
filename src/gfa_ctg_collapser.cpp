@@ -5,6 +5,7 @@
 #include "OptionParser_helper.hpp"
 #include "ThreadPool.hpp"
 #include "gfa_name_check.hpp"
+#include "input_check.hpp"
 #include "logger.hpp"
 #include "progress_tracker.hpp"
 #include "save.hpp"
@@ -256,8 +257,7 @@ bool GfaCtgCollapser::intervals_overlap_(uint32_t a_beg, uint32_t a_end, uint32_
 void GfaCtgCollapser::load_haplotypes(
     const std::vector<std::string>& hap1_files,
     const std::vector<std::string>& hap2_files,
-    const std::vector<std::string>& sample_names,
-    bool map_original_names
+    const std::vector<std::string>& sample_names
 ) {
     std::vector<std::string> files;
     std::vector<std::string> names;
@@ -282,7 +282,7 @@ void GfaCtgCollapser::load_haplotypes(
         duplicate_groups.push_back(static_cast<uint32_t>(i));
     }
 
-    track_original_names_ = map_original_names;
+    track_original_names_ = true;
     original_name_to_id_.clear();
     load_from_GFA(files, names, /*read_links=*/false, duplicate_groups);
     track_original_names_ = false;
@@ -326,15 +326,30 @@ void GfaCtgCollapser::namespace_segment_names_(const std::string& prefix) {
     }
 }
 
+std::unordered_set<std::string> GfaCtgCollapser::list_vcf_chroms(const std::string& ctg1, const std::string& ctg2, const std::string& sample) {
+    std::vector<gfa_name_check::FileRenamePlan> plans;
+    std::vector<std::string> file_samples;
+    track_original_names_ = true;
+    register_node_names_({ctg1, ctg2}, {sample + ".hap1", sample + ".hap2"}, {0, 0}, false, plans, file_samples);
+    for (const auto& [name, id] : name_to_id_map_) nodes_[id].name = name;
+    namespace_segment_names_(sample + ".");
+    std::unordered_set<std::string> chroms;
+    for (const auto& [name, id] : original_name_to_id_) chroms.insert(name);
+    for (const auto& [name, id] : name_to_id_map_) chroms.insert(name);
+    return chroms;
+}
+
 void GfaCtgCollapser::initialize_backbones_() {
     backbones_.clear();
     backbones_.reserve(nodes_.size());
+    std::vector<std::string> raw_names(nodes_.size());
+    for (const auto& [name, id] : original_name_to_id_) raw_names[id] = name;
 
     for (uint32_t sid = 0; sid < nodes_.size(); ++sid) {
         if (nodes_[sid].deleted || origins_[sid].hap == 0) continue;
         const SegmentOrigin& origin = origins_[sid];
         const std::string& sample = sample_names_[origin.sample];
-        backbones_.push_back({sample + "." + nodes_[sid].name, NodeId(sid)});
+        backbones_.push_back({sample + "." + nodes_[sid].name, NodeId(sid), raw_names[sid] == nodes_[sid].name ? "" : sample + "." + raw_names[sid]});
     }
 }
 
@@ -1064,6 +1079,7 @@ void GfaCtgCollapser::rebuild_backbone_paths_(const SegReplace::Expander& expand
         if (backbone.sid >= cuts_.size()) continue;
         GfaPath path;
         path.name = backbone.name;
+        path.contig = backbone.contig;
 
         const auto& cuts = cuts_[backbone.sid].v;
         for (size_t i = 1; i < cuts.size(); ++i) {
@@ -1483,21 +1499,14 @@ void GfaCtgCollapser::collect_read_placements_(
     uint64_t line_no = 0;
     while (reader.readLine(line)) {
         ++line_no;
-        if (line.compare(0, 2, "S\t") == 0) {  // the unitig length: LN, else the sequence
-            const size_t name_end = line.find('\t', 2), seq_end = std::min(line.find('\t', name_end + 1), line.size());
-            const size_t ln = line.find("\tLN:i:", seq_end);
-            utg_lengths[name_prefix + line.substr(2, name_end - 2)] = ln == std::string::npos ? seq_end - name_end - 1 : std::stoull(line.substr(ln + 6));
-        }
+        if (line.compare(0, 2, "S\t") == 0) utg_lengths[name_prefix + line.substr(2, line.find('\t', 2) - 2)] = input_check::parse_segment_length(line, utg_file);
         if (line.compare(0, 2, "A\t") != 0) continue;
         std::istringstream in(line);
         char type = 0, strand = '+';
         std::string unitig, read;
         ReadPlacement row;
         in >> type >> unitig >> row.node_beg >> strand >> read >> row.read_beg >> row.read_end;
-        if (!in) {
-            error_stream() << "Invalid read placement (A line) in " << utg_file << " at line " << line_no << "\n";
-            std::exit(1);
-        }
+        if (!in) exit_error("Invalid read placement (A line) in " + utg_file + " at line " + std::to_string(line_no), Exit::input);
         row.node = name_prefix + unitig;
         row.read = name_prefix + gfa_name_check::normalize_name(read);
         row.reverse = strand == '-';
@@ -1521,114 +1530,75 @@ void GfaCtgCollapser::save_read_map_(std::vector<ReadPlacement> rows, const std:
     }
 }
 
-constexpr const char* STEP_FILES[] = {".reads.map.gz", ".paf.gz", ".all.paf.gz", ".collapse.map.gz", ".bubbles.noseq.gfa.gz", ".collapse.noseq.gfa.gz", ".collapse.gfa.gz"};
+std::vector<std::string> GfaCtgCollapser::build_ctg_graph(const CollapseOpts& options, const resume::Stages& stages) const {
+    const std::vector<table_reader::Row>& rows = options.table.rows;
+    std::vector<std::string> outputs, output_names, merge_inputs, records;
 
-// <prefix>.tmp/<name>.*
-std::string GfaCtgCollapser::start_step(const std::string& prefix) {
-    std::filesystem::remove_all(prefix + ".tmp");
-    std::filesystem::create_directory(prefix + ".tmp");
-    return prefix + ".tmp/" + std::filesystem::path(prefix).filename().string();
-}
-
-// Move the files of a finished step out of <prefix>.tmp/
-void GfaCtgCollapser::finish_step(const std::string& prefix) {
-    const std::string tmp_prefix = prefix + ".tmp/" + std::filesystem::path(prefix).filename().string();
-    for (const char* file : STEP_FILES) {
-        if (std::filesystem::exists(tmp_prefix + file)) std::filesystem::rename(tmp_prefix + file, prefix + file);
-        else std::filesystem::remove(prefix + file);  // written by an older run, not by this one
+    // ------ Args of a per-sample stage: the stage args without the options only the rounds read and without the table args, then the sample ------
+    std::vector<std::string> sample_args;
+    bool round = false;
+    for (auto arg = stages.args().begin(); arg + 1 != stages.args().end(); ++arg) {
+        if (arg->starts_with('-')) round = std::count(options.round_only_options.begin(), options.round_only_options.end(), arg->substr(0, arg->find('='))) > 0;
+        if (!round) sample_args.push_back(*arg);
     }
-    std::filesystem::remove(prefix + ".tmp");
-}
-
-// A finished step: its .collapse.gfa.gz exists and is not older than the file of the step before it, so a step an older run left behind a redone one is redone too
-bool GfaCtgCollapser::step_done(const std::string& prefix, const std::string& previous_file) {
-    const std::string file = prefix + ".collapse.gfa.gz";
-    return std::filesystem::exists(file) && (previous_file.empty() || std::filesystem::last_write_time(file) >= std::filesystem::last_write_time(previous_file));
-}
-
-std::vector<std::string> GfaCtgCollapser::build_ctg_graph(const CollapseOpts& options) const {
-    const auto& utg_files = options.input.utgFiles;
-    const auto& hap1_files = options.input.ctg1Files;
-    const auto& hap2_files = options.input.ctg2Files;
-    const auto& sample_names = options.input.sampleNames;
-    const auto& vcf_files = options.input.vcfFiles;
-
-    std::vector<std::string> names = sample_names;
-    if (names.empty()) {
-        names.reserve(hap1_files.size());
-        for (const std::string& file : hap1_files) names.push_back(file_prefix_(file));
-    }
-
-    std::unordered_set<std::string> used_names;
-    std::vector<std::string> outputs;
-    std::vector<std::string> output_names;
-    outputs.reserve(hap1_files.size());
-    output_names.reserve(hap1_files.size());
+    if (rows.size() == 1) sample_args.push_back("one sample");
 
     // ------ Collapse the two haplotypes of each sample ------
-    for (size_t i = 0; i < hap1_files.size(); ++i) {
-        const std::string base_name = names[i].empty() ? "sample" + std::to_string(i + 1) : names[i];
-        std::string unique_name = base_name;
-        for (uint32_t suffix = 1; !used_names.insert(unique_name).second; ++suffix) {
-            unique_name = base_name + "_" + std::to_string(suffix);
-        }
-        if (unique_name != base_name) {
-            warning_stream() << "  ! Sample name " << base_name << " is used more than once; renamed to " << unique_name << "\n";
-        }
-
-        const std::string sample_prefix = options.prefix + "." + unique_name;
-        const std::vector<std::string> sample_vcf = vcf_files.empty() || vcf_files[i].empty()
-            ? std::vector<std::string>{}
-            : std::vector<std::string>{vcf_files[i]};
-        const std::string previous = outputs.empty() ? std::string() : outputs.back();
+    for (size_t i = 0; i < rows.size(); ++i) {
+        const table_reader::Row& row = rows[i];
+        const std::string sample_prefix = options.prefix + "." + row.sample;
+        const std::vector<std::string> sample_vcf = row.vcf.empty() ? std::vector<std::string>{} : std::vector<std::string>{row.vcf};
+        std::vector<std::string> args = sample_args, inputs{row.utg, row.ctg1, row.ctg2};
+        args.push_back("sample " + row.sample);
+        inputs.insert(inputs.end(), sample_vcf.begin(), sample_vcf.end());
+        merge_inputs.insert(merge_inputs.end(), inputs.begin(), inputs.end());
+        records.push_back(resume::Stages::find_record(sample_prefix));
         outputs.push_back(sample_prefix + ".collapse.gfa.gz");
-        output_names.push_back(unique_name);
+        output_names.push_back(row.sample);
 
-        stage_stream() << "Processing sample " << (i + 1) << '/' << hap1_files.size() << " (" << unique_name << ") ...\n";
-        if (options.resume && step_done(sample_prefix, previous)) {
-            log_stream() << "  - Reused from an earlier run (--resume): " << outputs.back() << "\n";
-            continue;
-        }
+        stage_stream() << "Processing sample " << (i + 1) << '/' << rows.size() << " (" << row.sample << ") ...\n";
+        const resume::Stage stage = stages.check(sample_prefix, inputs, args);
+        if (stage.reused) continue;
 
-        const std::string tmp_prefix = start_step(sample_prefix);
+        const std::vector<std::string> files{sample_prefix + ".reads.map.gz", sample_prefix + ".paf.gz", sample_prefix + ".all.paf.gz", sample_prefix + ".collapse.map.gz", outputs.back(), sample_prefix + ".collapse.noseq.gfa.gz"};
+        stages.start(stage, files);
         GfaCtgCollapser sample(*this);
-        sample.load_haplotypes({hap1_files[i]}, {hap2_files[i]}, {unique_name}, !sample_vcf.empty());
-        sample.namespace_segment_names_(unique_name + ".");  // <sample>.<name>: no two samples share a segment name
+        sample.load_haplotypes({row.ctg1}, {row.ctg2}, {row.sample});
+        sample.namespace_segment_names_(row.sample + ".");  // <sample>.<name>: no two samples share a segment name
 
         // Read placements use the final segment names so they chain with <sample>.collapse.map.
         std::vector<ReadPlacement> read_placements;
         std::unordered_map<std::string, uint64_t> utg_lengths;
-        sample.collect_read_placements_(utg_files[i], unique_name + ".", read_placements, utg_lengths);
-        std::unordered_map<std::string, std::vector<UtgBlock>> utg_blocks = sample.build_utg_blocks_(read_placements, utg_lengths, unique_name.size() + 1);
-        save_read_map_(std::move(read_placements), tmp_prefix + ".reads.map.gz", threads_);
+        sample.collect_read_placements_(row.utg, row.sample + ".", read_placements, utg_lengths);
+        std::unordered_map<std::string, std::vector<UtgBlock>> utg_blocks = sample.build_utg_blocks_(read_placements, utg_lengths, row.sample.size() + 1);
+        save_read_map_(std::move(read_placements), files[0], threads_);
 
         sample.merge_haplotypes(
-            sample_vcf, tmp_prefix, options.ctg_anchor_cov,
+            sample_vcf, sample_prefix, options.ctg_anchor_cov,
             options.ctg_short, options.anchor_only
         );
         for (GfaPath& path : sample.paths_) {
             const auto found = utg_blocks.find(path.name);
             if (found != utg_blocks.end()) path.utg_blocks = std::move(found->second);
         }
-        if (hap1_files.size() == 1) sample.drop_unmerged_contigs_();
-        sample.save_to_disk(tmp_prefix + ".collapse.gfa.gz", true, false, true, options.command_line);
-        sample.save_to_disk(tmp_prefix + ".collapse.noseq.gfa.gz", true, false, false, options.command_line);
-        finish_step(sample_prefix);
+        if (rows.size() == 1) sample.drop_unmerged_contigs_();
+        sample.save_to_disk(files[4], true, false, true, options.command_line);
+        sample.save_to_disk(files[5], true, false, false, options.command_line);
+        stages.finish(stage, files);
     }
     if (outputs.size() == 1) return outputs;
 
     // ------ Merge the samples ------
     const std::string merged_prefix = options.prefix + ".iter0";
+    merge_inputs.insert(merge_inputs.end(), records.begin(), records.end());
     stage_stream() << "Collapsing the samples into one graph ...\n";
-    if (options.resume && step_done(merged_prefix, outputs.back())) {
-        log_stream() << "  - Reused from an earlier run (--resume): " << merged_prefix << ".collapse.gfa.gz\n";
-    } else {
+    const resume::Stage merged = stages.check(merged_prefix, merge_inputs, stages.args());
+    if (!merged.reused) {
+        const std::vector<std::string> files{merged_prefix + ".paf.gz", merged_prefix + ".all.paf.gz", merged_prefix + ".collapse.map.gz", merged_prefix + ".collapse.gfa.gz", merged_prefix + ".collapse.noseq.gfa.gz"};
+        stages.start(merged, files);
         GfaCtgCollapser combined(*this);
-        combined.merge_samples_(
-            outputs, output_names, start_step(merged_prefix),
-            options.ctg_short, options.command_line
-        );
-        finish_step(merged_prefix);
+        combined.merge_samples_(outputs, output_names, merged_prefix, options.ctg_short, options.command_line);
+        stages.finish(merged, files);
     }
     return {merged_prefix + ".collapse.gfa.gz"};
 }
@@ -2030,10 +2000,7 @@ std::vector<GfaCtgCollapser::BubbleAlignment> GfaCtgCollapser::align_queries_(
     mm_idxopt_t index_options;
     mm_mapopt_t map_options;
     mm_set_opt(nullptr, &index_options, &map_options);
-    if (mm_set_opt(params_.mm2_preset.c_str(), &index_options, &map_options) < 0) {
-        error_stream() << "Invalid minimap2 preset: " << params_.mm2_preset << "\n";
-        std::exit(1);
-    }
+    if (mm_set_opt(params_.mm2_preset.c_str(), &index_options, &map_options) < 0) exit_error("Invalid minimap2 preset: " + params_.mm2_preset, Exit::usage);
     index_options.k = static_cast<short>(alignment_options_.chain.k);
     index_options.w = static_cast<short>(alignment_options_.chain.w);
     map_options.flag |= MM_F_CIGAR | MM_F_EQX;
@@ -2076,10 +2043,7 @@ std::vector<GfaCtgCollapser::BubbleAlignment> GfaCtgCollapser::align_queries_(
             index_options.w, index_options.k, hpc, index_options.bucket_bits,
             static_cast<int>(references.size()), ref_sequences.data(), ref_names.data()
         );
-        if (!index) {
-            error_stream() << "Failed to build the minimap2 index of the component paths\n";
-            std::exit(1);
-        }
+        if (!index) exit_error("Failed to build the minimap2 index of the component paths", Exit::internal);
         mm_mapopt_t round_options = map_options;
         mm_mapopt_update(&round_options, index);
 

@@ -21,7 +21,7 @@ inline uint32_t offset(pos_t p)  { return uint32_t((p>>1)&0x7fffffffU); }
 inline uint8_t  is_rev(pos_t p)  { return uint8_t(p & 1); }
 
 struct MiniRec { __uint128_t key; pos_t pos; };  // pos: [63:32] = seq_id, [31:1] = offset, [0] = direction
-/* used by query() */
+// used by lookup_hash()
 struct span_pos {
     const pos_t* b;
     const pos_t* e;

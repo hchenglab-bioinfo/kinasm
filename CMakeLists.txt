@@ -272,8 +272,13 @@ set_target_properties(hts_static PROPERTIES
 )
 add_dependencies(hts_static htslib_build)
 
+# edlib v1.2.7 -> edlib_static
+add_library(edlib_static STATIC "${EXTERNAL_DIR}/edlib/src/edlib.cpp")
+target_include_directories(edlib_static SYSTEM PUBLIC "${EXTERNAL_DIR}/edlib/include")
+
 # link
 target_link_libraries(kinasm PRIVATE
+  edlib_static
   minimap2_static
   wfa2cpp_static
   wfa2_static

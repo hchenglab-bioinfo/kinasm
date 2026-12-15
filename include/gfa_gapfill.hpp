@@ -11,6 +11,7 @@
 #include <deque>
 #include <map>
 #include <memory>
+#include <set>
 #include <span>
 #include <string>
 #include <unordered_map>
@@ -85,9 +86,9 @@ private:
 class GfaGapfill : public GfaGraph {
 public:
     struct VcfOutput {
-        std::string prefix;                                          // <prefix>.bubbles.vcf.gz, and <prefix>.mosaic.gfa.gz with --mosaic_freq
+        std::string vcf, mosaic;                                     // the VCF file, and the stem of the mosaic graphs ("" without --mosaic_freq)
         std::vector<GfaBubble::ReferencePath> reference_paths;       // contigs that give its positions
-        std::unordered_map<std::string, std::string> child_parents;  // with --trio: child haplotype -> its parent, for the denovo MT
+        std::unordered_map<std::string, std::string> child_parents;  // trio runs: child haplotype -> its parent, for the denovo MT
     };
 
     struct MisassemblyContig {
@@ -103,8 +104,18 @@ public:
     std::vector<MisassemblyContig> prepare_misassemblies();
     void prepare_haplotypes();
     void set_misassemblies(const std::vector<MisassemblyContig>& records, const std::unordered_set<std::string>& relocated);
-    std::vector<VcfOutput> save_samples(const std::string& prefix, const std::string& command_line);
+    std::vector<VcfOutput> save_samples(const std::string& command_line);
+    static void save_misassemblies(const std::string& file, const std::vector<MisassemblyContig>& records, const std::unordered_set<std::string>& relocated);
+    static void load_misassemblies(const std::string& file, std::vector<MisassemblyContig>& records, std::unordered_set<std::string>& relocated);
     void print_summary(size_t selected) const;
+
+    // ------ Output files ------
+    // The files of one haplotype of a sample or the primary; a graph is <stem>.gfa.gz and <stem>.noseq.gfa.gz; "" = not written
+    struct HapFiles { std::string graph, low_graph, vcf, mosaic; };
+    // Every file the fill stage writes, named once: the reports, then (sample or primary, hap) -> its files
+    struct OutputFiles { std::string tsv, relocations; std::map<std::pair<std::string, uint8_t>, HapFiles> haps; };
+    static OutputFiles name_outputs(const GapfillOpts& opts);
+    static std::vector<std::string> list_outputs(const GapfillOpts& opts);
 
 protected:
     friend class GfaGapfillBoundary;
@@ -296,7 +307,7 @@ protected:
     static constexpr uint64_t CHUNK_BP = 20'000'000;  // the longest piece of a contig mapped at once
 
     std::vector<uint8_t> bubble_nodes_;
-    std::unordered_set<std::string> full_phase_;  // samples phased along the whole genome (--full_phase), e.g. trio-binned
+    std::unordered_set<std::string> children_;  // the -i children, trio-binned
     std::unordered_set<std::string> part_phase_;  // samples phased within each contig (--part_phase): Hi-C or Pore-C, and co-assemblies phased the same way
     std::vector<uint8_t> source_parents_;  // source id -> trio parent of the haplotype: 1 father, 2 mother, 0 none
     std::unordered_map<std::string, uint32_t> source_ids_;  // source_ids_["HG002.hap1"] = 0; source_ids_["HG002.hap2"] = 1;
@@ -315,6 +326,7 @@ protected:
 
     // ================================================= Clear state =================================================
     void clear_state_();
+    void check_sample_names_(const std::set<std::pair<std::string, uint8_t>>& haplotypes) const;
 
     // ================================================= Contig preparation and graph layout =================================================
     void index_bubble_nodes_(const std::vector<GfaBubble::Bubble>& bubbles);
@@ -328,7 +340,6 @@ protected:
     void remove_duplicate_copies_(size_t first, size_t last, bool carrier, std::vector<ContigMove>& moves);
     void index_link_sources_();
     void assign_trio_parents_();
-    static bool parse_path_name_(const std::string& name, std::string& sample, uint8_t& hap);
     void rebuild_fragment_index_(Fragment& fragment) const;
     size_t lay_contigs_on_backbones_(std::vector<LayoutContig>& contigs);
     static void lay_contigs_by_shared_nodes_(std::vector<LayoutContig>& contigs);
@@ -403,7 +414,7 @@ protected:
 
     // ================================================= Sequence, chain, and output helpers =================================================
     void write_html_(const std::vector<Candidate>& candidates) const;
-    void save_haplotype_(uint8_t hap, const std::vector<const Chain*>& chains, const std::string& prefix, const std::string& command_line, OutputRole role, std::vector<GfaBubble::ReferencePath>* reference_paths = nullptr);
+    void save_haplotype_(uint8_t hap, const std::vector<const Chain*>& chains, const std::string& stem, const std::string& command_line, OutputRole role, std::vector<GfaBubble::ReferencePath>* reference_paths = nullptr);
     std::vector<const Chain*> join_scaffold_chains_(const std::vector<const Chain*>& chains, std::deque<Chain>& scaffolds) const;
 
     // ================================================= Sequence helpers =================================================

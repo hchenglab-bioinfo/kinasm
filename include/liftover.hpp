@@ -21,7 +21,6 @@ namespace liftover {
 
 // Helpers
 namespace detail {
-    bool parse_u32(std::string_view sv, uint32_t& out);
     bool split3_bed(std::string_view line, std::string_view& chrom, std::string_view& s0, std::string_view& s1, std::string_view& rest);
     std::string hit_label(const coordmap::CoordMap& M, const coordmap::Hit& h);
 } // namespace detail
@@ -120,11 +119,11 @@ struct SeqDB {
     std::unordered_map<std::string, std::string, SvHash, SvEq> seq;
     std::vector<std::string> names;
 
-    bool load(const std::string& path);
+    void load(const std::string& path);
 
     const std::string* get(std::string_view name) const;
 };
 
-void check_map(const coordmap::CoordMap& M, const LiftoverOpts& opt);
+void check_maps(const LiftoverOpts& opt);
 
 } // namespace liftover

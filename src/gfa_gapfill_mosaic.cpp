@@ -275,9 +275,9 @@ GfaGapfillMosaic::GfaGapfillMosaic(
     mosaic_sites_(mosaic_sites), flank_(flank)
 {}
 
-void GfaGapfillMosaic::save(const std::string& prefix, const std::string& command_line) const
+void GfaGapfillMosaic::save(const std::string& stem, const std::string& command_line) const
 {
-    stage_stream() << "Writing the graph around mosaic sites to " << prefix << ".mosaic.gfa.gz ...\n";
+    stage_stream() << "Writing the graph around mosaic sites to " << stem << ".gfa.gz ...\n";
 
     const ReferenceIndex index(graph_, bubbles_, reference_paths_);
     const auto& paths = index.paths();
@@ -419,8 +419,8 @@ void GfaGapfillMosaic::save(const std::string& prefix, const std::string& comman
         return a.key() == b.key();
     }), output.edges.end());
 
-    SAVE with_seq(prefix + ".mosaic.gfa.gz", graph_.threads());
-    SAVE no_seq(prefix + ".mosaic.noseq.gfa.gz", graph_.threads());
+    SAVE with_seq(stem + ".gfa.gz", graph_.threads());
+    SAVE no_seq(stem + ".noseq.gfa.gz", graph_.threads());
     const std::string header = gfa_header(command_line, {
         {"S", "LN:i", "node length (bp)"},
         {"S", "SN:Z", "samples, or sample haplotypes, that carry the node"},

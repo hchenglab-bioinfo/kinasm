@@ -1,11 +1,11 @@
 #pragma once
 
 #include "GZ_chunk_reader.hpp"
+#include "logger.hpp"
+#include "sys.hpp"
 
 #include <algorithm>
-#include <charconv>
 #include <cstdint>
-#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <unordered_set>
@@ -31,9 +31,11 @@ struct Record {
     uint64_t line_no{0};
 };
 
+enum class Dots : uint8_t { REJECT, KEEP };
+
 class Reader {
 public:
-    explicit Reader(const std::string& path, uint32_t threads = 1) : path_(path), lines_(path, threads) {}
+    explicit Reader(const std::string& path, uint32_t threads = 1, Dots dots = Dots::REJECT) : path_(path), lines_(path, threads), dots_(dots) {}
 
     bool next(Record& record) {
         std::string line;
@@ -149,14 +151,10 @@ private:
             if (allele_text.empty()) fail_("invalid GT value");
 
             if (allele_text != ".") {
-                uint64_t allele = 0;
-                const char* first = allele_text.data();
-                const char* last = first + allele_text.size();
-                const auto parsed = std::from_chars(first, last, allele);
-                if (parsed.ec != std::errc{} || parsed.ptr != last || allele > UINT32_MAX) {
-                    fail_("invalid GT allele");
-                }
-                out.allele_calls.push_back({sample, haplotype, ploidy, static_cast<uint32_t>(allele)});
+                uint32_t allele = 0;
+                if (!parse_number(allele_text, allele)) fail_("invalid GT allele");
+                if (allele > out.alts.size()) fail_("GT allele " + std::to_string(allele) + " of sample " + samples_[sample] + ", but " + std::to_string(out.alts.size()) + " ALT alleles");
+                out.allele_calls.push_back({sample, haplotype, ploidy, allele});
             }
 
             if (end == std::string_view::npos) break;
@@ -169,13 +167,7 @@ private:
         const auto f = fields_(line);
         if (f.size() < 5) fail_("expected at least 5 tab-separated columns");
 
-        uint64_t pos = 0;
-        const char* first = f[1].data();
-        const char* last = first + f[1].size();
-        const auto parsed = std::from_chars(first, last, pos);
-        if (parsed.ec != std::errc{} || parsed.ptr != last || pos == 0 || pos > UINT32_MAX) {
-            fail_("invalid POS");
-        }
+        if (!parse_number(f[1], out.pos) || out.pos == 0) fail_("invalid POS");
 
         out.chrom.clear();
         out.id.clear();
@@ -184,16 +176,15 @@ private:
         out.mutation_types.clear();
         out.allele_calls.clear();
         out.chrom.assign(f[0]);
-        out.pos = static_cast<uint32_t>(pos);
         out.id.assign(f[2]);
         out.ref.assign(f[3]);
-        if (out.chrom.empty() || out.ref.empty() || out.ref == ".") fail_("missing CHROM or REF");
+        if (out.chrom.empty() || out.ref.empty() || (out.ref == "." && dots_ == Dots::REJECT)) fail_("missing CHROM or REF");
 
         size_t beg = 0;
         while (beg <= f[4].size()) {
             const size_t end = f[4].find(',', beg);
             const std::string_view alt = f[4].substr(beg, end == std::string_view::npos ? f[4].size() - beg : end - beg);
-            if (alt.empty() || alt == ".") fail_("missing ALT");
+            if (alt.empty() || (alt == "." && dots_ == Dots::REJECT)) fail_("missing ALT");
             out.alts.emplace_back(alt);
             if (end == std::string_view::npos) break;
             beg = end + 1;
@@ -212,11 +203,12 @@ private:
     }
 
     [[noreturn]] void fail_(const std::string& message) const {
-        throw std::runtime_error(path_ + ":" + std::to_string(line_no_) + ": " + message);
+        exit_error(path_ + ":" + std::to_string(line_no_) + ": " + message, Exit::input);
     }
 
     std::string path_;
     GzChunkReader lines_;
+    Dots dots_{Dots::REJECT};
     bool header_seen_{false};
     std::vector<std::string> samples_;
     uint64_t line_no_{0};

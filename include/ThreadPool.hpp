@@ -1,6 +1,5 @@
 #pragma once
 #include <algorithm>
-#include <cstdlib>
 #include <vector>
 #include <thread>
 #include <future>
@@ -10,7 +9,6 @@
 #include "logger.hpp"
 #include <type_traits>
 #include <utility>
-#include <stdexcept>
 #include <memory>
 #include <mutex>
 #include <shared_mutex>
@@ -30,9 +28,7 @@ public:
                 workers_.emplace_back([this]{ this->worker_loop_(); });
             }
         } catch (const std::exception& e) {
-            stop();
-            error_stream() << "failed to start " << n_threads_ << " threads: " << e.what() << '\n';
-            std::exit(1);
+            exit_error("failed to start " + std::to_string(n_threads_) + " threads: " + e.what(), Exit::memory);
         }
     }
 
@@ -50,10 +46,6 @@ public:
         -> std::future<std::invoke_result_t<F,Args...>>
     {
         using R = std::invoke_result_t<F,Args...>;
-        if (stopped_.load(std::memory_order_acquire)) {
-            throw std::runtime_error("submit on stopped ThreadPool");
-        }
-
         auto task = std::make_shared<std::packaged_task<R()>>(
             std::bind(std::forward<F>(f), std::forward<Args>(args)...)
         );
@@ -74,11 +66,12 @@ public:
         futures.reserve(worker_count);
 
         for (size_t worker = 0; worker < worker_count; ++worker) {
-            futures.emplace_back(submit([&next, count, &function] {
+            futures.emplace_back(submit([&next, count, &function, worker] {
                 while (true) {
                     const size_t index = next.fetch_add(1, std::memory_order_relaxed);
                     if (index >= count) return;
-                    std::invoke(function, index);
+                    if constexpr (std::is_invocable_v<F&, size_t, size_t>) std::invoke(function, index, worker);
+                    else std::invoke(function, index);
                 }
             }));
         }
@@ -123,13 +116,7 @@ private:
         while (true) {
             auto opt = tasks_.pop();
             if (!opt) break;  // queue closed & empty
-            try {
-                (*opt)();
-            } catch (const std::exception& e) {
-                error_stream() << "Uncaught exception: " << e.what() << '\n';
-            } catch (...) {
-                error_stream() << "Unknown exception\n";
-            }
+            (*opt)();
         }
     }
 

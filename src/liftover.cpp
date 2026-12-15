@@ -8,7 +8,6 @@
 #include <regex>
 #include <algorithm>
 #include <cctype>
-#include <limits>
 #include <htslib/bgzf.h>
 #include <htslib/kseq.h>
 
@@ -17,6 +16,7 @@
 #include "coordmap.hpp"
 #include "liftover.hpp"
 #include "progress_tracker.hpp"
+#include "sys.hpp"
 #include "ThreadPool.hpp"
 
 KSEQ_INIT(BGZF*, bgzf_read)
@@ -24,18 +24,6 @@ KSEQ_INIT(BGZF*, bgzf_read)
 namespace liftover {
 
 namespace detail {
-    bool parse_u32(std::string_view sv, uint32_t& out) {
-        if (sv.empty()) return false;
-        uint64_t x = 0;
-        for (char c : sv) {
-            if (c < '0' || c > '9') return false;
-            x = x * 10u + (uint64_t)(c - '0');
-            if (x > std::numeric_limits<uint32_t>::max()) return false;
-        }
-        out = (uint32_t)x;
-        return true;
-    }
-
     bool split3_bed(std::string_view line, std::string_view& chrom, std::string_view& s0, std::string_view& s1, std::string_view& rest) {
         auto ws = [](char c){ return c==' ' || c=='\t'; };
 
@@ -79,14 +67,16 @@ int bed_reader(
 ) {
     GzChunkReader in(bed_file);
     std::string line;
-    while (in.readLine(line)) {
+    for (uint64_t line_no = 1; in.readLine(line); ++line_no) {
         if (!line.empty() && line.back() == '\r') line.pop_back();
+        const size_t first = line.find_first_not_of(" \t");
+        const auto is_directive = [&](const std::string& word) { return line.compare(first, word.size(), word) == 0 && (first + word.size() == line.size() || std::isspace(static_cast<unsigned char>(line[first + word.size()]))); };
+        if (first == std::string::npos || line[first] == '#' || is_directive("track") || is_directive("browser")) continue;
         std::string_view chrom, s0, s1, rest;
-        if (!detail::split3_bed(line, chrom, s0, s1, rest)) continue;
-
         uint32_t b=0, e=0;
-        if (!detail::parse_u32(s0, b) || !detail::parse_u32(s1, e)) continue;
-        if (b > e) std::swap(b, e);
+        if (!detail::split3_bed(line, chrom, s0, s1, rest) || !parse_number(s0, b) || !parse_number(s1, e) || b > e) {
+            exit_error(bed_file + ": line " + std::to_string(line_no) + " is not chrom, start, end with start <= end", Exit::input);
+        }
         if (b == e) continue;
 
         beds[std::string(chrom)].push_back(BEDinfo{b, e, std::string{rest}});
@@ -138,11 +128,7 @@ int paf_reader(
         paf::Record r;
         while (pr.next(r)) {
             if (r.mapq < min_mapq || r.alen < min_ali_len) continue;
-            if (r.strand != '+' && r.strand != '-') continue;
-            if (r.tname == r.qname) {
-                error_stream() << "PAF record with identical query and target: " << r.qname << std::endl;
-                std::exit(1);
-            }
+            if (r.tname == r.qname) exit_error("PAF record with identical query and target: " + r.qname, Exit::input);
 
             char tp_type=0; std::string_view tp_val;
             char cg_type=0; std::string_view cg_val;
@@ -168,8 +154,7 @@ int paf_reader(
             a.cg.assign(cg_val);
             if (!cigar_check(a.cg)) {
                 error_stream() << "Invalid CIGAR string in PAF record: " << a.cg << std::endl;
-                error_stream() << "Only M/I/D/=/X operations are allowed." << std::endl;
-                std::exit(1);
+                exit_error("Only M/I/D/=/X operations are allowed.", Exit::input);
             }
             pafs[r.qname].push_back(std::move(a));
 
@@ -236,21 +221,16 @@ std::vector<std::string> liftover(const LiftoverOpts& opt)
 
     map_reader(opt.mapFiles, M, opt.threads);
 
-    // Check mode: needs no BED or PAF
-    if (opt.check) {
-        check_map(M, opt);
-        return blocks;
+    std::shared_ptr<const std::regex> rxp;
+    try {
+        if (!opt.regex.empty()) rxp = std::make_shared<const std::regex>(opt.regex, std::regex::ECMAScript);
+    } catch (const std::regex_error& error) {
+        exit_error("--regex " + opt.regex + ": " + error.what(), Exit::usage);
     }
     bed_reader(opt.bedFile, beds);
     paf_reader(opt.pafFile, opt.min_mapq, opt.min_ali_len, pafs, paf_ends, paf_idx_ends);
 
     stage_stream() << "Lifting over BED intervals ..." << "\n";
-
-    // Compile regex once (thread-safe for const usage)
-    std::shared_ptr<const std::regex> rxp;
-    if (!opt.regex.empty()) {
-        rxp = std::make_shared<const std::regex>(opt.regex, std::regex::ECMAScript);
-    }
 
     // ---------------- Thread pool ----------------
     ThreadPool pool(opt.threads);
@@ -854,10 +834,7 @@ void save_liftover_results(const std::string out_file, const std::vector<std::st
 
     if (!out_file.empty() && out_file != "-") {
         fout.open(out_file);
-        if (!fout) {
-            error_stream() << out_file << ": No such file or directory\n";
-            std::exit(1);
-        }
+        if (!fout) exit_file_error(out_file);
         out = &fout;
     }
 
@@ -866,27 +843,18 @@ void save_liftover_results(const std::string out_file, const std::vector<std::st
     }
     if (out == &fout) fout.close();
     else out->flush();
-    if (!*out) {
-        error_stream() << (out == &fout ? out_file : "stdout") << ": write error\n";
-        std::exit(1);
-    }
+    if (!*out) exit_error((out == &fout ? out_file : "stdout") + ": write error", Exit::io);
 }
 
-bool SeqDB::load(const std::string& path) {
+void SeqDB::load(const std::string& path) {
     BGZF* fp = bgzf_open(path.c_str(), "r");
-    if (!fp) {
-        error_stream() << path << ": No such file or directory" << std::endl;
-        std::exit(1);
-    }
+    if (!fp) exit_file_error(path);
 
     kseq_t* ks = kseq_init(fp);
-    if (!ks) {
-        bgzf_close(fp);
-        error_stream() << "Cannot read sequences from " << path << std::endl;
-        std::exit(1);
-    }
+    if (!ks) exit_error("Cannot read sequences from " + path, Exit::memory);
 
-    while (kseq_read(ks) >= 0) {
+    int ret = 0;
+    while ((ret = kseq_read(ks)) >= 0) {
         if (!ks->name.s || ks->name.l == 0) continue;
         std::string name(ks->name.s, ks->name.l);
 
@@ -897,18 +865,18 @@ bool SeqDB::load(const std::string& path) {
         names.push_back(name);
         seq.emplace(std::move(name), std::move(s));
     }
+    if (ret < -1) exit_kseq_error(path, ret);
 
     kseq_destroy(ks);
     bgzf_close(fp);
-    return true;
 }
 const std::string* SeqDB::get(std::string_view name) const {
     auto it = seq.find(name);
     return (it == seq.end()) ? nullptr : &it->second;
 }
 
-// Function check
-void check_map(const coordmap::CoordMap& M, const LiftoverOpts& opt) {
+// --check: lift windows of each -r sequence through the maps and compare the bases; needs no BED or PAF
+void check_maps(const LiftoverOpts& opt) {
     struct CheckStats {
         uint64_t windows_total = 0, windows_hit = 0;
         uint64_t mapped_bases = 0, equal_bases = 0, diff_bases = 0;
@@ -916,11 +884,10 @@ void check_map(const coordmap::CoordMap& M, const LiftoverOpts& opt) {
         uint32_t examples = 0;
     };
 
+    coordmap::CoordMap M;
+    map_reader(opt.mapFiles, M, opt.threads);
     SeqDB db;
-    if (!db.load(opt.referenceFile)) {
-        error_stream() << "Cannot load reference: " + opt.referenceFile << std::endl;
-        std::exit(1);
-    }
+    db.load(opt.referenceFile);
 
     CheckStats st;
     stage_stream() << "Checking lifted sequences in " << opt.check_win << " bp windows every " << opt.check_step << " bp ...\n";
